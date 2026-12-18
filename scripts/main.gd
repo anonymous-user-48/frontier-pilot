@@ -69,7 +69,7 @@ var _last_axis_event := "none"
 # Deliberate full pull (1.0) still engages instantly.
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
-var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true,
+var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "gauntlet_best": 0.0,
 	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1}
 var state := "menu"  # menu / playing / paused
 var kills := 0
@@ -158,7 +158,7 @@ var _sfx_pool: Array[AudioStreamPlayer] = []
 var _sfx_idx := 0
 var menu_cam: Camera3D
 # Maps: 0 Greybox / 1 Verticality / 2 Homestead / 3 Dev range
-const MAP_NAMES := ["GREYBOX", "VERTICALITY", "HOMESTEAD", "DEV RANGE"]
+const MAP_NAMES := ["GREYBOX", "VERTICALITY", "HOMESTEAD", "DEV RANGE", "GAUNTLET"]
 var map_root: Node3D
 var built_map := -1
 var dev_mode := false
@@ -199,6 +199,20 @@ var _mp_dead := false
 var _mp_test := ""  # "host" / "join" from --mp-*-test user args
 var _mp_test_t := 0.0
 var _mp_test_stage := 0
+# --- Gauntlet time trial ---
+var gauntlet_active := false
+var gauntlet_t := 0.0
+var gauntlet_started := false
+var gauntlet_finished := false
+var gauntlet_label: Label
+var gauntlet_ghost: Node3D
+var gauntlet_record: Array = []
+var gauntlet_ghost_data: Array = []
+var gauntlet_rec_t := 0.0
+var gauntlet_checkpoint := Vector3(-88, 2, 0)
+var _mp_rtt_ms := 0.0
+var _mp_ping_t := 0.0
+var _remote_noise: AudioStreamWAV
 
 const ACTION_LABELS := {
 	"fire": "Fire", "ads": "Aim / ADS", "tactical": "Tactical (LB)",
@@ -282,10 +296,11 @@ func _physics_process(delta: float) -> void:
 			_profile_save_t = 15.0
 			save_settings()
 		_mode_tick(delta)
+		if gauntlet_active:
+			_gauntlet_tick(delta)
 		if player_node and player_node.position.y < -20.0:
-			player_node.position = player_spawn
-			player_node.velocity = Vector3.ZERO
-		if not mp_active and (dev_mode or int(settings.get("difficulty", 1)) < 3):
+			player_node.teleport_to(gauntlet_checkpoint if gauntlet_active else player_spawn)
+		if not mp_active and not gauntlet_active and (dev_mode or int(settings.get("difficulty", 1)) < 3):
 			_update_enemies(delta)
 			# Distance-cull enemy visuals/animation (body + AI keep
 			# running; only the ~20 rigid parts per pilot stop
@@ -315,7 +330,10 @@ func _process(delta: float) -> void:
 
 func start_game(dev := false) -> void:
 	dev_mode = dev
-	var want_map := 3 if dev else clampi(int(settings.get("map", 0)), 0, 2)
+	var want_map := 3 if dev else (clampi(int(settings.get("map", 0)), 0, 2) if mp_active else clampi(int(settings.get("map", 0)), 0, 4))
+	if want_map == 3 and not dev:
+		want_map = 0
+	gauntlet_active = want_map == 4 and not mp_active
 	if want_map != built_map:
 		_build_map()
 		needs_reset = true
@@ -324,7 +342,9 @@ func start_game(dev := false) -> void:
 	elif player_node:
 		player_node.apply_loadout()  # start with picked primary + secondary
 	needs_reset = false
-	_set_enemies_visible(not mp_active and (dev_mode or int(settings.get("difficulty", 1)) < 3))
+	_set_enemies_visible(not mp_active and not gauntlet_active and (dev_mode or int(settings.get("difficulty", 1)) < 3))
+	if gauntlet_active:
+		_gauntlet_reset()
 	_setup_gamemode()
 	state = "playing"
 	clear_input_state()
@@ -361,6 +381,9 @@ func quit_to_menu() -> void:
 	if mp_active:
 		mp_disconnect()
 	dev_mode = false
+	gauntlet_active = false
+	if gauntlet_label:
+		gauntlet_label.text = ""
 	state = "menu"
 	clear_input_state()
 	needs_reset = true
@@ -377,8 +400,7 @@ func _reset_run() -> void:
 			enemies[i]["dev_pos"] = enemy_spawns[i]
 		_respawn_enemy(enemies[i], true)
 	if player_node:
-		player_node.position = player_spawn
-		player_node.velocity = Vector3.ZERO
+		player_node.teleport_to(player_spawn)
 		player_node.yaw = player_yaw
 		player_node.pitch = 0.0
 		player_node.embarked = false
@@ -411,7 +433,7 @@ func apply_settings() -> void:
 func show_menu_map(map_id: int) -> void:
 	if state != "menu" or (mp_active and not mp_in_lobby):
 		return
-	settings["map"] = clampi(map_id, 0, 2)
+	settings["map"] = clampi(map_id, 0, 4)
 	dev_mode = false
 	if built_map != int(settings["map"]):
 		_build_map()
@@ -742,20 +764,23 @@ func action_label(action: String) -> String:
 	return ACTION_LABELS.get(action, action)
 
 # Analog sticks: radial deadzone + response curve (finer aim near center)
-func _curve(v: Vector2, deadzone: float, exponent: float) -> Vector2:
+func _curve(v: Vector2, deadzone: float, exponent: float, outer := 1.0) -> Vector2:
 	var len := v.length()
 	if len < deadzone:
 		return Vector2.ZERO
-	var scaled := clampf((len - deadzone) / (1.0 - deadzone), 0.0, 1.0)
+	var scaled := clampf((len - deadzone) / maxf(outer - deadzone, 0.01), 0.0, 1.0)
 	return v.normalized() * pow(scaled, exponent)
 
 func pad_move_vector() -> Vector2:
 	return _curve(Vector2(Input.get_joy_axis(pad_device_id(), JOY_AXIS_LEFT_X),
-		Input.get_joy_axis(pad_device_id(), JOY_AXIS_LEFT_Y)), 0.15, 1.15)
+		Input.get_joy_axis(pad_device_id(), JOY_AXIS_LEFT_Y)), 0.12, 1.15, 0.92)
 
 func pad_look_vector() -> Vector2:
+	var dz := clampf(float(settings.get("alc_deadzone", 0.08)), 0.0, 0.2)
+	var outer := clampf(float(settings.get("alc_outer", 0.95)), 0.85, 1.0)
+	var exp: float = [1.0, 1.6, 2.2][clampi(int(settings.get("alc_curve", 1)), 0, 2)]
 	return _curve(Vector2(Input.get_joy_axis(pad_device_id(), JOY_AXIS_RIGHT_X),
-		Input.get_joy_axis(pad_device_id(), JOY_AXIS_RIGHT_Y)), 0.14, 1.6)
+		Input.get_joy_axis(pad_device_id(), JOY_AXIS_RIGHT_Y)), dz, exp, outer)
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton:
@@ -1313,8 +1338,9 @@ func _apply_sky(map_id: int) -> void:
 		[Color(0.16, 0.42, 0.78), Color(0.72, 0.84, 0.95), Color(0.3, 0.34, 0.4), Color(0.68, 0.8, 0.92), Color(1.0, 0.97, 0.9), Vector3(-58, 25, 0)],
 		[Color(0.3, 0.5, 0.78), Color(0.98, 0.76, 0.5), Color(0.36, 0.42, 0.26), Color(0.9, 0.76, 0.6), Color(1.0, 0.82, 0.6), Vector3(-34, -115, 0)],
 		[Color(0.12, 0.3, 0.42), Color(0.55, 0.72, 0.78), Color(0.24, 0.27, 0.3), Color(0.5, 0.66, 0.72), Color(0.95, 0.9, 0.82), Vector3(-52, 60, 0)],
+		[Color(0.1, 0.22, 0.45), Color(0.95, 0.55, 0.3), Color(0.2, 0.22, 0.28), Color(0.55, 0.45, 0.5), Color(1.0, 0.85, 0.65), Vector3(-40, -70, 0)],
 	]
-	var sk: Array = skies[clampi(map_id, 0, 3)]
+	var sk: Array = skies[clampi(map_id, 0, 4)]
 	var sky_mat := ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = sk[0]
 	sky_mat.sky_horizon_color = sk[1]
@@ -1487,9 +1513,10 @@ func _build_map_rise() -> void:
 	for cx in [-40, -6, 6, 40]:
 		for sz in [-1, 1]:
 			_box(map_root, Vector3(cx, 3.4, sz * 22.5), Vector3(10, 4.4, 1.2), dark, "KickWall")
+			_detail(Vector3(cx, 5.75, sz * 22.5), Vector3(10.2, 0.3, 1.5), Color(0.95, 0.55, 0.15))
 	# Crates
 	var crates := [Vector3(-72, 1, -16), Vector3(72, 1, 16), Vector3(-28, 1, 19), Vector3(28, 1, -19),
-		Vector3(-62, 1, 8), Vector3(62, 1, -8), Vector3(0, 5.8, 0), Vector3(-46, 7.8, 4)]
+		Vector3(-62, 1, 8), Vector3(62, 1, -8)]
 	for c in crates:
 		_box(map_root, c, Vector3(2.4, 2, 2.4), accent, "Crate")
 	_detail_greybox()
@@ -1498,7 +1525,7 @@ func _build_map_rise() -> void:
 
 # --- Map dispatch / helpers ---
 func _build_map() -> void:
-	var want := 3 if dev_mode else clampi(int(settings.get("map", 0)), 0, 2)
+	var want := 3 if dev_mode else clampi(int(settings.get("map", 0)), 0, 4)
 	built_map = want
 	ziplines.clear()
 	nav_extra_points.clear()
@@ -1512,6 +1539,7 @@ func _build_map() -> void:
 		1: _build_map_vertical()
 		2: _build_map_homestead()
 		3: _build_map_dev()
+		4: _build_map_gauntlet()
 		_:
 			player_spawn = Vector3(-78, 2, 0)
 			player_yaw = -PI / 2.0
@@ -1743,14 +1771,14 @@ func _build_map_vertical() -> void:
 		for ly in range(7, int(h) - 2, 7):
 			_glow_box(Vector3(float(tw[0]) - half0 + 0.55, float(ly), float(tw[1])),
 				Vector3(0.14, 2.6, 0.5), Color(0.45, 0.85, 0.95))
-			_box(map_root, Vector3(float(tw[0]) - half0 + 1.6, float(ly) - 2.6, float(tw[1]) - half0 * 0.4),
-				Vector3(3.0, 0.4, float(tw[3]) * 0.42), roof, "Balcony")
-		_zipline(Vector3(float(tw[0]) - half0 + 2.6, 2.4, float(tw[1]) - half0 + 2.6),
-			Vector3(float(tw[0]) + half0 - 2.6, h + 3.2, float(tw[1]) + half0 - 2.6), true)
+		# (Interior ziplines removed in cleanup: 9 lines cluttered the
+		# atriums; exterior line + roof hatch is the route up.)
 		# Zipline from the floor up to the roof of every building,
 		# anchored on a ground post out from the outward face, ending
 		# at a post on the roof edge. Bidirectional: grab at the
 		# bottom to ride up, grab at the top to ride back down.
+		if absf(float(tw[0])) != absf(float(tw[1])):
+			continue  # mid towers: bridges/stairs/wall-run reach them
 		var dir2 := Vector2(signf(float(tw[0])), signf(float(tw[1])))
 		if dir2 == Vector2.ZERO:
 			dir2 = Vector2(1, -1)
@@ -1790,12 +1818,9 @@ func _build_map_vertical() -> void:
 	_stairs(Vector3(-52, 0, 0), Vector3(1, 0, 0), 8, 5, concrete)
 	_stairs(Vector3(52, 0, 0), Vector3(-1, 0, 0), 8, 5, concrete)
 	# Ziplines tower-to-tower and centre-out
+	# Two roof diagonals only: centre tower -> NW / SE corner roofs.
 	_zipline(Vector3(0, 33.5, 0), Vector3(-40, 27.5, -40))
 	_zipline(Vector3(0, 33.5, 0), Vector3(40, 27.5, 40))
-	_zipline(Vector3(-40, 27.5, -40), Vector3(40, 21.5, -40))
-	_zipline(Vector3(40, 27.5, 40), Vector3(-40, 21.5, 40))
-	_zipline(Vector3(0, 33.5, 0), Vector3(0, 17.5, -40))
-	_zipline(Vector3(0, 33.5, 0), Vector3(0, 17.5, 40))
 	_detail_vertical()
 	_sky_props(70.0, Color(0.36, 0.44, 0.55))
 
@@ -1917,7 +1942,7 @@ func _build_map_homestead() -> void:
 		for lz in [-3.0, 3.0]:
 			_box(map_root, Vector3(-64 + lx, 9, -44 + lz), Vector3(0.7, 18, 0.7), wood, "WindmillLeg")
 	_box(map_root, Vector3(-64, 18.4, -44), Vector3(9, 0.8, 9), roof, "WindmillPlatform")
-	_zipline(Vector3(-64, 19.5, -44), Vector3(-18, 13.5, -34))
+	# (Windmill zipline removed: duplicated silo route.)
 	# Fences (wall-run / cover lines) with gaps
 	for fx in [-60, -36, 12, 36, 60]:
 		_box(map_root, Vector3(fx, 1.1, 14), Vector3(18, 2.2, 0.5), wood, "Fence")
@@ -2043,9 +2068,9 @@ func _detail_greybox() -> void:
 	for sx in [-1, 1]:
 		for sz in [-1, 1]:
 			var cc := Color(0.15, 0.45, 0.5) if sz > 0 else Color(0.65, 0.32, 0.16)
-			_box(map_root, Vector3(sx * 59, 1.3, sz * 27.5), Vector3(7, 2.6, 2.8), cc, "Container")
+			_box(map_root, Vector3(sx * 59, 1.3, sz * 29.6), Vector3(7, 2.6, 2.8), cc, "Container")
 			for r in range(-2, 3):
-				_detail(Vector3(sx * 59 + float(r) * 1.3, 1.3, sz * 27.5 + sz * 1.45), Vector3(0.28, 2.6, 0.12),
+				_detail(Vector3(sx * 59 + float(r) * 1.3, 1.3, sz * 29.6 - sz * 1.45), Vector3(0.28, 2.6, 0.12),
 					cc.darkened(0.25))
 			_barrels(Vector3(sx * 58, 0, sz * 8))
 	for lx in [-45, -15, 15, 45]:
@@ -2151,7 +2176,7 @@ func _detail_homestead() -> void:
 		_detail(Vector3(px, 4.5, 7.5), Vector3(0.4, 9, 0.4), Color(0.42, 0.33, 0.24))
 		_detail(Vector3(px, 8.6, 7.5), Vector3(3.6, 0.3, 0.3), Color(0.42, 0.33, 0.24))
 	_barrels(Vector3(-34, 0, -20))
-	_detail(Vector3(-2, 0.7, -20), Vector3(5, 1.4, 2), Color(0.35, 0.5, 0.6))
+	_box(map_root, Vector3(-2, 0.7, -20), Vector3(5, 1.4, 2), Color(0.35, 0.5, 0.6), "Trough")
 	_detail(Vector3(-2, 1.45, -20), Vector3(4.6, 0.15, 1.6), Color(0.4, 0.65, 0.8))
 	for i in range(-4, 5):
 		_detail(Vector3(float(i) * 18.0, 0.1, 0), Vector3(7, 0.08, 0.6), Color(0.85, 0.8, 0.7))
@@ -2202,7 +2227,7 @@ func _build_map_dev() -> void:
 	# Distance markers down the lane
 	for i in 6:
 		var z := 20.0 - float(i) * 8.0
-		_box(map_root, Vector3(0, 0.06, z), Vector3(44, 0.1, 0.6), accent, "RangeLine")
+		_detail(Vector3(0, 0.06, z), Vector3(44, 0.1, 0.6), accent)
 		_box(map_root, Vector3(-24, 1, z), Vector3(1, 2, 1), dark, "RangePost")
 		_box(map_root, Vector3(24, 1, z), Vector3(1, 2, 1), dark, "RangePost")
 	_box(map_root, Vector3(0, 3, -18), Vector3(48, 6, 1.5), dark, "Backstop")
@@ -3014,12 +3039,13 @@ func play_sfx(name: String, pitch_var := 0.04, vol_add := 0.0, pitch_base := 1.0
 	ap.pitch_scale = pitch_base * randf_range(1.0 - pitch_var, 1.0 + pitch_var)
 	ap.play()
 
-func play_sfx_3d(name: String, pos: Vector3) -> void:
+func play_sfx_3d(name: String, pos: Vector3, vol_add := 0.0, pitch_base := 1.0) -> void:
 	if not SFX.has(name):
 		return
 	var ap := AudioStreamPlayer3D.new()
 	ap.stream = SFX[name]
-	ap.volume_db = float(SFX_DB.get(name, -6.0)) + 6.0
+	ap.volume_db = float(SFX_DB.get(name, -6.0)) + 6.0 + vol_add
+	ap.pitch_scale = pitch_base
 	ap.max_distance = 90.0
 	ap.unit_size = 6.0
 	add_child(ap)
@@ -3594,6 +3620,15 @@ func _mp_ensure_avatar(id: int) -> void:
 	label.outline_modulate = Color(0, 0, 0, 0.85)
 	body.add_child(label)
 	e["label"] = label
+	var rap := AudioStreamPlayer3D.new()
+	rap.stream = _remote_noise_stream()
+	rap.volume_db = -60.0
+	rap.max_distance = 25.0
+	rap.unit_size = 3.0
+	body.add_child(rap)
+	rap.play()
+	e["move_audio"] = rap
+	body.set("physics_interpolation_mode", 0)  # manual snapshot interp
 	body.position = e["target_pos"] if bool(e["seen"]) else player_spawn
 	body.visible = bool(e["alive"])
 	add_child(body)
@@ -3659,13 +3694,22 @@ func _mp_tick(delta: float) -> void:
 			mp_feed_label.text = ""
 	if not mp_started or state != "playing" and state != "paused":
 		return
-	# Send local state at 20 Hz
+	# Send local state at 20 Hz (pos+vel+flags for Hermite interp)
 	_mp_send_t -= delta
 	if _mp_send_t <= 0.0 and player_node:
 		_mp_send_t = 0.05
-		_rpc_state.rpc(player_node.global_position, float(player_node.yaw),
+		_rpc_state.rpc(player_node.global_position, player_node.velocity, float(player_node.yaw),
 			float(player_node.pitch), _mp_local_skin(), int(player_node.cur),
-			_mp_anim_code(), not _mp_dead)
+			_mp_anim_code(), not _mp_dead, int(player_node.move_state_flags()))
+		for ev in player_node.net_events:
+			_rpc_move_event.rpc(String(ev), player_node.global_position, player_node.velocity)
+		player_node.net_events.clear()
+	# RTT ping (client -> host) for lag-comp rewind estimate
+	if not mp_is_host:
+		_mp_ping_t -= delta
+		if _mp_ping_t <= 0.0:
+			_mp_ping_t = 2.0
+			_rpc_ping.rpc_id(1, Time.get_ticks_msec())
 	# Interpolate remote avatars + animation
 	for id in mp_peers.keys():
 		if int(id) == multiplayer.get_unique_id():
@@ -3674,12 +3718,28 @@ func _mp_tick(delta: float) -> void:
 		var n: Node3D = e.get("node")
 		if n == null or not is_instance_valid(n) or not bool(e["seen"]):
 			continue
-		var target: Vector3 = e["target_pos"]
-		if n.global_position.distance_to(target) > 10.0:
-			n.global_position = target
-		else:
-			n.global_position = n.global_position.lerp(target, clampf(delta * 14.0, 0.0, 1.0))
-		n.rotation.y = lerp_angle(n.rotation.y, float(e["target_yaw"]), clampf(delta * 14.0, 0.0, 1.0))
+		_mp_render_remote(e, n)
+		# Procedural pose layer: roll/pitch from state flags + velocity
+		var flags := int(e.get("flags", 0))
+		var vel_r: Vector3 = e.get("target_vel", Vector3.ZERO)
+		var target_roll := 0.0
+		if flags & 2:
+			target_roll = -0.24 * signf(sin(float(e.get("target_yaw", 0.0)) - n.rotation.y) + 0.001)
+		elif flags & 1:
+			target_roll = 0.06
+		n.rotation.z = lerpf(n.rotation.z, target_roll, clampf(delta * 8.0, 0.0, 1.0))
+		var target_pitch := clampf(-vel_r.y * 0.02, -0.25, 0.35) if flags & 64 else 0.0
+		if flags & 1:
+			target_pitch = 0.18
+		n.rotation.x = lerpf(n.rotation.x, target_pitch, clampf(delta * 8.0, 0.0, 1.0))
+		# Remote movement audio (counterplay): scrape loop by state
+		var rap: AudioStreamPlayer3D = e.get("move_audio")
+		if rap and is_instance_valid(rap):
+			var audible := (flags & 3) != 0 and bool(e["alive"])
+			var spd_r := Vector2(vel_r.x, vel_r.z).length()
+			var vol_r := clampf(float(settings.get("move_audio_vol", 0.7)), 0.0, 1.0)
+			rap.volume_db = lerpf(rap.volume_db, -14.0 + (vol_r - 0.7) * 12.0 if audible and vol_r > 0.01 else -60.0, clampf(delta * 8.0, 0.0, 1.0))
+			rap.pitch_scale = lerpf(0.9, 1.3, clampf(spd_r / 14.0, 0.0, 1.0))
 	# Host-authoritative health regen: starts after 3 s without
 	# damage, 25 HP/s, replicated ~5x/s (and on reaching full).
 	if mp_is_host:
@@ -3708,15 +3768,36 @@ func _mp_tick(delta: float) -> void:
 			_mp_host_respawn(1)
 
 @rpc("any_peer", "call_remote", "unreliable")
-func _rpc_state(pos: Vector3, yaw: float, _pitch: float, skin: int, weapon: int, anim_code: int, alive: bool) -> void:
+func _rpc_state(pos: Vector3, vel: Vector3, yaw: float, pitch_v: float, skin: int, weapon: int, anim_code: int, alive: bool, flags: int) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	if not mp_peers.has(id):
 		mp_peers[id] = _mp_entry("Pilot", skin)
 	var e: Dictionary = mp_peers[id]
+	var now := Time.get_ticks_msec()
+	# Host sanity: clamp impossible displacement (26 m/s ceiling x1.5 + slack)
+	if mp_is_host and e.has("last_pos"):
+		var dt_s := clampf(float(now - int(e.get("last_ms", now))) / 1000.0, 0.01, 0.25)
+		var max_disp := 26.0 * dt_s * 1.5 + 1.0
+		var disp: Vector3 = pos - (e["last_pos"] as Vector3)
+		if disp.length() > max_disp and bool(e["alive"]):
+			pos = (e["last_pos"] as Vector3) + disp.normalized() * max_disp
+			e["sanity_flags"] = int(e.get("sanity_flags", 0)) + 1
+	if vel.length() > 30.0:
+		vel = vel.normalized() * 30.0
+	e["last_pos"] = pos
+	e["last_ms"] = now
 	e["target_pos"] = pos
+	e["target_vel"] = vel
 	e["target_yaw"] = yaw
+	e["target_pitch"] = pitch_v
+	e["flags"] = flags
 	e["weapon"] = weapon
 	e["seen"] = true
+	var snaps: Array = e.get("snapshots", [])
+	snaps.append([now, pos, vel, yaw])
+	while snaps.size() > 24:
+		snaps.remove_at(0)
+	e["snapshots"] = snaps
 	if int(e["skin"]) != skin:
 		e["skin"] = skin
 		if e.get("node") != null:
@@ -3771,22 +3852,61 @@ func mp_request_damage(target_id: int, amount: float, headshot: bool) -> void:
 	# Local hit feedback immediately; host confirms hp/death.
 	get_tree().call_group("hud", "show_hitmarker", false, headshot)
 	play_sfx("hit", 0.02, 0.0, 1.35 if headshot else 1.0)
+	var origin := Vector3.ZERO
+	var dir := Vector3.FORWARD
+	if player_node and player_node.cam:
+		origin = player_node.cam.global_position
+		dir = -player_node.cam.global_transform.basis.z
 	if mp_is_host:
-		_mp_apply_damage(multiplayer.get_unique_id(), target_id, amount)
+		_mp_apply_damage(multiplayer.get_unique_id(), target_id, amount, origin, dir, 0.0)
 	else:
-		_rpc_damage.rpc_id(1, target_id, clampf(amount, 0.0, 400.0))
+		_rpc_damage.rpc_id(1, target_id, clampf(amount, 0.0, 400.0), origin, dir, _mp_rtt_ms)
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_damage(target_id: int, amount: float) -> void:
+func _rpc_damage(target_id: int, amount: float, origin: Vector3, dir: Vector3, rtt_ms: float) -> void:
 	if mp_is_host:
-		_mp_apply_damage(multiplayer.get_remote_sender_id(), target_id, clampf(amount, 0.0, 400.0))
+		_mp_apply_damage(multiplayer.get_remote_sender_id(), target_id, clampf(amount, 0.0, 400.0), origin, dir, rtt_ms)
 
-func _mp_apply_damage(attacker_id: int, target_id: int, amount: float) -> void:
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_ping(t_ms: int) -> void:
+	if mp_is_host:
+		_rpc_pong.rpc_id(multiplayer.get_remote_sender_id(), t_ms)
+
+@rpc("authority", "call_remote", "unreliable")
+func _rpc_pong(t_ms: int) -> void:
+	_mp_rtt_ms = lerpf(_mp_rtt_ms, float(Time.get_ticks_msec() - t_ms), 0.5)
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_move_event(ev: String, pos: Vector3, vel: Vector3) -> void:
+	var id := multiplayer.get_remote_sender_id()
+	if not mp_peers.has(id):
+		return
+	var e: Dictionary = mp_peers[id]
+	e["last_event"] = ev
+	# Snap a snapshot so interpolation doesn't smooth the discontinuity
+	var snaps: Array = e.get("snapshots", [])
+	snaps.append([Time.get_ticks_msec(), pos, vel, float(e.get("target_yaw", 0.0))])
+	e["snapshots"] = snaps
+	if ev in ["crouch_kick", "wall_attach", "explosion_boost", "slant_boost"]:
+		play_sfx_3d("hit", pos, -16.0, 0.6)
+
+func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin := Vector3.ZERO, dir := Vector3.FORWARD, rtt_ms := 0.0) -> void:
 	if not mp_is_host or not mp_peers.has(target_id):
 		return
 	var e: Dictionary = mp_peers[target_id]
 	if not bool(e["alive"]):
 		return
+	# Lag-comp-lite: rewind target by RTT/2 + 100 ms interp delay and
+	# verify the shot ray passes near the rewound capsule. Generous
+	# radius: only clearly-impossible hits are rejected.
+	if attacker_id != target_id and amount > 0.0 and dir.length() > 0.1:
+		var rewind_pos := _mp_rewound_pos(e, 100.0 + rtt_ms * 0.5)
+		var to_t := (rewind_pos + Vector3(0, 0.15, 0)) - origin
+		var along := to_t.dot(dir.normalized())
+		if along > 0.0:
+			var closest := origin + dir.normalized() * along
+			if closest.distance_to(rewind_pos + Vector3(0, 0.15, 0)) > 1.6:
+				return
 	if int(settings.get("gamemode", 0)) > 0 and attacker_id != target_id and mp_peers.has(attacker_id) and int(mp_peers[attacker_id].get("team", 0)) == int(e.get("team", 0)):
 		return
 	if amount > 0.0:
@@ -3896,8 +4016,7 @@ func _mp_apply_respawn(target_id: int, pos: Vector3) -> void:
 	if target_id == multiplayer.get_unique_id():
 		_mp_dead = false
 		if player_node:
-			player_node.position = pos
-			player_node.velocity = Vector3.ZERO
+			player_node.teleport_to(pos)
 			player_node.hp = 100.0
 			player_node.visible = true
 			for i in player_node.weapons.size():
@@ -4404,3 +4523,253 @@ func _rpc_mode_state(scores: Array, timer: float, f_state: Array, f_carrier: Arr
 	hp_rotate_t = hp_rot
 	_mode_update_visuals()
 	_mode_update_label()
+
+
+# --- Round 3: netcode render, gauntlet ---
+func _mp_render_remote(e: Dictionary, n: Node3D) -> void:
+	var snaps: Array = e.get("snapshots", [])
+	if snaps.is_empty():
+		n.global_position = e.get("target_pos", n.global_position)
+		return
+	var render_ms := Time.get_ticks_msec() - 100
+	if render_ms <= int(snaps[0][0]):
+		n.global_position = snaps[0][1]
+		n.rotation.y = float(snaps[0][3])
+		return
+	for i in range(snaps.size() - 1):
+		var a: Array = snaps[i]
+		var b: Array = snaps[i + 1]
+		if render_ms >= int(a[0]) and render_ms <= int(b[0]):
+			var dt_s := maxf(float(int(b[0]) - int(a[0])) / 1000.0, 0.001)
+			var u := clampf(float(render_ms - int(a[0])) / maxf(float(int(b[0]) - int(a[0])), 1.0), 0.0, 1.0)
+			var u2 := u * u
+			var u3 := u2 * u
+			var h00 := 2.0 * u3 - 3.0 * u2 + 1.0
+			var h10 := u3 - 2.0 * u2 + u
+			var h01 := -2.0 * u3 + 3.0 * u2
+			var h11 := u3 - u2
+			n.global_position = (a[1] as Vector3) * h00 + (a[2] as Vector3) * (h10 * dt_s) + (b[1] as Vector3) * h01 + (b[2] as Vector3) * (h11 * dt_s)
+			n.rotation.y = lerp_angle(float(a[3]), float(b[3]), u)
+			return
+	# Extrapolate max 150 ms, then freeze.
+	var last: Array = snaps[snaps.size() - 1]
+	var over := clampf(float(render_ms - int(last[0])) / 1000.0, 0.0, 0.15)
+	n.global_position = (last[1] as Vector3) + (last[2] as Vector3) * over
+	n.rotation.y = float(last[3])
+
+func _mp_rewound_pos(e: Dictionary, back_ms: float) -> Vector3:
+	var snaps: Array = e.get("snapshots", [])
+	if snaps.is_empty():
+		return e.get("target_pos", Vector3.ZERO)
+	var want_ms := Time.get_ticks_msec() - int(back_ms)
+	var best: Vector3 = snaps[0][1]
+	var best_d := 1 << 30
+	for sn in snaps:
+		var d := absi(int(sn[0]) - want_ms)
+		if d < best_d:
+			best_d = d
+			best = sn[1]
+	return best
+
+func _remote_noise_stream() -> AudioStreamWAV:
+	if _remote_noise:
+		return _remote_noise
+	var rate := 22050
+	var frames := rate
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 999
+	var lp := 0.0
+	for i in frames:
+		lp = lp * 0.75 + rng.randf_range(-1.0, 1.0) * 0.25
+		var iv := int(clampf(lp * 2.4, -1.0, 1.0) * 32767.0)
+		data[i * 2] = iv & 0xFF
+		data[i * 2 + 1] = (iv >> 8) & 0xFF
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.data = data
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_end = frames
+	_remote_noise = stream
+	return stream
+
+func start_gauntlet() -> void:
+	settings["map"] = 4
+	settings["gamemode"] = 0
+	save_settings()
+	start_game()
+
+func _ramp_box(pos: Vector3, size: Vector3, rot_z: float, color: Color) -> void:
+	var body := _box(map_root, pos, size, color, "Ramp")
+	body.rotation.z = rot_z
+
+func _build_map_gauntlet() -> void:
+	player_spawn = Vector3(-88, 2, 0)
+	player_yaw = -PI / 2.0
+	enemy_spawns = []
+	cover_points = []
+	var ground := Color(0.36, 0.4, 0.46)
+	var concrete := Color(0.58, 0.57, 0.55)
+	var dark := Color(0.3, 0.32, 0.36)
+	var accent := Color(0.95, 0.55, 0.15)
+	var cyan := Color(0.2, 0.8, 0.95)
+	_box(map_root, Vector3(10, -0.5, 0), Vector3(260, 1, 70), ground, "Ground")
+	# 1: slideboost straight + start gate
+	_sign("GAUNTLET — slideboost!", Vector3(-88, 4.5, 0), -PI / 2.0, accent, 96)
+	_box(map_root, Vector3(-84, 2.5, -4), Vector3(0.5, 5, 0.5), cyan, "Gate")
+	_box(map_root, Vector3(-84, 2.5, 4), Vector3(0.5, 5, 0.5), cyan, "Gate")
+	_box(map_root, Vector3(-84, 5.2, 0), Vector3(0.5, 0.5, 8.5), cyan, "Gate")
+	# 2: opposing wall chain (6.4 m gap)
+	_box(map_root, Vector3(-40, 3, -3.4), Vector3(34, 6, 0.6), concrete, "Wall")
+	_box(map_root, Vector3(-40, 3, 3.4), Vector3(34, 6, 0.6), concrete, "Wall")
+	_sign("wall chain", Vector3(-56, 4.5, 0), -PI / 2.0, cyan, 72)
+	# 3: platform + slant ramp down
+	_box(map_root, Vector3(-18, 3, 0), Vector3(10, 6, 12), dark, "Platform")
+	_ramp_box(Vector3(-2, 3.4, 0), Vector3(20, 1, 12), -deg_to_rad(28.0), concrete)
+	_sign("slant!", Vector3(-14, 8.5, 0), -PI / 2.0, cyan, 72)
+	# 4: long wall + crouch-kick platform
+	_box(map_root, Vector3(26, 3.5, -4.5), Vector3(34, 7, 0.6), concrete, "Wall")
+	_box(map_root, Vector3(40, 1.5, 5), Vector3(12, 3, 8), dark, "Platform")
+	_sign("crouch kick ->", Vector3(12, 5.5, 0), -PI / 2.0, cyan, 72)
+	# 5: slide gate (slide under) + jump steps up
+	_box(map_root, Vector3(52, 2.2, 0), Vector3(1.2, 3.0, 8), accent, "SlideGate")
+	_box(map_root, Vector3(52, 0.35, -4.2), Vector3(1.2, 0.7, 0.6), dark, "GatePost")
+	_box(map_root, Vector3(52, 0.35, 4.2), Vector3(1.2, 0.7, 0.6), dark, "GatePost")
+	_box(map_root, Vector3(58, 0.4, 0), Vector3(4, 0.8, 6), concrete, "Step")
+	_box(map_root, Vector3(63, 0.8, 0), Vector3(4, 1.6, 6), concrete, "Step")
+	_box(map_root, Vector3(68, 1.2, 0), Vector3(5, 2.4, 8), dark, "Platform")
+	_sign("slide under!", Vector3(48, 4.5, 0), -PI / 2.0, cyan, 72)
+	# 6: zipline
+	_box(map_root, Vector3(72, 2.5, 0), Vector3(6, 5, 8), dark, "Platform")
+	_zipline(Vector3(74, 7.5, 0), Vector3(104, 5.5, 0))
+	_sign("jump to grab", Vector3(70, 8.5, 0), -PI / 2.0, cyan, 72)
+	# 7: explosion-boost pad + finish slide gate
+	_box(map_root, Vector3(108, 0.25, 0), Vector3(8, 0.5, 8), accent, "BoostPad")
+	_sign("frag boost! (GL at feet)", Vector3(104, 4.5, 0), -PI / 2.0, cyan, 64)
+	_box(map_root, Vector3(118, 2.5, -4), Vector3(0.5, 5, 0.5), accent, "Gate")
+	_box(map_root, Vector3(118, 2.5, 4), Vector3(0.5, 5, 0.5), accent, "Gate")
+	_box(map_root, Vector3(118, 5.2, 0), Vector3(0.5, 0.5, 8.5), accent, "Gate")
+	_sign("FINISH", Vector3(118, 7, 0), -PI / 2.0, accent, 128)
+	for lx in range(-80, 121, 10):
+		_detail(Vector3(float(lx), 0.06, 0), Vector3(5.5, 0.1, 0.55), cyan if (lx / 10) % 2 == 0 else accent)
+	_detail(Vector3(-40, 6.15, -3.4), Vector3(34, 0.3, 0.9), accent)
+	_detail(Vector3(-40, 6.15, 3.4), Vector3(34, 0.3, 0.9), accent)
+	_detail(Vector3(26, 7.15, -4.5), Vector3(34, 0.3, 0.9), accent)
+	_sky_props(90.0, Color(0.32, 0.4, 0.46))
+
+func _gauntlet_reset() -> void:
+	gauntlet_t = 0.0
+	gauntlet_started = false
+	gauntlet_finished = false
+	gauntlet_record = []
+	gauntlet_rec_t = 0.0
+	gauntlet_checkpoint = Vector3(-88, 2, 0)
+	if player_node:
+		player_node.teleport_to(player_spawn)
+		player_node.yaw = player_yaw
+		player_node.pitch = 0.0
+	_load_ghost()
+	_update_gauntlet_label()
+
+func _load_ghost() -> void:
+	gauntlet_ghost_data = []
+	if FileAccess.file_exists("user://gauntlet_ghost.json"):
+		var f := FileAccess.open("user://gauntlet_ghost.json", FileAccess.READ)
+		if f:
+			var parsed = JSON.parse_string(f.get_as_text())
+			if parsed is Array:
+				gauntlet_ghost_data = parsed
+	if gauntlet_ghost == null or not is_instance_valid(gauntlet_ghost):
+		gauntlet_ghost = Node3D.new()
+		add_child(gauntlet_ghost)
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(0.3, 0.9, 1.0, 0.35)
+		mat.no_depth_test = true
+		var body := MeshInstance3D.new()
+		var cap := CapsuleMesh.new()
+		cap.radius = 0.35
+		cap.height = 1.8
+		cap.material = mat
+		body.mesh = cap
+		gauntlet_ghost.add_child(body)
+		var visor := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.4, 0.12, 0.1)
+		bm.material = mat
+		visor.mesh = bm
+		visor.position = Vector3(0, 0.55, -0.32)
+		gauntlet_ghost.add_child(visor)
+	gauntlet_ghost.visible = false
+
+func _save_ghost() -> void:
+	var f := FileAccess.open("user://gauntlet_ghost.json", FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(gauntlet_record))
+
+func _update_gauntlet_label() -> void:
+	if gauntlet_label == null:
+		var layer := CanvasLayer.new()
+		add_child(layer)
+		gauntlet_label = Label.new()
+		gauntlet_label.add_theme_font_size_override("font_size", 34)
+		gauntlet_label.add_theme_color_override("font_color", Color(1, 0.75, 0.3))
+		gauntlet_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+		gauntlet_label.position = Vector2(-260, 70)
+		gauntlet_label.size = Vector2(520, 90)
+		gauntlet_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		layer.add_child(gauntlet_label)
+	if not gauntlet_active:
+		gauntlet_label.text = ""
+		return
+	var best := float(settings.get("gauntlet_best", 0.0))
+	var best_txt := "  best %.2f" % best if best > 0.0 else ""
+	if gauntlet_finished:
+		var medal := "GOLD" if gauntlet_t <= 22.0 else ("SILVER" if gauntlet_t <= 28.0 else ("BRONZE" if gauntlet_t <= 35.0 else ""))
+		gauntlet_label.text = "FINISH %.2fs %s%s\nR / RESET to run again" % [gauntlet_t, medal, best_txt]
+	elif gauntlet_started:
+		gauntlet_label.text = "%.2f%s" % [gauntlet_t, best_txt]
+	else:
+		gauntlet_label.text = "GAUNTLET — cross the gate!%s\nGold 22  Silver 28  Bronze 35" % best_txt
+
+func _gauntlet_tick(delta: float) -> void:
+	if player_node == null:
+		return
+	if Input.is_key_pressed(KEY_R):
+		_gauntlet_reset()
+		return
+	var pos: Vector3 = player_node.global_position
+	if not gauntlet_started and not gauntlet_finished and pos.x > -84.0:
+		gauntlet_started = true
+		gauntlet_t = 0.0
+		gauntlet_record = []
+	if gauntlet_started and not gauntlet_finished:
+		gauntlet_t += delta
+		gauntlet_rec_t -= delta
+		if gauntlet_rec_t <= 0.0:
+			gauntlet_rec_t = 0.05
+			gauntlet_record.append([pos.x, pos.y, pos.z, float(player_node.yaw)])
+		# Ghost replay at same elapsed time (20 Hz samples)
+		if gauntlet_ghost and not gauntlet_ghost_data.is_empty():
+			var idx := clampi(int(gauntlet_t / 0.05), 0, gauntlet_ghost_data.size() - 1)
+			var g: Array = gauntlet_ghost_data[idx]
+			gauntlet_ghost.visible = true
+			gauntlet_ghost.global_position = Vector3(float(g[0]), float(g[1]), float(g[2]))
+			gauntlet_ghost.rotation.y = float(g[3])
+		# Checkpoints
+		for cp in [[-56.0, Vector3(-56, 2, 0)], [-14.0, Vector3(-18, 8, 0)], [12.0, Vector3(12, 2, 0)], [48.0, Vector3(48, 2, 0)], [70.0, Vector3(72, 7, 0)], [104.0, Vector3(104, 2, 0)]]:
+			if pos.x > float(cp[0]):
+				gauntlet_checkpoint = cp[1]
+		if pos.x >= 118.0 and absf(pos.z) < 6.0:
+			gauntlet_finished = true
+			gauntlet_started = false
+			var best := float(settings.get("gauntlet_best", 0.0))
+			if best <= 0.0 or gauntlet_t < best:
+				settings["gauntlet_best"] = gauntlet_t
+				save_settings()
+				_save_ghost()
+			play_sfx("kill", 0.0, 0.0, 1.2)
+	_update_gauntlet_label()

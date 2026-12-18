@@ -290,9 +290,10 @@ func _build() -> void:
 	spacer.custom_minimum_size = Vector2(1, 4)
 	left.add_child(spacer)
 	_make_menu_item("PLAY", left, true).pressed.connect(func() -> void: game.start_game())
-	main_map_btn = _make_menu_item("MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 2)] + "  >", left)
+	main_map_btn = _make_menu_item("MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 4)] + "  >", left)
 	main_map_btn.pressed.connect(func() -> void:
-		var cur := (int(game.settings.get("map", 0)) + 1) % 3
+		var order := [0, 1, 2, 4]
+		var cur: int = order[(order.find(int(game.settings.get("map", 0))) + 1) % 4]
 		game.settings["map"] = cur
 		game.save_settings()
 		main_map_btn.text = "MAP:  " + game.MAP_NAMES[cur] + "  >"
@@ -328,6 +329,7 @@ func _build() -> void:
 	_make_menu_item("PROFILE", left).pressed.connect(func() -> void: back_target = "main"; show_panel("profile"))
 	_make_menu_item("SETTINGS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("settings"))
 	_make_menu_item("CONTROLS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("controls"))
+	_make_menu_item("GAUNTLET (time trial)", left).pressed.connect(func() -> void: game.start_gauntlet())
 	_make_menu_item("DEV MODE", left).pressed.connect(func() -> void: game.start_game(true))
 	_make_menu_item("QUIT", left).pressed.connect(func() -> void: get_tree().quit())
 	# right side: real 3D seated pilot in a transparent SubViewport
@@ -706,6 +708,32 @@ func _build() -> void:
 		game.settings["speedometer_on"] = on
 		game.save_settings())
 	setv.add_child(speedometer_check)
+	_make_label("Look / movement (round 3)", 26, setv)
+	_add_slider(setv, "alc_deadzone", "Controller look deadzone", 0.0, 0.2, 0.01)
+	_add_slider(setv, "alc_curve", "Look curve 0=Linear 1=Classic 2=Steady", 0.0, 2.0, 1.0)
+	_add_slider(setv, "alc_yaw", "Max yaw deg/s", 180.0, 450.0, 10.0)
+	_add_slider(setv, "alc_pitch", "Max pitch deg/s", 150.0, 360.0, 10.0)
+	_add_slider(setv, "alc_outer", "Look outer threshold", 0.85, 1.0, 0.01)
+	_add_slider(setv, "alc_ads_mult", "ADS look multiplier", 0.5, 1.0, 0.05)
+	_add_slider(setv, "gyro_mode", "Gyro 0=Off 1=ADS 2=Always", 0.0, 2.0, 1.0)
+	_add_slider(setv, "gyro_sens", "Gyro sensitivity", 0.5, 3.0, 0.1)
+	_add_slider(setv, "fov_kick", "Speed FOV kick strength", 0.0, 1.5, 0.1)
+	_add_slider(setv, "camera_fx", "Camera effects strength", 0.0, 1.0, 0.1)
+	_add_slider(setv, "move_audio_vol", "Movement audio volume", 0.0, 1.0, 0.05)
+	_add_slider(setv, "haptics_strength", "Haptics strength", 0.0, 1.5, 0.1)
+	_add_slider(setv, "timing_forgiveness", "Timing forgiveness", 0.7, 1.5, 0.1)
+	_add_slider(setv, "sprint_mode", "Sprint 0=Auto 1=Hold 2=Toggle", 0.0, 2.0, 1.0)
+	for spec in [["touch_look_accel", "Touch look acceleration"], ["gyro_invert", "Invert gyro"], ["speed_lines_on", "Speed lines"], ["haptics_on", "Haptics (vibration)"], ["wall_assist", "Wall-run attach assist"], ["slide_assist", "Slide assist (lower speed gate)"], ["crouch_toggle", "Crouch toggle (off = hold)"], ["tech_button_on", "Contextual TECH touch button"]]:
+		var chk := CheckBox.new()
+		chk.text = spec[1]
+		chk.custom_minimum_size = Vector2(640, 52)
+		chk.add_theme_font_size_override("font_size", 24)
+		chk.set_pressed_no_signal(bool(game.settings.get(spec[0], false)))
+		var k: String = spec[0]
+		chk.toggled.connect(func(on: bool) -> void:
+			game.settings[k] = on
+			game.save_settings())
+		setv.add_child(chk)
 	_make_label("Touch buttons", 26, setv)
 	_add_slider(setv, "btn_scale", "Button size", 0.6, 1.6, 0.05)
 	_add_slider(setv, "btn_alpha", "Button opacity", 0.15, 1.0, 0.05)
@@ -1120,7 +1148,7 @@ func show_panel(name: String) -> void:
 	if name == "main":
 		_reset_menu_animation()
 		if main_map_btn:
-			main_map_btn.text = "MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 2)] + "  >"
+			main_map_btn.text = "MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 4)] + "  >"
 		if main_mode_btn:
 			var gm := clampi(int(game.settings.get("gamemode", 0)), 0, 3)
 			main_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[gm] + "  >"

@@ -144,6 +144,32 @@ var capsule_shape: CapsuleShape3D
 var capsule_h := 1.8
 var zip_entry_speed := 14.0  # B6: zipline exit keeps entry momentum
 var wind_player: AudioStreamPlayer
+# --- Round 3 movement ---
+var slide_player: AudioStreamPlayer
+var wall_player: AudioStreamPlayer
+var crouch_buffer := 0.0
+var grapple_buffer := 0.0
+var jump_kick_t := 0.0  # jump-then-crouch crouch-kick pairing
+var wall_detach_t := 0.0
+var wall_dir_detach_t := 0.0
+var last_touch_input := false
+var crouch_toggle_state := false
+var sprint_toggle_state := false
+var prev_sprint_btn := false
+var roll_t := 0.0
+var fov_punch := 0.0
+var grapple_los_t := 0.0
+var grapple_age := 0.0
+var net_events: Array = []
+var haptic_last_ms := 0
+var gyro_bias := Vector3.ZERO
+var gyro_cal_t := 0.0
+var gyro_cal_sum := Vector3.ZERO
+var gyro_cal_n := 0
+var prev_ads_gyro := false
+var tech_prev := false
+var is_wall_running_now := false
+var is_slide_now := false
 var reload_dur := 0.0
 var reload_snd := 0
 var reload_rounds := 0  # GL: grenades to insert one by one, drum rotates out
@@ -296,6 +322,53 @@ func _passive() -> int:
 	return clampi(int(game.settings.get("loadout_passive", 0)), 0, 2) if game else 0
 
 # A1: clamp horizontal speed only at the sanity ceiling.
+func _s(key: String, def):
+	return game.settings.get(key, def) if game else def
+
+func _forgive() -> float:
+	return clampf(float(_s("timing_forgiveness", 1.0)), 0.5, 1.5)
+
+func _buffer_window() -> float:
+	return (0.16 if last_touch_input else 0.13) * _forgive()
+
+func _haptic(ms: int, amp: float) -> void:
+	if not bool(_s("haptics_on", true)):
+		return
+	var now := Time.get_ticks_msec()
+	if now - haptic_last_ms < 60:
+		return
+	haptic_last_ms = now
+	var strength := clampf(float(_s("haptics_strength", 1.0)), 0.0, 1.5)
+	if strength <= 0.01:
+		return
+	Input.vibrate_handheld(ms, clampf(amp * strength, 0.0, 1.0))
+	var pads := Input.get_connected_joypads()
+	if not pads.is_empty():
+		Input.start_joy_vibration(pads[0], clampf(amp * 0.6 * strength, 0.0, 1.0),
+			clampf(amp * strength, 0.0, 1.0), float(ms) / 1000.0)
+
+func _net_event(ev: String) -> void:
+	net_events.append(ev)
+
+func move_state_flags() -> int:
+	var f := 0
+	if sliding > 0.0: f |= 1
+	if is_wall_running_now: f |= 2
+	if crouch_held: f |= 8
+	if grapple_t > 0.0: f |= 16
+	if roll_t > 0.0: f |= 32
+	if not is_on_floor(): f |= 64
+	return f
+
+func teleport_to(pos: Vector3) -> void:
+	global_position = pos
+	velocity = Vector3.ZERO
+	crouch_buffer = 0.0
+	grapple_buffer = 0.0
+	jump_buffer = 0.0
+	if has_method("reset_physics_interpolation"):
+		call("reset_physics_interpolation")
+
 func _clamp_hspeed(cap: float = SPEED_SANITY_CAP) -> void:
 	var hv := Vector3(velocity.x, 0, velocity.z)
 	if hv.length() > cap:
@@ -341,6 +414,9 @@ func apply_explosion_boost(blast_pos: Vector3, radius: float) -> void:
 	sliding = 0.0
 	jumps = mini(jumps, 1)  # double jump available after the boost
 	coyote = 0.0
+	fov_punch = 3.0
+	_net_event("explosion_boost")
+	_haptic(40, 0.9)
 
 # B4: headroom check before standing back up (rays above the head).
 func _can_stand() -> bool:
@@ -393,6 +469,16 @@ func _build_wind() -> void:
 	wind_player.volume_db = -60.0
 	add_child(wind_player)
 	wind_player.play()
+	for kind in ["slide", "wall"]:
+		var lp2 := AudioStreamPlayer.new()
+		lp2.stream = stream
+		lp2.volume_db = -60.0
+		add_child(lp2)
+		lp2.play()
+		if kind == "slide":
+			slide_player = lp2
+		else:
+			wall_player = lp2
 
 func base_fov() -> float:
 	return float(game.settings["fov"]) if game else BASE_FOV
@@ -1789,6 +1875,40 @@ func _update_firing_anim(delta: float) -> void:
 		if float(c["life"]) < 0.2:
 			node.scale = Vector3.ONE * (float(c["life"]) / 0.2)
 
+func _process(delta: float) -> void:
+	# Gyro aim (Settings, default OFF; mode 1 = ADS-only, 2 = always).
+	# Axis signs are per spec and MUST be verified on the Pixel.
+	var mode := int(_s("gyro_mode", 0))
+	if mode <= 0 or embarked or game == null:
+		prev_ads_gyro = ads
+		return
+	if game.has_method("pad_mode") and game.pad_mode():
+		return
+	if mode == 1 and not ads:
+		prev_ads_gyro = ads
+		return
+	var g := Input.get_gyroscope()
+	if ads and not prev_ads_gyro:
+		gyro_cal_t = 0.4
+		gyro_cal_sum = Vector3.ZERO
+		gyro_cal_n = 0
+	prev_ads_gyro = ads
+	if gyro_cal_t > 0.0:
+		gyro_cal_t -= delta
+		if g.length() < 0.05:
+			gyro_cal_sum += g
+			gyro_cal_n += 1
+		if gyro_cal_t <= 0.0 and gyro_cal_n > 0:
+			gyro_bias = gyro_cal_sum / float(gyro_cal_n)
+		return
+	g -= gyro_bias
+	if g.length() < 0.015:
+		return
+	var sens := clampf(float(_s("gyro_sens", 1.4)), 0.5, 3.0)
+	var inv := -1.0 if bool(_s("gyro_invert", false)) else 1.0
+	yaw -= g.y * sens * inv * delta
+	pitch = clamp(pitch - g.x * sens * inv * delta * invert_sign(), -1.45, 1.45)
+
 func _unhandled_input(event: InputEvent) -> void:
 	if embarked:
 		return
@@ -1829,14 +1949,20 @@ func _physics_process(delta: float) -> void:
 	var look: Vector2 = game.pad_look_vector()
 	var look_input := look
 	if look.length() > 0.0:
-		var ls: float = 2.9 * float(game.settings["pad_sens"]) * (0.55 if ads else 1.0) * aim_slowdown
-		yaw -= look.x * ls * delta
-		pitch = clamp(pitch - look.y * ls * delta * invert_sign(), -1.45, 1.45)
+		var ads_mult := clampf(float(_s("alc_ads_mult", 0.75)), 0.5, 1.0) if ads else 1.0
+		var yaw_rate := deg_to_rad(clampf(float(_s("alc_yaw", 300.0)), 180.0, 450.0))
+		var pitch_rate := deg_to_rad(clampf(float(_s("alc_pitch", 250.0)), 150.0, 360.0))
+		var ls: float = float(game.settings["pad_sens"]) * ads_mult * aim_slowdown
+		yaw -= look.x * yaw_rate * ls * delta
+		pitch = clamp(pitch - look.y * pitch_rate * ls * delta * invert_sign(), -1.45, 1.45)
 	if t.has("look_delta"):
 		var ld: Vector2 = t["look_delta"]
 		if ld.length() > 0.5:
 			look_input += ld.normalized()
+		last_touch_input = true
 		var ts: float = 0.004 * float(game.settings["touch_sens"]) * aim_slowdown
+		if bool(_s("touch_look_accel", false)):
+			ts *= 1.0 + minf(ld.length() / 200.0, 1.0) * 0.6
 		yaw -= ld.x * ts
 		pitch = clamp(pitch - ld.y * ts * invert_sign(), -1.45, 1.45)
 		t["look_delta"] = Vector2.ZERO
@@ -1855,21 +1981,43 @@ func _physics_process(delta: float) -> void:
 	if t.has("move"):
 		var mv: Vector2 = t["move"]
 		if mv.length() > 0.1:
-			input2 = mv
+			last_touch_input = true
+			var ml := mv.length()
+			var shaped := clampf((ml - 0.08) / (0.95 - 0.08), 0.0, 1.0)
+			input2 = mv.normalized() * pow(shaped, 1.15)
 	input2 = input2.limit_length(1.0)
 	var wish := (transform.basis * Vector3(input2.x, 0, input2.y))
 	wish.y = 0.0
 	if wish.length() > 0.01:
 		wish = wish.normalized() * input2.length()
 
-	var crouching: bool = Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C) or game.pad_pressed("crouch") or bool(t.get("crouch", false))
+	var crouch_raw: bool = Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C) or game.pad_pressed("crouch") or bool(t.get("crouch", false))
+	if bool(t.get("crouch", false)):
+		last_touch_input = true
+	var crouching := false
+	if bool(_s("crouch_toggle", false)):
+		if crouch_raw and not prev_crouch:
+			crouch_toggle_state = not crouch_toggle_state
+		crouching = crouch_toggle_state
+	else:
+		crouch_toggle_state = false
+		crouching = crouch_raw
 	crouch_held = crouching
 	# Auto-sprint (Logan): moving forward sprints automatically, no sprint
 	# button/toggle. Controller LS click / Shift are no longer required
 	# (LS click stays mapped harmlessly, e.g. Titan dash).
 	# B2: TF2 sprint cone -- full stick, not backpedalling. Strafe-
 	# running to a wall keeps sprint speed; pure backpedal walks.
+	var sprint_btn: bool = Input.is_key_pressed(KEY_SHIFT) or game.pad_pressed("sprint")
+	if sprint_btn and not prev_sprint_btn:
+		sprint_toggle_state = not sprint_toggle_state
+	prev_sprint_btn = sprint_btn
+	var sprint_mode := int(_s("sprint_mode", 0))  # 0 auto / 1 hold / 2 toggle
 	var sprinting: bool = input2.length() > 0.85 and input2.y < 0.35
+	if sprint_mode == 1 and not last_touch_input:
+		sprinting = sprinting and sprint_btn
+	elif sprint_mode == 2:
+		sprinting = sprinting and sprint_toggle_state
 	var speed := SPRINT if sprinting else WALK
 	if stim_t > 0.0:
 		speed *= 1.55  # stim: massive speed boost
@@ -1884,11 +2032,41 @@ func _physics_process(delta: float) -> void:
 	if on_floor and not was_on_floor:
 		ground_time = 0.0  # landing: keep horizontal momentum (slide/bhop out of it)
 		# B7: landing dip proportional to fall speed, capped 0.09 m.
-		land_dip = clampf(-prev_vy * 0.008, 0.0, 0.09)
+		land_dip = clampf(-prev_vy * 0.008, 0.0, 0.09) * clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0)
+		var fall_speed := -prev_vy
+		_haptic(int(clampf(10.0 + fall_speed, 10.0, 35.0)), clampf(0.3 + fall_speed * 0.04, 0.3, 0.8))
+		# Slant boost: steep down-ramp landing converts fall to speed.
+		var fn_land := get_floor_normal()
+		var slope_ang := rad_to_deg(acos(clampf(fn_land.y, -1.0, 1.0)))
+		if fall_speed > 4.0 and slope_ang >= 25.0 and slope_ang <= 50.0:
+			var downhill := (Vector3.DOWN - fn_land * Vector3.DOWN.dot(fn_land)).normalized()
+			var hv_land := Vector3(velocity.x, 0, velocity.z)
+			var heading_ok := hv_land.length() < 1.0 or hv_land.normalized().dot(Vector3(downhill.x, 0, downhill.z).normalized()) > 0.5
+			if heading_ok:
+				var gain := fall_speed * 0.55 * sin(deg_to_rad(slope_ang)) / sin(deg_to_rad(35.0))
+				gain *= clampf(1.0 - (hv_land.length() - 14.0) / 8.0, 0.2, 1.0)
+				velocity.x += downhill.x * gain
+				velocity.z += downhill.z * gain
+				velocity.y = maxf(velocity.y, -1.5)
+				slide_boost_timer = 0.0
+				land_dip *= 0.5
+				_net_event("slant_boost")
+		# Landing roll: big fall + crouch keeps 85% speed, no dip.
+		elif fall_speed > 9.0 and (crouching or crouch_buffer > 0.0):
+			roll_t = 0.45
+			velocity.x *= 0.85
+			velocity.z *= 0.85
+			land_dip = 0.0
+			_net_event("landing_roll")
 	if not on_floor:
 		prev_vy = velocity.y  # last airborne fall speed for landing dip
 	land_dip = move_toward(land_dip, 0.0, delta * 0.72)  # recover ~8/s feel
 	move_clock += delta
+	crouch_buffer = maxf(crouch_buffer - delta, 0.0)
+	grapple_buffer = maxf(grapple_buffer - delta, 0.0)
+	jump_kick_t = maxf(jump_kick_t - delta, 0.0)
+	roll_t = maxf(roll_t - delta, 0.0)
+	fov_punch = move_toward(fov_punch, 0.0, delta * 10.0)
 	flick_cd = maxf(flick_cd - delta, 0.0)
 	bump_cd = maxf(bump_cd - delta, 0.0)
 	crouch_kick_t = maxf(crouch_kick_t - delta, 0.0)
@@ -1932,16 +2110,36 @@ func _physics_process(delta: float) -> void:
 	var crouch_edge := crouching and not prev_crouch
 	prev_crouch = crouching
 	# A4 half-slide: crouch pressed just before/after touchdown.
+	if crouch_edge:
+		crouch_buffer = _buffer_window()
+		if jump_kick_t > 0.0 and is_wall_running_now:
+			crouch_kick_t = 0.10
+			jump_buffer = 0.10 * _forgive()
 	if crouch_edge and (not on_floor or ground_time <= 0.12):
-		half_slide_t = 0.12
+		half_slide_t = 0.12 * _forgive()
+	var tech_now: bool = bool(t.get("tech", false))
+	if tech_now and not tech_prev:
+		last_touch_input = true
+		if is_wall_running_now:
+			crouch_kick_t = 0.10
+			jump_buffer = 0.10 * _forgive()
+		elif not on_floor:
+			jump_buffer = 0.18 * _forgive()
+		else:
+			crouch_buffer = _buffer_window()
+	tech_prev = tech_now
 	if jump_edge:
-		jump_buffer = 0.18
+		jump_buffer = 0.18 * _forgive()
+		if is_wall_running_now:
+			jump_kick_t = 0.06 * _forgive()
 	elif crouch_released and bool(game.settings.get("slide_release_jump", true)) \
 			and on_floor and slide_recent > 0.0 and hspeed > SLIDE_MIN_SPEED:
-		jump_buffer = 0.18
+		jump_buffer = 0.18 * _forgive()
 		coyote = maxf(coyote, 0.05)
 	else:
 		jump_buffer = maxf(jump_buffer - delta, 0.0)
+
+
 
 	# Slide (TF2): crouch above walk speed. The boost is
 	# granted once at slide start, then friction continuously decays
@@ -1954,9 +2152,10 @@ func _physics_process(delta: float) -> void:
 		slide_input_consumed = false
 		slide_hop_armed = false
 	var half_slide := half_slide_t > 0.0 and slide_boost_timer > 0.0
-	if on_floor and crouching and sliding <= 0.0 and not shield_active \
+	var slide_gate := 4.5 if bool(_s("slide_assist", false)) else SLIDE_MIN_SPEED
+	if on_floor and (crouching or crouch_buffer > 0.0) and sliding <= 0.0 and not shield_active \
 			and (not slide_input_consumed or slide_hop_armed or half_slide) \
-			and (slide_cooldown <= 0.0 or half_slide) and hspeed > SLIDE_MIN_SPEED:
+			and (slide_cooldown <= 0.0 or half_slide) and hspeed > slide_gate:
 		# A4: half-slide = shorter slide, no boost (timer governs),
 		# entered instantly on a landing-timed crouch press.
 		sliding = 0.55 if half_slide else SLIDE_TIME
@@ -1964,6 +2163,9 @@ func _physics_process(delta: float) -> void:
 			land_dip = maxf(land_dip, 0.05)
 			half_slide_t = 0.0
 		slide_input_consumed = true
+		crouch_buffer = 0.0
+		_haptic(10, 0.25)
+		_net_event("slide")
 		slide_hop_armed = false
 		if slide_boost_timer <= 0.0:
 			slide_boost_timer = SLIDE_BOOST_TIMER
@@ -2054,7 +2256,20 @@ func _physics_process(delta: float) -> void:
 	walljump_cd = maxf(walljump_cd - delta, 0.0)
 	var move_input := input2.length()
 	var prev_was_wall_running := was_wall_running
-	if move_input < 0.15 and not wall_hanging:
+	# Detach hysteresis: release must be <0.10 sustained >0.05 s so
+	# analog noise cannot flicker Logan's stick-release rule.
+	if move_input < 0.10:
+		wall_detach_t += delta
+	else:
+		wall_detach_t = 0.0
+	var stick_released := move_input < 0.10 and wall_detach_t > 0.05
+	if was_wall_running and wish.length() > 0.5 and hspeed > 1.0 and wish.normalized().dot(hvel.normalized()) < -0.5:
+		wall_dir_detach_t += delta
+	else:
+		wall_dir_detach_t = 0.0
+	if wall_dir_detach_t > 0.08:
+		stick_released = true
+	if stick_released and not wall_hanging:
 		# Joystick released: stop wall-running. Wall Hangs: hang instead.
 		if was_wall_running and _passive() == 2 and not wall_hang_used and not on_floor:
 			wall_hanging = true
@@ -2064,7 +2279,8 @@ func _physics_process(delta: float) -> void:
 		was_wall_running = false
 	elif not on_floor and not wall_hanging and wallrun_t < WALLRUN_TIME and hspeed > 1.2 and velocity.y < 7.0 and walljump_cd <= 0.0:
 		wall_candidate = _find_wall(hvel)
-	if not wall_candidate.is_empty() and move_input >= 0.15 and not shield_active:
+	var attach_input_ok := move_input >= 0.18 or (prev_was_wall_running and move_input >= 0.10)
+	if not wall_candidate.is_empty() and attach_input_ok and not shield_active:
 		var n: Vector3 = wall_candidate["normal"]
 		# B5 wall bump: crouch HELD (not tapped) into a wall bumps off
 		# with minimal loss + double-jump refresh instead of attaching.
@@ -2092,11 +2308,15 @@ func _physics_process(delta: float) -> void:
 			wall_running = true
 			wallrun_grace = 0.0
 			wall_coyote = 0.0
+			slide_boost_timer = 0.0  # wall contact resets slideboost
+			if not prev_was_wall_running:
+				_haptic(12, 0.35)
+				_net_event("wall_attach")
 	# A2 wall coyote: leaving a wall by edge/expiry (NOT stick-release,
 	# Logan's detach rule, and not by jumping) opens a 0.14 s window
 	# where jump still wall-kicks instead of wasting the double jump.
 	if prev_was_wall_running and not wall_running and not on_floor \
-			and not wall_hanging and move_input >= 0.15 and walljump_cd <= 0.0 \
+			and not wall_hanging and not stick_released and walljump_cd <= 0.0 \
 			and last_wall_normal != Vector3.ZERO:
 		wall_coyote = 0.14
 		wall_coyote_normal = last_wall_normal
@@ -2108,7 +2328,7 @@ func _physics_process(delta: float) -> void:
 		1.0 if (not wall_candidate.is_empty() and not on_floor) else 0.0, delta * 8.0)
 	# Wall-run timer expired on the wall -> Wall Hangs passive.
 	if not wall_running and was_wall_running and _passive() == 2 and not wall_hang_used \
-			and not on_floor and wallrun_t >= WALLRUN_TIME - 0.05 and move_input >= 0.15:
+			and not on_floor and wallrun_t >= WALLRUN_TIME - 0.05 and not stick_released:
 		wall_hanging = true
 		wall_hang_t = 3.0
 		wall_hang_used = true
@@ -2116,7 +2336,7 @@ func _physics_process(delta: float) -> void:
 		wall_hang_t -= delta
 		velocity = Vector3.ZERO  # hang right where you are
 		wall_side = clampf(wall_normal.dot(transform.basis.x), -1.0, 1.0)
-		cam.rotation.z = lerpf(cam.rotation.z, -wall_side * 0.24, clampf(delta * 9.0, 0.0, 1.0))
+		cam.rotation.z = lerpf(cam.rotation.z, -wall_side * 0.24 * clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0), clampf(delta * 9.0, 0.0, 1.0))
 		if wall_hang_t <= 0.0:
 			wall_hanging = false
 			walljump_cd = 0.25
@@ -2140,10 +2360,17 @@ func _physics_process(delta: float) -> void:
 		velocity.z = along.z * boosted - wall_normal.z * into
 		# Camera roll: top of head tilts AWAY from wall.
 		wall_side = clampf(wall_normal.dot(transform.basis.x), -1.0, 1.0)
-		cam.rotation.z = lerpf(cam.rotation.z, -wall_side * 0.24, clampf(delta * 9.0, 0.0, 1.0))
+		cam.rotation.z = lerpf(cam.rotation.z, -wall_side * 0.24 * clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0), clampf(delta * 9.0, 0.0, 1.0))
 	elif not wall_hanging:
-		# B7 strafe lean: small roll into lateral input when grounded.
-		var lean := -input2.x * 0.03 if on_floor else 0.0
+		# B7 strafe lean + slide roll; ADS removes roll for aim stability.
+		var fx := clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0)
+		var lean := (-input2.x * 0.03 if on_floor else 0.0) * fx
+		if slide_active:
+			lean += -input2.x * 0.06 * fx
+		if grapple_t > 0.0:
+			lean += clampf(input2.x * 0.08, -0.08, 0.08) * fx
+		if ads:
+			lean = 0.0
 		cam.rotation.z = lerpf(cam.rotation.z, lean, clampf(delta * 9.0, 0.0, 1.0))
 		if not on_floor:
 			velocity.y -= GRAVITY * (0.90 if velocity.y > 0.0 else 1.08) * delta
@@ -2151,13 +2378,18 @@ func _physics_process(delta: float) -> void:
 		was_wall_running = true
 	elif not wall_hanging:
 		was_wall_running = false
+	is_wall_running_now = wall_running
+	is_slide_now = slide_active
+	if roll_t > 0.0:
+		var roll_p := 1.0 - roll_t / 0.45
+		cam.rotation.x = pitch + cam_kick + sin(roll_p * PI) * 0.35 * clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0)
 
 	# Horizontal movement: Source-style accelerate (no velocity lerp caps)
 	if sliding <= 0.0 and not wall_running and not wall_hanging:
 		if on_floor:
 			# A4 friction ramp: 0 -> full over 0.05..0.28 s grounded,
 			# so a late bhop/slide-hop press doesn't kill the string.
-			var fric_scale := smoothstep(0.05, 0.28, ground_time)
+			var fric_scale := 0.0 if roll_t > 0.0 else smoothstep(0.05, 0.28, ground_time)
 			if fric_scale > 0.0 and hspeed > 0.01:
 				var drop := hspeed * GROUND_FRICTION * fric_scale * delta
 				var ns2 := maxf(hspeed - drop, 0.0)
@@ -2222,7 +2454,13 @@ func _physics_process(delta: float) -> void:
 	# wasted as an early double jump. (jump_now/edge/buffer are handled
 	# above.)
 	if jump_buffer > 0.0:
-		if wall_hanging:
+		if grapple_t > 0.0 and grapple_age > 0.15:
+			jump_buffer = 0.0
+			grapple_t = 0.0
+			velocity.y = maxf(velocity.y, 5.5)
+			jumps = 1
+			_net_event("grapple_cancel")
+		elif wall_hanging:
 			jump_buffer = 0.0
 			wall_hanging = false
 			wall_hang_t = 0.0
@@ -2236,6 +2474,9 @@ func _physics_process(delta: float) -> void:
 			# angle kick (more away, full jump height).
 			var crouch_kick := crouch_kick_t > 0.0
 			crouch_kick_t = 0.0
+			if crouch_kick:
+				_net_event("crouch_kick")
+				_haptic(18, 0.5)
 			velocity.y = JUMP_VEL * (1.0 if crouch_kick else 0.95) * (1.28 if _passive() == 1 else 1.0)
 			# Wall-kick (TF2): jumping in the first ~5 ticks of contact
 			# grants the biggest along-wall boost; a regular wall jump
@@ -2300,8 +2541,10 @@ func _physics_process(delta: float) -> void:
 	# FOV kick with speed (sprint / slide / wall-run), ADS overrides in _weapons
 	if not ads:
 		var sp := Vector3(velocity.x, 0, velocity.z).length()
-		var fov_t := base_fov() + clampf((sp - WALK) * 1.5, 0.0, 10.0) + (12.0 if stim_t > 0.0 else 0.0)  # stim FOV kick
-		cam.fov = lerpf(cam.fov, fov_t, clampf(delta * 6.0, 0.0, 1.0))
+		var kick := 14.0 * smoothstep(SPRINT, 20.0, sp) * clampf(float(_s("fov_kick", 1.0)), 0.0, 1.0)
+		var fov_t := base_fov() + kick + (6.0 if stim_t > 0.0 else 0.0) + fov_punch
+		var frate := 5.0 if fov_t > cam.fov else 3.0
+		cam.fov = lerpf(cam.fov, fov_t, 1.0 - exp(-frate * delta))
 
 	# Ziplines: you must JUMP to grab one — a jump press arms a short
 	# grab window, and only inside that window does passing near a line
@@ -2365,13 +2608,7 @@ func _physics_process(delta: float) -> void:
 				jump_buffer = 0.0
 				jumps = 1
 				break
-	# B7 wind audio: fades in above 10 m/s horizontal.
-	if wind_player:
-		var wsp := Vector3(velocity.x, 0, velocity.z).length()
-		var wtarget := clampf((wsp - 10.0) / 12.0, 0.0, 1.0)
-		var wdb := lerpf(-60.0, -16.0, wtarget)
-		wind_player.volume_db = lerpf(wind_player.volume_db, wdb, clampf(delta * 4.0, 0.0, 1.0))
-		wind_player.pitch_scale = lerpf(0.8, 1.25, wtarget)
+	_update_move_audio(delta)
 	move_and_slide()
 	_weapons(delta, t)
 
@@ -2406,7 +2643,8 @@ func _find_wall(hvel: Vector3) -> Dictionary:
 	for h in [-0.5, 0.0, 0.5]:
 		var origin := global_position + Vector3(0, h, 0)
 		for d in dirs:
-			var query := PhysicsRayQueryParameters3D.create(origin, origin + d * 0.52)
+			var ray_len := 0.70 if bool(_s("wall_assist", false)) else 0.52
+			var query := PhysicsRayQueryParameters3D.create(origin, origin + d * ray_len)
 			query.exclude = [get_rid()]
 			var hit := space.intersect_ray(query)
 			if hit.is_empty():
@@ -3353,6 +3591,11 @@ func _abilities(delta: float, t: Dictionary) -> void:
 	prev_tactical = tac_now
 	# Tactical (LB / Gadget 2): Cloak / Stim / Grapple Hook
 	var ord_now: bool = Input.is_key_pressed(KEY_X) or game.pad_pressed("tactical") or bool(t.get("gadget2", false))
+	if ord_now and not prev_ordnance and tactical_cd > 0.0 and int(game.settings.get("loadout_tactical", 0)) == 2:
+		grapple_buffer = _buffer_window()
+	if grapple_buffer > 0.0 and tactical_cd <= 0.0 and int(game.settings.get("loadout_tactical", 0)) == 2 and grapple_t <= 0.0:
+		grapple_buffer = 0.0
+		_try_grapple()
 	if ord_now and not prev_ordnance and tactical_cd <= 0.0:
 		match int(game.settings.get("loadout_tactical", 0)):
 			3:  # Smoke grenade: cloud blocks enemy line of sight
@@ -3371,19 +3614,8 @@ func _abilities(delta: float, t: Dictionary) -> void:
 				tactical_cd = 12.0
 				stim_t = 3.5
 				get_tree().call_group("hud", "show_message", "Stim!")
-			2:  # Grapple hook: fire hook, pull player to the point
-				var gfrom := cam.global_position
-				var gdir := -cam.global_transform.basis.z
-				var gq := PhysicsRayQueryParameters3D.create(gfrom, gfrom + gdir * 50.0)
-				gq.exclude = [get_rid()]
-				var ghit := get_world_3d().direct_space_state.intersect_ray(gq)
-				if ghit:
-					tactical_cd = 7.0
-					grapple_anchor = ghit.position
-					grapple_t = 1.6
-					get_tree().call_group("hud", "show_message", "Grapple!")
-				else:
-					get_tree().call_group("hud", "show_message", "Grapple: no anchor")
+			2:  # Grapple hook (swing physics, round 3)
+				_try_grapple()
 			_:  # Cloak (default)
 				tactical_cd = 8.0
 				cloak_t = 3.0
@@ -3397,8 +3629,19 @@ func _abilities(delta: float, t: Dictionary) -> void:
 		hp = minf(hp + 35.0 * delta, 100.0)
 	if grapple_t > 0.0:
 		grapple_t -= delta
+		grapple_age += delta
 		var to_anchor := grapple_anchor - global_position
-		if to_anchor.length() < 2.2:
+		# Line-of-sight break detach
+		var lq := PhysicsRayQueryParameters3D.create(global_position, grapple_anchor)
+		lq.exclude = [get_rid()]
+		var lhit := get_world_3d().direct_space_state.intersect_ray(lq)
+		if not lhit.is_empty() and (lhit.position as Vector3).distance_to(grapple_anchor) > 0.6:
+			grapple_los_t += delta
+		else:
+			grapple_los_t = 0.0
+		if grapple_los_t > 0.25:
+			grapple_t = 0.0
+		elif to_anchor.length() < 1.6:
 			grapple_t = 0.0
 			# B6 slingshot exit: keep momentum along look/move dir,
 			# at least 14 m/s, instead of killing it to 40%.
@@ -3409,7 +3652,16 @@ func _abilities(delta: float, t: Dictionary) -> void:
 			velocity = exit_dir * minf(keep, SPEED_SANITY_CAP) + Vector3.UP * 4.0
 			jumps = mini(jumps, 1)
 		else:
-			velocity = to_anchor.normalized() * 32.0 + Vector3.UP * 1.5  # faster pull (Logan)
+			# Swing: accelerate toward anchor, reel floor, gravity x0.55
+			# (counteract 45% here; air steer still bends the pendulum).
+			var gdir2 := to_anchor.normalized()
+			velocity += gdir2 * 55.0 * delta
+			velocity.y += GRAVITY * 0.45 * delta
+			var radial := velocity.dot(gdir2)
+			if radial < 14.0:
+				velocity += gdir2 * (14.0 - radial) * minf(1.0, 10.0 * delta)
+			if velocity.length() > 24.0:
+				velocity = velocity.normalized() * 24.0
 		_update_grapple_line()
 	elif grapple_line:
 		grapple_line.visible = false
@@ -5362,3 +5614,42 @@ func _update_shadow_body() -> void:
 				if want.begins_with("wallrun"):
 					ts = clampf(sp / 8.0, 0.9, 1.12)
 		shadow_anim.speed_scale = lerpf(shadow_anim.speed_scale, ts, clampf(get_physics_process_delta_time() * 5.0, 0.0, 1.0))
+
+
+# --- Round 3: move audio, grapple fire ---
+func _try_grapple() -> void:
+	var gfrom := cam.global_position
+	var gdir := -cam.global_transform.basis.z
+	var gq := PhysicsRayQueryParameters3D.create(gfrom, gfrom + gdir * 50.0)
+	gq.exclude = [get_rid()]
+	var ghit := get_world_3d().direct_space_state.intersect_ray(gq)
+	if ghit:
+		tactical_cd = 7.0
+		grapple_anchor = ghit.position
+		grapple_t = 1.6
+		grapple_age = 0.0
+		grapple_los_t = 0.0
+		_net_event("grapple")
+		get_tree().call_group("hud", "show_message", "Grapple!")
+	else:
+		get_tree().call_group("hud", "show_message", "Grapple: no anchor")
+
+func _update_move_audio(delta: float) -> void:
+	var vol := clampf(float(_s("move_audio_vol", 0.7)), 0.0, 1.0)
+	var sp := Vector3(velocity.x, 0, velocity.z).length()
+	if wind_player:
+		var wtarget := clampf((sp - 10.0) / 12.0, 0.0, 1.0)
+		var wdb := lerpf(-60.0, -16.0, wtarget) if vol > 0.01 else -60.0
+		wind_player.volume_db = lerpf(wind_player.volume_db, wdb + (vol - 0.7) * 12.0, clampf(delta * 4.0, 0.0, 1.0))
+		wind_player.pitch_scale = lerpf(0.8, 1.25, wtarget)
+	if slide_player:
+		var st := clampf(sp / 14.0, 0.0, 1.0) if is_slide_now else 0.0
+		var sdb := lerpf(-60.0, -20.0, st) if vol > 0.01 else -60.0
+		slide_player.volume_db = lerpf(slide_player.volume_db, sdb + (vol - 0.7) * 12.0, clampf(delta * 8.0, 0.0, 1.0))
+		slide_player.pitch_scale = lerpf(0.9, 1.3, st)
+	if wall_player:
+		var wt := clampf(sp / 14.0, 0.0, 1.0) * 0.7 if is_wall_running_now else 0.0
+		var wdb2 := lerpf(-60.0, -24.0, wt) if vol > 0.01 else -60.0
+		wall_player.volume_db = lerpf(wall_player.volume_db, wdb2 + (vol - 0.7) * 12.0, clampf(delta * 8.0, 0.0, 1.0))
+		wall_player.pitch_scale = lerpf(0.85, 1.2, wt)
+

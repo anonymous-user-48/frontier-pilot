@@ -35,7 +35,9 @@ var hp_label: Label
 var hud_weapon_rects: Array = [Rect2(), Rect2()]
 var _hud_state_key := ""
 var prompt_label: Label
-var speed_label: Label  # C3 speedometer (Settings toggle, default on)
+var speed_label: Label
+var speed_lines: Control
+var _speed_alpha := 0.0  # C3 speedometer (Settings toggle, default on)
 var score_panel: Panel
 var score_label: Label
 var slot_labels: Array = []
@@ -238,6 +240,24 @@ func _ready() -> void:
 	if msg_label:
 		msg_label.visible = false  # no top-center status text (Logan)
 
+class SpeedLines:
+	extends Control
+	var alpha := 0.0
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+	func _draw() -> void:
+		if alpha <= 0.01:
+			return
+		var vp := size
+		var c := vp * 0.5
+		for i in 14:
+			var ang := float(i) / 14.0 * TAU + 0.3
+			var dir := Vector2(cos(ang), sin(ang))
+			var r0 := vp.y * 0.42
+			var r1 := r0 + vp.y * 0.16 * alpha
+			draw_line(c + dir * r0, c + dir * r1, Color(1, 1, 1, 0.35 * alpha), 3.0)
+
 func set_touch_controls_visible(v: bool) -> void:
 	if edit_mode:
 		v = true
@@ -278,6 +298,29 @@ func _process(_delta: float) -> void:
 		hp_fill.visible = show_cards
 		hp_label.visible = show_cards
 	_update_vignettes(game, show_cards, _delta)
+	if bool(touch_state.get("gauntlet_reset", false)):
+		touch_state["gauntlet_reset"] = false
+		if bool(game.get("gauntlet_active")):
+			game._gauntlet_reset()
+	for b in buttons:
+		if b["id"] == "tech_btn":
+			var vis: bool = touch_controls_visible and bool(game.settings.get("tech_button_on", false))
+			b["panel"].visible = vis
+			b["lbl"].visible = vis
+		elif b["id"] == "reset_btn":
+			var vis2: bool = touch_controls_visible and bool(game.get("gauntlet_active"))
+			b["panel"].visible = vis2
+			b["lbl"].visible = vis2
+	if speed_lines:
+		var pl2: Node = game.get("player_node")
+		var hs2 := 0.0
+		if pl2 and show_cards:
+			var v2: Vector3 = pl2.get("velocity")
+			hs2 = Vector2(v2.x, v2.z).length()
+		var target_a := clampf((hs2 - 14.0) / 8.0, 0.0, 1.0) if bool(game.settings.get("speed_lines_on", true)) else 0.0
+		_speed_alpha = lerpf(_speed_alpha, target_a, clampf(_delta * 5.0, 0.0, 1.0))
+		speed_lines.alpha = _speed_alpha
+		speed_lines.queue_redraw()
 	# C3 speedometer: horizontal speed, km/h like TF2's HUD mod.
 	if speed_label:
 		var show_speed: bool = show_cards and bool(game.settings.get("speedometer_on", true))
@@ -351,7 +394,7 @@ func _scan_minimap(game: Node) -> void:
 	var bounds_list := [Rect2(-90, -34, 180, 68), Rect2(-62, -62, 124, 124),
 		Rect2(-90, -70, 180, 140), Rect2(-35, -40, 70, 80)]
 	minimap.bounds = bounds_list[clampi(_minimap_map, 0, 3)]
-	minimap.map_name = game.MAP_NAMES[clampi(_minimap_map, 0, 3)]
+	minimap.map_name = game.MAP_NAMES[clampi(_minimap_map, 0, 4)]
 	# Footprints are captured by main before the map meshes are
 	# merged into chunks (merged geometry has no per-building
 	# footprints left to scan).
@@ -496,6 +539,11 @@ func _build() -> void:
 	_add_button("melee", "Melee", Vector2(0.687, 0.544), 0.095, "melee")
 	_add_button("ads_big", "ADS", Vector2(0.838, 0.683), 0.168, "ads", true)
 	_add_button("gear", "⚙", Vector2(0.955, 0.080), 0.050, "")
+	_add_button("tech_btn", "TECH", Vector2(0.285, 0.375), 0.070, "tech")
+	_add_button("reset_btn", "RESET", Vector2(0.075, 0.13), 0.055, "gauntlet_reset")
+	speed_lines = SpeedLines.new()
+	add_child(speed_lines)
+	move_child(speed_lines, 0)
 	_build_hud_cards()
 	_build_settings()
 
