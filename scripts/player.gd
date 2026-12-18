@@ -244,7 +244,6 @@ var zip_active := false
 var zip_a := Vector3.ZERO
 var zip_b := Vector3.ZERO
 var zip_cd := 0.0
-var zip_grab_t := 0.0  # jump-press window: only a jump grabs a zipline
 var grapple_line: MeshInstance3D
 var support_joints: Array = []  # wrist/cuff/elbow joint spheres
 var rev_cyl_pivot: Node3D  # revolver cylinder swing-out pivot
@@ -2512,6 +2511,8 @@ func _physics_process(delta: float) -> void:
 			wallrun_t = 0.0
 			walljump_cd = 0.16
 			jumps = 1
+		elif _try_zip_grab():
+			jump_buffer = 0.0
 		elif coyote > 0.0:
 			jump_buffer = 0.0
 			velocity.y = JUMP_VEL * (1.30 if _passive() == 1 else 1.0)
@@ -2546,15 +2547,9 @@ func _physics_process(delta: float) -> void:
 		var frate := 5.0 if fov_t > cam.fov else 3.0
 		cam.fov = lerpf(cam.fov, fov_t, 1.0 - exp(-frate * delta))
 
-	# Ziplines: you must JUMP to grab one — a jump press arms a short
-	# grab window, and only inside that window does passing near a line
-	# attach. Falling/wall-running/sliding past a line never grabs.
-	# Jump again while riding to drop off with momentum.
+	# Ziplines: grab only on a jump press in range (see
+	# _try_zip_grab). Jump again while riding to drop off.
 	zip_cd = maxf(zip_cd - delta, 0.0)
-	if jump_edge and not zip_active:
-		zip_grab_t = 0.4
-	else:
-		zip_grab_t = maxf(zip_grab_t - delta, 0.0)
 	if zip_active:
 		var zd := zip_b - zip_a
 		var zlen := zd.length()
@@ -2580,37 +2575,42 @@ func _physics_process(delta: float) -> void:
 				var inward := Vector3(zdir.x, 0, zdir.z)
 				velocity = inward.normalized() * 6.0 + Vector3.UP * 5.0
 				jumps = 1
-	elif zip_cd <= 0.0 and zip_grab_t > 0.0 and not on_floor and game and "ziplines" in game:
-		for zl in game.ziplines:
-			var za: Vector3 = zl[0]
-			var zb: Vector3 = zl[1]
-			if zl.size() > 2 and zl[2]:
-				# Bidirectional (floor-to-roof): ride toward the far
-				# end from whichever half of the line was grabbed.
-				var bd := zb - za
-				var bt := (global_position + Vector3(0, 1.6, 0) - za).dot(bd.normalized())
-				if bt > bd.length() * 0.5:
-					var btmp := za; za = zb; zb = btmp
-			# Ride toward whichever end is lower / ahead of travel
-			elif zb.y > za.y:
-				var tmp := za; za = zb; zb = tmp
-			var zd2 := zb - za
-			var zlen2 := zd2.length()
-			var zdir2 := zd2 / maxf(zlen2, 0.001)
-			var zt2 := clampf((global_position + Vector3(0, 1.6, 0) - za).dot(zdir2), 0.0, zlen2)
-			var zpoint2 := za + zdir2 * zt2
-			if zpoint2.distance_to(global_position + Vector3(0, 1.6, 0)) < 2.4 and zt2 < zlen2 - 2.0:
-				zip_entry_speed = Vector3(velocity.x, 0, velocity.z).length()
-				zip_active = true
-				zip_a = za
-				zip_b = zb
-				zip_grab_t = 0.0
-				jump_buffer = 0.0
-				jumps = 1
-				break
 	_update_move_audio(delta)
 	move_and_slide()
 	_weapons(delta, t)
+
+# Zipline grab (Logan 2026-12-18): ONLY a fresh (or buffered)
+# jump press while within 2.4 m of a line grabs it. Passing near
+# a line mid-jump / falling / wall-running never auto-grabs: the
+# old 0.4 s post-press grab window is gone. Called from the jump
+# handling, so a press near a line grabs instead of double-jumping
+# (wall jumps keep priority); no line in range = normal jump.
+func _try_zip_grab() -> bool:
+	if zip_active or zip_cd > 0.0 or not game or not ("ziplines" in game):
+		return false
+	for zl in game.ziplines:
+		var za: Vector3 = zl[0]
+		var zb: Vector3 = zl[1]
+		if zl.size() > 2 and zl[2]:
+			var bd := zb - za
+			var bt := (global_position + Vector3(0, 1.6, 0) - za).dot(bd.normalized())
+			if bt > bd.length() * 0.5:
+				var btmp := za; za = zb; zb = btmp
+		elif zb.y > za.y:
+			var tmp := za; za = zb; zb = tmp
+		var zd := zb - za
+		var zlen := zd.length()
+		var zdir := zd / maxf(zlen, 0.001)
+		var zt := clampf((global_position + Vector3(0, 1.6, 0) - za).dot(zdir), 0.0, zlen)
+		var zpoint := za + zdir * zt
+		if zpoint.distance_to(global_position + Vector3(0, 1.6, 0)) < 2.4 and zt < zlen - 2.0:
+			zip_entry_speed = Vector3(velocity.x, 0, velocity.z).length()
+			zip_active = true
+			zip_a = za
+			zip_b = zb
+			jumps = 1
+			return true
+	return false
 
 # Forgiving wall detection: rays to both sides (facing-relative and
 # velocity-relative, plus forward diagonals for corners) at 3 heights,
