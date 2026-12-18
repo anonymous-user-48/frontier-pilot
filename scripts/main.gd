@@ -1166,10 +1166,12 @@ func _building(cx: float, cz: float, w: float, h: float, d: float, color: Color,
 			for j in lz:
 				var px := cx + (float(i) + 0.5) / float(lx) * w - w * 0.5
 				var pz := cz + (float(j) + 0.5) / float(lz) * d - d * 0.5
-				_glow_box(Vector3(px, base_y + h - 0.22, pz), Vector3(1.6, 0.14, 0.5),
+				_glow_box(Vector3(px, base_y + h - 1.0, pz), Vector3(1.6, 0.14, 0.5),
 					Color(1.0, 0.92, 0.75))
 	if with_roof:
-		_box(map_root, Vector3(cx, base_y + h + 0.3, cz), Vector3(w, 0.6, d), roof_color, name + "Roof")
+		# Roof top flush with the wall top: no raised lip around the
+		# sides of the building top (Logan, 2026-12-18).
+		_box(map_root, Vector3(cx, base_y + h - 0.3, cz), Vector3(w, 0.6, d), roof_color, name + "Roof")
 	nav_extra_points.append(Vector3(cx, base_y + 1, cz))
 	cover_points.append(Vector3(cx - w * 0.5 + 1.6, base_y + 1, cz - d * 0.5 + 1.6))
 	cover_points.append(Vector3(cx + w * 0.5 - 1.6, base_y + 1, cz + d * 0.5 - 1.6))
@@ -1204,9 +1206,7 @@ func _roof_hatch(cx: float, cz: float, w: float, d: float, y: float, thick: floa
 		_box(map_root, Vector3(hx, y, (z0 + hz0) * 0.5), Vector3(hs, thick, hz0 - z0), color, name)
 	if hz1 < z1:
 		_box(map_root, Vector3(hx, y, (hz1 + z1) * 0.5), Vector3(hs, thick, z1 - hz1), color, name)
-	# Hatch rim trim
-	_detail(Vector3(hx, y + thick * 0.5 + 0.06, hz0), Vector3(hs + 0.3, 0.14, 0.3), Color(0.95, 0.55, 0.15))
-	_detail(Vector3(hx, y + thick * 0.5 + 0.06, hz1), Vector3(hs + 0.3, 0.14, 0.3), Color(0.95, 0.55, 0.15))
+	# No hatch rim trim: no lips on building tops (Logan).
 
 # Interior dressing per building style; props hug the walls so door
 # paths and the centre stay clear for movement/nav.
@@ -1440,13 +1440,13 @@ func _build_map_rise() -> void:
 		# faces, windows, console interior, roof hatch to the
 		# elevated route (stairs/bridges reach the roofs).
 		_building(bx, 0, 18, 6, 18, concrete, "ControlBldg", ["N", "S"], roof, false)
-		_roof_hatch(bx, 0, 18, 18, 6.4, 0.8, roof, "ControlRoof", bx + 5, 5)
-		_box(map_root, Vector3(bx - 4, 7.6, -4), Vector3(5, 1.6, 5), accent, "RoofUnit")
+		_roof_hatch(bx, 0, 18, 18, 5.6, 0.8, roof, "ControlRoof", bx + 5, 5)
+		_box(map_root, Vector3(bx - 4, 6.8, -4), Vector3(5, 1.6, 5), accent, "RoofUnit")
 		_interior_props(bx, 0, 18, 18, "console")
 	# Storage center: enterable, wide doors, shelved interior
 	_building(0, 0, 16, 4.6, 14, concrete, "Storage",
 		[["N", 0, 4.5, 3.4], ["S", 0, 4.5, 3.4]], roof, false)
-	_roof_hatch(0, 0, 16, 14, 5.0, 0.8, roof, "StorageRoof", 4.5, 3.5)
+	_roof_hatch(0, 0, 16, 14, 4.2, 0.8, roof, "StorageRoof", 4.5, 3.5)
 	_interior_props(0, 0, 16, 14, "storage")
 	for bx in [-6, -3, 0, 3, 6]:
 		for sz in [-1, 1]:
@@ -1465,12 +1465,12 @@ func _build_map_rise() -> void:
 	# --- Sky bridge: elevated walkway along the spine roofs, end to end ---
 	_box(map_root, Vector3(0, 8.6, 0), Vector3(104, 0.7, 3.6), roof, "SkyBridge")
 	for bx in [-46, -23, 0, 23, 46]:
-		_box(map_root, Vector3(bx, 7.5, 0), Vector3(2, 1.6, 2), dark, "SkyBridgePost")
-	# Stairs from corridor floor to spine roofs beside each control building
+		_box(map_root, Vector3(bx, 7.1, 0), Vector3(2, 2.4, 2), dark, "SkyBridgePost")
+	# Slopes from corridor floor to spine roof height beside each
+	# control building (were steps; Logan 2026-12-18)
 	for bx in spine_x:
 		for sz in [-1, 1]:
-			for i in 6:
-				_box(map_root, Vector3(bx + 10.5 + i * 1.5, 0.5 + i * 0.95, sz * 12), Vector3(1.7, 1 + i * 1.9, 4), concrete, "RoofSteps")
+			_slope(Vector3(bx + 9.5, 0, sz * 12), Vector3(bx + 17.5, 6.0, sz * 12), 4, concrete, "RoofSlope")
 	# --- Open end basins (x beyond +/-58): spawns + hardpoint cage buildings ---
 	for sx in [-1, 1]:
 		# Cage building (hardpoints A/C): small room, Titan can't enter, openings
@@ -1482,10 +1482,10 @@ func _build_map_rise() -> void:
 		_interior_props(cx, 0, 14, 12, "storage")
 		# Basin sheds: enterable, door toward the corridor, roof hatch
 		_building(sx * 66, -22, 12, 4, 9, concrete, "BasinShed", ["S", "E" if sx < 0 else "W"], roof, false)
-		_roof_hatch(sx * 66, -22, 12, 9, 4.3, 0.6, roof, "BasinShedRoof", sx * 66 + 3, -20)
+		_roof_hatch(sx * 66, -22, 12, 9, 3.7, 0.6, roof, "BasinShedRoof", sx * 66 + 3, -20)
 		_interior_props(sx * 66, -22, 12, 9, "shed")
 		_building(sx * 66, 22, 12, 4, 9, concrete, "BasinShed", ["N", "E" if sx < 0 else "W"], roof, false)
-		_roof_hatch(sx * 66, 22, 12, 9, 4.3, 0.6, roof, "BasinShedRoof", sx * 66 + 3, 20)
+		_roof_hatch(sx * 66, 22, 12, 9, 3.7, 0.6, roof, "BasinShedRoof", sx * 66 + 3, 20)
 		_interior_props(sx * 66, 22, 12, 9, "shed")
 		_box(map_root, Vector3(sx * 60, 1.2, -12), Vector3(3, 2.4, 6), accent, "BasinCover")
 		_box(map_root, Vector3(sx * 60, 1.2, 12), Vector3(3, 2.4, 6), accent, "BasinCover2")
@@ -1499,11 +1499,10 @@ func _build_map_rise() -> void:
 		# hatch on top (no zipline on Greybox)
 		_building(sx * 62, 0, 3.8, 12, 3.8, dark, "ZipTower",
 			[["S", 0, 1.7, 3.0], ["N", 0, 1.7, 3.0]], roof, false, false)
-		_roof_hatch(sx * 62, 0, 7, 7, 12.4, 0.8, roof, "ZipPlatform", sx * 62, 0, 3.0)
-		# Steps up basin shed roofs
+		_roof_hatch(sx * 62, 0, 7, 7, 11.6, 0.8, roof, "ZipPlatform", sx * 62, 0, 3.0)
+		# Slopes up to basin shed roof height (were steps)
 		for sz in [-1, 1]:
-			for i in 3:
-				_box(map_root, Vector3(sx * (58.5 - i * 1.6), 0.5 + i * 0.9, sz * 22), Vector3(1.8, 1 + i * 1.8, 4), concrete, "ShedSteps")
+			_slope(Vector3(sx * 59.4, 0, sz * 22), Vector3(sx * 54.4, 4.0, sz * 22), 4, concrete, "ShedSlope")
 	# Corridor Titan cover: sparse blocks down each long lane (long sightlines)
 	for cx in [-50, -17, 17, 50]:
 		for sz in [-1, 1]:
@@ -1722,11 +1721,82 @@ func _zipline(a: Vector3, b: Vector3, bidirectional := false) -> void:
 	_visual_box(b + Vector3(0, -0.5, 0), Vector3(0.5, 1.0, 0.5), Color(0.95, 0.55, 0.15))
 	ziplines.append([a, b, bidirectional])
 
+# Smooth slope/ramp between two top-surface centreline points
+# (Logan 2026-12-18: stair shapes become slopes). Slab extends
+# past the low end only, so the top end is flush, no step lip.
+func _slope(from: Vector3, to: Vector3, width: float, color: Color,
+		name := "Slope", ext := 1.2) -> void:
+	var u := to - from
+	var length := u.length()
+	u = u / length
+	var w := Vector3(-u.z, 0, u.x)
+	if w.length() < 0.01:
+		w = Vector3.RIGHT
+	w = w.normalized()
+	var n := w.cross(u).normalized()
+	if n.y < 0.0:
+		w = -w
+		n = w.cross(u).normalized()
+	var thick := 0.6
+	var body := _box(map_root, Vector3.ZERO,
+		Vector3(width, thick, length + ext), color, name)
+	var b := Basis(w, n, u)
+	if b.determinant() < 0.0:
+		b = Basis(-w, n, u)
+	body.transform = Transform3D(b,
+		(from + to) * 0.5 - n * thick * 0.5 - u * ext * 0.5)
+
+# Peaked/gabled roof (Logan 2026-12-18): ridge centred along X,
+# slopes flush with the wall tops at the eaves, no raised rim
+# or overhang past the walls (no-lips rule).
+func _peaked_roof(cx: float, cz: float, w: float, d: float,
+		wall_top: float, rise: float, roof_color: Color,
+		wall_color: Color, name: String) -> void:
+	for s in [-1.0, 1.0]:
+		_slope(Vector3(cx, wall_top, cz + s * d * 0.5),
+			Vector3(cx, wall_top + rise, cz), w, roof_color, name, 0.0)
+	for s in [-1.0, 1.0]:
+		_gable(cx + s * (w * 0.5 - 0.225), cz, d, wall_top, rise,
+			wall_color, name + "Gable")
+
+func _gable(x: float, cz: float, d: float, base: float, rise: float,
+		color: Color, name: String) -> void:
+	var pts: Array[Vector3] = []
+	for dx in [-0.225, 0.225]:
+		pts.append(Vector3(x + dx, base, cz - d * 0.5))
+		pts.append(Vector3(x + dx, base, cz + d * 0.5))
+		pts.append(Vector3(x + dx, base + rise, cz))
+	var faces := [[0, 2, 1], [3, 4, 5], [0, 1, 4, 3], [1, 2, 5, 4],
+		[2, 0, 3, 5]]
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	tool.set_material(_mat(color, _tex_kind(name, color,
+		Vector3(d, rise, 0.45))))
+	for f in faces:
+		tool.add_vertex(pts[f[0]])
+		tool.add_vertex(pts[f[1]])
+		tool.add_vertex(pts[f[2]])
+		if f.size() == 4:
+			tool.add_vertex(pts[f[0]])
+			tool.add_vertex(pts[f[2]])
+			tool.add_vertex(pts[f[3]])
+	tool.generate_normals()
+	var body := StaticBody3D.new()
+	body.name = name
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = tool.commit()
+	body.add_child(mesh)
+	var col := CollisionShape3D.new()
+	var shape := ConvexPolygonShape3D.new()
+	shape.points = PackedVector3Array(pts)
+	col.shape = shape
+	body.add_child(col)
+	map_root.add_child(body)
+
 func _stairs(base: Vector3, dir: Vector3, steps: int, width: float, color: Color) -> void:
-	for i in steps:
-		var p := base + dir * (float(i) * 1.5) + Vector3(0, 0.45 + float(i) * 0.9, 0)
-		var sz := Vector3(width, 0.9 + float(i) * 1.8, 1.7) if absf(dir.z) > 0.5 else Vector3(1.7, 0.9 + float(i) * 1.8, width)
-		_box(map_root, p, sz, color, "Stairs")
+	# Legacy call shape, now a smooth slope (Logan 2026-12-18).
+	var top := 0.9 + float(steps - 1) * 1.8
+	_slope(base - dir * 0.85, base + dir * (float(steps - 1) * 1.5 + 0.85) + Vector3(0, top, 0), width, color, "Slope")
 
 # Verticality: towers of staggered heights, wall-run walls, bridges,
 # rideable ziplines (jump near a line to grab, jump again to drop).
@@ -1763,9 +1833,9 @@ func _build_map_vertical() -> void:
 		_building(float(tw[0]), float(tw[1]), float(tw[3]), h, float(tw[3]),
 			concrete, "Tower", [door_x, door_z], roof, false)
 		_roof_hatch(float(tw[0]), float(tw[1]), float(tw[3]), float(tw[3]),
-			h + 0.4, 0.8, roof, "TowerRoof",
+			h - 0.4, 0.8, roof, "TowerRoof",
 			float(tw[0]) + half0 - 2.6, float(tw[1]) + half0 - 2.6)
-		_box(map_root, Vector3(tw[0], h + 1.6, tw[1]), Vector3(3, 1.6, 3), accent, "RoofUnit")
+		_box(map_root, Vector3(tw[0], h + 0.8, tw[1]), Vector3(3, 1.6, 3), accent, "RoofUnit")
 		_interior_props(float(tw[0]), float(tw[1]), float(tw[3]), float(tw[3]), "lobby")
 		# Interior light strips up the atrium + balcony ledges
 		for ly in range(7, int(h) - 2, 7):
@@ -1794,14 +1864,14 @@ func _build_map_vertical() -> void:
 		# Posts offset sideways so they are not in the rider's path.
 		var perp := Vector3(-dir2.y, 0, dir2.x)
 		_box(map_root, Vector3(gpos.x, 1.2, gpos.z) + perp * 0.9, Vector3(0.5, 2.4, 0.5), dark, "ZipPost")
-		_box(map_root, Vector3(post_top.x, h + 2.1, post_top.z) + perp * 1.2, Vector3(0.5, 2.6, 0.5), dark, "ZipPost")
+		_box(map_root, Vector3(post_top.x, h + 1.3, post_top.z) + perp * 1.2, Vector3(0.5, 2.6, 0.5), dark, "ZipPost")
 		_beam(post_top + perp * 1.2, tpos, 0.18, dark)
 		_zipline(gpos, tpos, true)
 	# Bridges between tower roofs
-	_box(map_root, Vector3(-20, 20.4, -40), Vector3(28, 0.7, 4), roof, "Bridge")
-	_box(map_root, Vector3(20, 20.4, 40), Vector3(28, 0.7, 4), roof, "Bridge")
-	_box(map_root, Vector3(0, 16.4, -20), Vector3(4, 0.7, 28), roof, "Bridge")
-	_box(map_root, Vector3(0, 16.4, 20), Vector3(4, 0.7, 28), roof, "Bridge")
+	_box(map_root, Vector3(-20, 19.65, -40), Vector3(28, 0.7, 4), roof, "Bridge")
+	_box(map_root, Vector3(20, 19.65, 40), Vector3(28, 0.7, 4), roof, "Bridge")
+	_box(map_root, Vector3(0, 15.65, -20), Vector3(4, 0.7, 28), roof, "Bridge")
+	_box(map_root, Vector3(0, 15.65, 20), Vector3(4, 0.7, 28), roof, "Bridge")
 	# Long parallel wall-run walls at ground level
 	for s in [-1, 1]:
 		_box(map_root, Vector3(s * 20, 4, -14), Vector3(1.2, 8, 44), dark, "WallRunWall")
@@ -1815,8 +1885,10 @@ func _build_map_vertical() -> void:
 		cover_points.append(p + Vector3(-3.6, -0.5, 0))
 		cover_points.append(p + Vector3(0, -0.5, 2.8))
 		cover_points.append(p + Vector3(0, -0.5, -2.8))
-	_stairs(Vector3(-52, 0, 0), Vector3(1, 0, 0), 8, 5, concrete)
-	_stairs(Vector3(52, 0, 0), Vector3(-1, 0, 0), 8, 5, concrete)
+	# Slopes up the mid towers (were stairs; run extended so the
+	# angle stays climbable, top flush just below the roof edge)
+	_slope(Vector3(-60.5, 0, 0), Vector3(-46.3, 13.6, 0), 5, concrete, "TowerSlope")
+	_slope(Vector3(60.5, 0, 0), Vector3(46.3, 13.6, 0), 5, concrete, "TowerSlope")
 	# Ziplines tower-to-tower and centre-out
 	# Two roof diagonals only: centre tower -> NW / SE corner roofs.
 	_zipline(Vector3(0, 33.5, 0), Vector3(-40, 27.5, -40))
@@ -1894,36 +1966,31 @@ func _build_map_homestead() -> void:
 	# Roof slabs flush with the walls: no overhang (Logan).
 	_building(-18, -34, 30, 10, 20, barn_c, "Barn",
 		[["S", 0, 9, 6.5], "N", "E", "W"], roof, false)
-	# Roof attached to the walls (wall top y=10): eave slabs sit ON
-	# the walls (bottom y=10), raised centre slab sits on them
-	# (bottom y=11) -- gambrel step, no floating gap (Logan).
-	_box(map_root, Vector3(-18, 10.5, -39), Vector3(30, 1, 10), roof, "BarnRoof")
-	_box(map_root, Vector3(-18, 10.5, -29), Vector3(30, 1, 10), roof, "BarnRoof")
-	_box(map_root, Vector3(-18, 11.5, -34), Vector3(30, 1, 8), roof, "BarnRoofTop")
-	for gx in [-32.7, -3.3]:
-		_box(map_root, Vector3(gx, 10.5, -34), Vector3(0.6, 1.0, 20), barn_c, "BarnGable")
-		_box(map_root, Vector3(gx, 11.5, -34), Vector3(0.6, 1.0, 8), barn_c, "BarnGable")
+	# Peaked roof: ridge y=17 centred, eaves flush with wall top
+	# y=10, no rim/overhang (Logan, 2026-12-18). Silo zipline
+	# endpoint (-18,13.5,-18) stays clear south of the eave.
+	_peaked_roof(-18, -34, 30, 20, 10, 7.0, roof, barn_c, "BarnRoof")
 	# Loft floor over the north half + stairs up inside the west wall
 	_box(map_root, Vector3(-18, 6.1, -39), Vector3(29, 0.5, 9.5), wood, "BarnLoft")
-	_stairs(Vector3(-30, 0, -27), Vector3(0, 0, -1), 7, 3.5, wood)
+	_slope(Vector3(-30, 0, -25.5), Vector3(-30, 6.35, -34.3), 3.5, wood, "LoftSlope")
 	_detail(Vector3(-18, 7.0, -34.2), Vector3(29, 0.16, 0.16), wood)
 	_interior_props(-18, -34, 30, 20, "barn")
 	_cyl(Vector3(-26, 7.6, -40), 1.6, 3.0, Color(0.82, 0.68, 0.32), "HayBale")
 	_cyl(Vector3(-10, 7.6, -40), 1.6, 3.0, Color(0.82, 0.68, 0.32), "HayBale")
-	_stairs(Vector3(-38, 0, -34), Vector3(1, 0, 0), 10, 5, wood)
+	# Exterior slope to the barn south eave, then up the roof slope
+	_slope(Vector3(-24, 0, -11), Vector3(-24, 10, -23.8), 5, wood, "BarnRoofSlope")
 	# Farmhouse: enterable, rooms downstairs, upper floor + stairs
 	_building(-52, 30, 22, 8, 16, white, "Farmhouse", ["S", "N"], roof, false)
-	_box(map_root, Vector3(-52, 9.2, 26), Vector3(24, 1, 10), roof, "HouseRoof")
-	_box(map_root, Vector3(-52, 9.2, 34), Vector3(24, 1, 10), roof, "HouseRoof")
-	_box(map_root, Vector3(-52, 10.6, 30), Vector3(24, 1, 6), roof, "HouseRoofTop")
-	for gx in [-62.7, -41.3]:
-		_box(map_root, Vector3(gx, 9.0, 30), Vector3(0.6, 2.2, 10), white, "HouseGable")
+	# Peaked roof: ridge y=13.6 centred, eaves flush with wall
+	# top y=8, no rim/overhang (Logan, 2026-12-18).
+	_peaked_roof(-52, 30, 22, 16, 8, 5.6, roof, white, "HouseRoof")
 	# Interior partition with a doorway gap + upper floor (stairwell
 	# opening over the east strip) + stairs
 	_wall(-47, 30, 15, 4.2, 0.35, false, white.darkened(0.12), "HouseWall",
 		[[2.5, 2.2, 0.0, 3.0]], 0.0)
 	_box(map_root, Vector3(-55.5, 4.35, 30), Vector3(15, 0.5, 15.2), wood, "HouseFloor")
-	_stairs(Vector3(-44, 0, 36), Vector3(0, 0, -1), 5, 3.2, wood)
+	_slope(Vector3(-44, 0, 37.5), Vector3(-44, 4.6, 30), 3.2, wood, "HouseSlope")
+	_box(map_root, Vector3(-46.5, 4.35, 30), Vector3(5, 0.5, 3.2), wood, "HouseLanding")
 	_box(map_root, Vector3(-58, 5.1, 26), Vector3(4.4, 1.0, 2.4), Color(0.55, 0.45, 0.6), "Bed")
 	_box(map_root, Vector3(-58, 5.1, 34), Vector3(4.4, 1.0, 2.4), Color(0.4, 0.55, 0.5), "Bed")
 	_box(map_root, Vector3(-50, 5.2, 30), Vector3(2.2, 1.2, 3.4), wood, "Shelf")
@@ -2058,12 +2125,12 @@ func _detail_greybox() -> void:
 			_detail(Vector3(bx, 4.4, sz * 9.06), Vector3(13, 1.5, 0.15), glass)
 			_detail(Vector3(bx, 5.65, sz * 9.06), Vector3(18, 0.4, 0.15), stripe)
 			_sign(names[bi], Vector3(bx, 3.85, sz * 9.25), 0.0 if sz > 0 else PI, pale, 80)
-		_detail_cyl(Vector3(bx + 5, 7.3, 4), 0.9, 1.4, Color(0.45, 0.48, 0.5))
-		_detail(Vector3(bx - 7, 9.2, -6), Vector3(0.16, 4.4, 0.16), Color(0.25, 0.27, 0.3))
-		_detail(Vector3(bx - 7, 11.5, -6), Vector3(0.4, 0.4, 0.4), Color(0.9, 0.2, 0.15))
+		_detail_cyl(Vector3(bx + 5, 6.5, 4), 0.9, 1.4, Color(0.45, 0.48, 0.5))
+		_detail(Vector3(bx - 7, 8.2, -6), Vector3(0.16, 4.4, 0.16), Color(0.25, 0.27, 0.3))
+		_detail(Vector3(bx - 7, 10.5, -6), Vector3(0.4, 0.4, 0.4), Color(0.9, 0.2, 0.15))
 	for sz in [-1, 1]:
 		_sign("STORAGE", Vector3(0, 4.05, sz * 7.25), 0.0 if sz > 0 else PI, pale, 72)
-		_detail(Vector3(0, 4.75, sz * 7.56), Vector3(17, 0.35, 0.15), stripe)
+		_detail(Vector3(0, 4.25, sz * 7.56), Vector3(17, 0.35, 0.15), stripe)
 	# Containers + barrels + lamps in basins/corridors
 	for sx in [-1, 1]:
 		for sz in [-1, 1]:
@@ -2101,12 +2168,12 @@ func _detail_vertical() -> void:
 				glass if (floor_i + ti) % 3 == 0 else wc)
 			fy += 6.0
 			floor_i += 1
-		# Corner accent + roof trim + antenna on taller towers
+		# Corner accent + antenna on taller towers (no roof-edge
+		# trim lip on building tops -- Logan, 2026-12-18)
 		_detail(Vector3(tw[0] + half - 0.3, h * 0.5, tw[1] + half + 0.05), Vector3(0.6, h, 0.14), stripe)
-		_detail(Vector3(tw[0], h + 0.85, tw[1] + half - 0.25), Vector3(float(tw[3]), 0.18, 0.5), stripe)
 		if h >= 20.0:
-			_detail(Vector3(tw[0] - half + 1.5, h + 3.4, tw[1] - half + 1.5), Vector3(0.18, 5.2, 0.18), Color(0.25, 0.27, 0.3))
-			_detail(Vector3(tw[0] - half + 1.5, h + 6.1, tw[1] - half + 1.5), Vector3(0.45, 0.45, 0.45), Color(0.9, 0.2, 0.15))
+			_detail(Vector3(tw[0] - half + 1.5, h + 2.6, tw[1] - half + 1.5), Vector3(0.18, 5.2, 0.18), Color(0.25, 0.27, 0.3))
+			_detail(Vector3(tw[0] - half + 1.5, h + 5.3, tw[1] - half + 1.5), Vector3(0.45, 0.45, 0.45), Color(0.9, 0.2, 0.15))
 	# Plaza roads + centre dashes
 	_detail(Vector3(0, 0.04, 0), Vector3(124, 0.08, 9), Color(0.32, 0.34, 0.38))
 	_detail(Vector3(0, 0.05, 0), Vector3(9, 0.08, 124), Color(0.32, 0.34, 0.38))
@@ -2163,7 +2230,7 @@ func _detail_homestead() -> void:
 	# Farmhouse windows, chimney, porch lamp
 	for wx in [-58, -52, -46]:
 		_detail(Vector3(wx, 6.2, 38.05), Vector3(2.4, 2.4, 0.2), warm)
-	_detail(Vector3(-46, 11.6, 30), Vector3(2.2, 3.2, 2.2), Color(0.55, 0.32, 0.26))
+	_detail(Vector3(-46, 14.2, 30), Vector3(2.2, 3.2, 2.2), Color(0.55, 0.32, 0.26))
 	_lamp(Vector3(-52, 0, 46), 4.0)
 	# Windmill blades
 	for i in 4:
@@ -4633,12 +4700,11 @@ func _build_map_gauntlet() -> void:
 	_box(map_root, Vector3(26, 3.5, -4.5), Vector3(34, 7, 0.6), concrete, "Wall")
 	_box(map_root, Vector3(40, 1.5, 5), Vector3(12, 3, 8), dark, "Platform")
 	_sign("crouch kick ->", Vector3(12, 5.5, 0), -PI / 2.0, cyan, 72)
-	# 5: slide gate (slide under) + jump steps up
+	# 5: slide gate (slide under) + slope up to the platform
 	_box(map_root, Vector3(52, 2.2, 0), Vector3(1.2, 3.0, 8), accent, "SlideGate")
 	_box(map_root, Vector3(52, 0.35, -4.2), Vector3(1.2, 0.7, 0.6), dark, "GatePost")
 	_box(map_root, Vector3(52, 0.35, 4.2), Vector3(1.2, 0.7, 0.6), dark, "GatePost")
-	_box(map_root, Vector3(58, 0.4, 0), Vector3(4, 0.8, 6), concrete, "Step")
-	_box(map_root, Vector3(63, 0.8, 0), Vector3(4, 1.6, 6), concrete, "Step")
+	_slope(Vector3(55.5, 0, 0), Vector3(65.5, 2.4, 0), 6, concrete, "CourseSlope")
 	_box(map_root, Vector3(68, 1.2, 0), Vector3(5, 2.4, 8), dark, "Platform")
 	_sign("slide under!", Vector3(48, 4.5, 0), -PI / 2.0, cyan, 72)
 	# 6: zipline
