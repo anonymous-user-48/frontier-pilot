@@ -25,6 +25,8 @@ const GAMEMODE_DESCRIPTIONS := [
 var aim_assist_opt: OptionButton
 var aim_assist_check: CheckBox
 var slide_release_jump_check: CheckBox
+var flick_strafe_check: CheckBox
+var speedometer_check: CheckBox
 var ads_hold_check: CheckBox
 var profile_name_edit: LineEdit
 var profile_email_edit: LineEdit
@@ -688,6 +690,22 @@ func _build() -> void:
 		game.settings["slide_release_jump"] = on
 		game.save_settings())
 	setv.add_child(slide_release_jump_check)
+	flick_strafe_check = CheckBox.new()
+	flick_strafe_check.text = "Stick-flick air redirect (tap-strafe)"
+	flick_strafe_check.custom_minimum_size = Vector2(640, 52)
+	flick_strafe_check.add_theme_font_size_override("font_size", 24)
+	flick_strafe_check.toggled.connect(func(on: bool) -> void:
+		game.settings["flick_strafe_on"] = on
+		game.save_settings())
+	setv.add_child(flick_strafe_check)
+	speedometer_check = CheckBox.new()
+	speedometer_check.text = "Speedometer (km/h)"
+	speedometer_check.custom_minimum_size = Vector2(480, 52)
+	speedometer_check.add_theme_font_size_override("font_size", 24)
+	speedometer_check.toggled.connect(func(on: bool) -> void:
+		game.settings["speedometer_on"] = on
+		game.save_settings())
+	setv.add_child(speedometer_check)
 	_make_label("Touch buttons", 26, setv)
 	_add_slider(setv, "btn_scale", "Button size", 0.6, 1.6, 0.05)
 	_add_slider(setv, "btn_alpha", "Button opacity", 0.15, 1.0, 0.05)
@@ -950,6 +968,10 @@ func _sync_settings() -> void:
 	aim_assist_opt.select(clampi(int(game.settings.get("aim_assist", 2)), 0, 3))
 	aim_assist_check.set_pressed_no_signal(bool(game.settings.get("aim_assist_on", true)))
 	slide_release_jump_check.set_pressed_no_signal(bool(game.settings.get("slide_release_jump", true)))
+	if flick_strafe_check:
+		flick_strafe_check.set_pressed_no_signal(bool(game.settings.get("flick_strafe_on", true)))
+	if speedometer_check:
+		speedometer_check.set_pressed_no_signal(bool(game.settings.get("speedometer_on", true)))
 	if ads_hold_check:
 		ads_hold_check.set_pressed_no_signal(bool(game.settings.get("ads_hold", false)))
 

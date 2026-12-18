@@ -33,7 +33,7 @@ enabled=PackedStringArray("res://addons/epic-online-services-godot/plugin.cfg")
 [eosg]
 
 credentials/product_name="Frontier Pilot"
-credentials/product_version="0.1.0"
+credentials/product_version="0.1.1"
 credentials/product_id="168ab2253e4c422cb10ff13d46f3db0e"
 credentials/sandbox_id="774ea595a69140dc91ede658b2ab2e9f"
 credentials/deployment_id="adb360bef66f48afa198fb747e2dba5a"

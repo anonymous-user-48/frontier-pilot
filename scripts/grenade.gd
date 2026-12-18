@@ -160,6 +160,9 @@ func _explode() -> void:
 		var pd: float = global_position.distance_to(player.global_position)
 		if pd < blast_radius and player.has_method("take_damage"):
 			player.take_damage(lerpf(35.0, 5.0, pd / blast_radius), global_position)
+			# C1 explosion boosting: own blasts launch the player.
+			if player.has_method("apply_explosion_boost"):
+				player.apply_explosion_boost(global_position, blast_radius)
 	for d in get_tree().get_nodes_in_group("dummy"):
 		var dist: float = global_position.distance_to(d.global_position)
 		if dist < blast_radius and game:

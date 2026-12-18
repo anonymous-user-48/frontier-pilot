@@ -35,6 +35,7 @@ var hp_label: Label
 var hud_weapon_rects: Array = [Rect2(), Rect2()]
 var _hud_state_key := ""
 var prompt_label: Label
+var speed_label: Label  # C3 speedometer (Settings toggle, default on)
 var score_panel: Panel
 var score_label: Label
 var slot_labels: Array = []
@@ -277,6 +278,18 @@ func _process(_delta: float) -> void:
 		hp_fill.visible = show_cards
 		hp_label.visible = show_cards
 	_update_vignettes(game, show_cards, _delta)
+	# C3 speedometer: horizontal speed, km/h like TF2's HUD mod.
+	if speed_label:
+		var show_speed: bool = show_cards and bool(game.settings.get("speedometer_on", true))
+		speed_label.visible = show_speed
+		if show_speed:
+			var pl: Node = game.get("player_node")
+			if pl:
+				var vel: Vector3 = pl.get("velocity")
+				var hs := Vector2(vel.x, vel.z).length()
+				speed_label.text = "%d km/h" % int(round(hs * 3.6))
+				speed_label.add_theme_color_override("font_color",
+					Color(1.0, 0.62, 0.15, 0.95) if hs > 11.0 else Color(1, 1, 1, 0.85))
 
 func _update_vignettes(game: Node, playing: bool, delta: float) -> void:
 	if _vignette_red == null or _vignette_green == null:
@@ -456,6 +469,8 @@ func _build() -> void:
 	ammo_label = _make_label("", 24)
 	msg_label = _make_label("", 17)
 	prompt_label = _make_label("", 22)
+	speed_label = _make_label("", 20)
+	speed_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
 	score_panel = _make_panel(Color(0.04, 0.06, 0.09, 0.85))
 	score_panel.visible = false
 	score_label = _make_label("", 26)
@@ -587,6 +602,11 @@ func _layout() -> void:
 	msg_label.visible = false
 	prompt_label.position = Vector2(vp.x * 0.30, vp.y * 0.62)
 	prompt_label.size = Vector2(vp.x * 0.40, 34)
+	if speed_label:
+		var ssc := clampf(vp.y / 720.0, 0.75, 1.25)
+		speed_label.position = Vector2(vp.x * 0.5 - 100.0 * ssc, vp.y - 132.0 * ssc)
+		speed_label.size = Vector2(200.0 * ssc, 30.0 * ssc)
+		speed_label.add_theme_font_size_override("font_size", maxi(13, int(20.0 * ssc)))
 	score_panel.position = Vector2(vp.x * 0.32, vp.y * 0.22)
 	score_panel.size = Vector2(vp.x * 0.36, vp.y * 0.4)
 	score_label.position = score_panel.position
