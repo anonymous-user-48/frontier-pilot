@@ -22,18 +22,6 @@ death, and respawn.
 - **Controller** — Titanfall 2-style layout with remapping (tested with an
   EasySMX X05).
 
-## Building
-
-Open the project in Godot 4.5.2 and export for Android (arm64, Gradle build).
-
-Online play needs Epic Online Services credentials from your own product in
-the [Epic Developer Portal](https://dev.epicgames.com/portal). The Product,
-Sandbox, Deployment, and Client IDs in `scripts/eos_config.gd` /
-`project.godot` belong to the original product; the **Client Secret is a
-placeholder** (`PASTE_CLIENT_SECRET_HERE`) and must be filled in from the
-portal (Product Settings → Clients) before online lobbies will work. LAN/IP
-play works without it.
-
 ## Credits
 
 See [CREDITS.md](CREDITS.md).
