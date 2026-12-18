@@ -37,3 +37,9 @@ play works without it.
 ## Credits
 
 See [CREDITS.md](CREDITS.md).
+
+Note: the EOSG Linux desktop libraries
+(`addons/epic-online-services-godot/bin/linux/`) are not in this repo
+(they exceed GitHub's web upload size limit) and are not needed for
+Android builds. To run the project on Linux desktop, re-download the
+EOSG 3.1.0 plugin release and restore that folder.
