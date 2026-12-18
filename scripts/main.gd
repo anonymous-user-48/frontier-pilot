@@ -69,7 +69,7 @@ var _last_axis_event := "none"
 # Deliberate full pull (1.0) still engages instantly.
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
-var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "gauntlet_best": 0.0,
+var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
 	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1}
 var state := "menu"  # menu / playing / paused
 var kills := 0
@@ -174,6 +174,10 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 
 # --- Multiplayer (ENet host/join by IP, LAN + direct IP) ---
 const MP_PORT := 24565
+const MP_DISCOVERY_PORT := 24566
+const MP_JOIN_TIMEOUT := 12.0
+const MP_VERSION_GATE := "fp-eos-4"  # same gate as EOS build; LAN rejects other builds
+const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
 const MP_PILOT_SCENES := [
 	preload("res://assets/models/pilot_olive_animated.glb"),
@@ -183,7 +187,8 @@ const MP_PILOT_SCENES := [
 var mp_active := false
 var mp_is_host := false
 var mp_started := false  # in the match (vs connecting / waiting in lobby)
-var mp_in_lobby := false  # host created / joiner entered the pre-match lobby
+var mp_in_lobby := false
+var _mp_hosting := false  # LAN create in flight (bind retry)  # host created / joiner entered the pre-match lobby
 var _mp_join_ip := ""
 var mp_transport := ""  # "" / "lan" (ENet IP) / "eos" (online lobby)
 var mp_join_code := ""  # EOS lobby join code, host + joiners
@@ -199,6 +204,14 @@ var _mp_dead := false
 var _mp_test := ""  # "host" / "join" from --mp-*-test user args
 var _mp_test_t := 0.0
 var _mp_test_stage := 0
+var _mp_joining := false
+var _mp_join_t := 0.0
+var _mp_join_target := ""
+var _mp_disc_listen: PacketPeerUDP
+var _mp_disc_send: PacketPeerUDP
+var _mp_nearby := {}
+var _mp_nearby_sig := ""
+var _mp_beacon_t := 0.0
 # --- Gauntlet time trial ---
 var gauntlet_active := false
 var gauntlet_t := 0.0
@@ -210,6 +223,26 @@ var gauntlet_record: Array = []
 var gauntlet_ghost_data: Array = []
 var gauntlet_rec_t := 0.0
 var gauntlet_checkpoint := Vector3(-88, 2, 0)
+var gauntlet_results: PanelContainer
+var gauntlet_results_label: Label
+var gauntlet_cp_idx := 0
+var gauntlet_splits_run: Array = []
+var gauntlet_flash_text := ""
+var gauntlet_flash_t := 0.0
+var gauntlet_prev_best := 0.0
+var gauntlet_new_pb := false
+var gauntlet_lb_text := ""  # formatted global leaderboard / fallback
+var gauntlet_lb_busy := false
+const GAUNTLET_MEDALS := [22.0, 28.0, 35.0]  # gold / silver / bronze
+# [x trigger, respawn point, split name]
+const GAUNTLET_CPS := [
+	[-56.0, Vector3(-56, 2, 0), "wall chain"],
+	[-14.0, Vector3(-18, 8, 0), "slant"],
+	[12.0, Vector3(12, 2, 0), "crouch kick"],
+	[48.0, Vector3(48, 2, 0), "slide gate"],
+	[70.0, Vector3(72, 7, 0), "zipline"],
+	[104.0, Vector3(104, 2, 0), "boost pad"],
+]
 var _mp_rtt_ms := 0.0
 var _mp_ping_t := 0.0
 var _remote_noise: AudioStreamWAV
@@ -287,6 +320,7 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	if _mp_test != "":
 		_mp_test_tick(delta)
+	_mp_join_tick(delta)
 	if mp_active:
 		_mp_tick(delta)
 	if state == "playing":
@@ -3217,13 +3251,249 @@ func mp_local_ips() -> Array:
 			out.append(s)
 	return out
 
+
+# --- LAN address parsing / share codes / discovery ---
+# Accepts "192.168.1.20", "192.168.1.20:24565", commas from the
+# number keyboard, pasted text with spaces, and share codes
+# "FP-XXXXXXX" (IPv4 packed base32, default port).
+static func mp_parse_address(text: String) -> Dictionary:
+	var t := text.strip_edges().replace(" ", "").replace("\t", "")
+	if t == "":
+		return {"ok": false, "error": "Enter the host's address first — or tap a nearby lobby above."}
+	var up := t.to_upper()
+	if up.begins_with("FP-") or up.begins_with("FP:"):
+		var ip := mp_decode_share_code(up.substr(3))
+		if ip == "":
+			return {"ok": false, "error": "\"%s\" isn't a valid share code. Copy it again from the host." % text.strip_edges()}
+		return {"ok": true, "ip": ip, "port": MP_PORT}
+	t = t.replace(",", ".")
+	if t.begins_with("[") and t.contains("]"):
+		t = t.substr(1, t.find("]") - 1)
+	var port := MP_PORT
+	var host := t
+	if t.count(":") == 1:
+		var parts := t.split(":")
+		host = parts[0]
+		if not parts[1].is_valid_int():
+			return {"ok": false, "error": "The port in \"%s\" isn't a number." % text.strip_edges()}
+		port = int(parts[1])
+		if port < 1 or port > 65535:
+			return {"ok": false, "error": "Port %d is out of range (1-65535)." % port}
+	if host == "":
+		return {"ok": false, "error": "That address is missing the IP part."}
+	var octets := host.split(".")
+	var all_int := octets.size() > 0
+	for o in octets:
+		if not o.is_valid_int():
+			all_int = false
+	if octets.size() == 4 and all_int:
+		for o in octets:
+			if int(o) < 0 or int(o) > 255:
+				return {"ok": false, "error": "\"%s\" isn't a valid IP — each number must be 0-255." % host}
+		return {"ok": true, "ip": host, "port": port}
+	if octets.size() > 1 and all_int:
+		return {"ok": false, "error": "\"%s\" isn't a full IP — it needs 4 numbers, like 192.168.1.20." % host}
+	# Hostname (letters/digits/dots/dashes).
+	var valid := true
+	for ch in host:
+		if not (ch.is_valid_identifier() or ch in ".-0123456789"):
+			valid = false
+	if valid and host.length() >= 2:
+		return {"ok": true, "ip": host, "port": port}
+	return {"ok": false, "error": "\"%s\" doesn't look like an address. Use the host's IP (192.168.x.x), IP:port, or FP- share code." % text.strip_edges()}
+
+static func mp_share_code(ip: String) -> String:
+	var o := ip.split(".")
+	if o.size() != 4:
+		return ""
+	var v := 0
+	for part in o:
+		if not part.is_valid_int() or int(part) < 0 or int(part) > 255:
+			return ""
+		v = v * 256 + int(part)
+	var code := ""
+	for i in 7:
+		code = MP_CODE_ALPHABET[v % 32] + code
+		v /= 32
+	return "FP-" + code
+
+static func mp_decode_share_code(code: String) -> String:
+	code = code.strip_edges().to_upper().replace("-", "")
+	if code.length() != 7:
+		return ""
+	var v := 0
+	for ch in code:
+		var idx := MP_CODE_ALPHABET.find(ch)
+		if idx < 0:
+			return ""
+		v = v * 32 + idx
+	if v > 4294967295:
+		return ""
+	return "%d.%d.%d.%d" % [(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255]
+
+func mp_lan_address_text() -> String:
+	var ips := mp_local_ips()
+	return "%s:%d" % [ips[0], MP_PORT] if not ips.is_empty() else ""
+
+func mp_lan_share_code() -> String:
+	var ips := mp_local_ips()
+	return mp_share_code(String(ips[0])) if not ips.is_empty() else ""
+
+# Discovery: host beacons UDP broadcast while its LAN lobby is
+# open; the multiplayer panel listens and lists nearby lobbies.
+func mp_discovery_start() -> void:
+	if _mp_disc_listen != null:
+		return
+	var sock := PacketPeerUDP.new()
+	if sock.bind(MP_DISCOVERY_PORT) != OK:
+		return  # port busy: manual entry still works
+	_mp_disc_listen = sock
+
+func mp_discovery_stop() -> void:
+	if _mp_disc_listen != null:
+		_mp_disc_listen.close()
+		_mp_disc_listen = null
+	_mp_nearby.clear()
+	_mp_nearby_sig = ""
+
+func mp_nearby_lobbies() -> Array:
+	var out: Array = []
+	var keys: Array = _mp_nearby.keys()
+	keys.sort()
+	for k in keys:
+		out.append(_mp_nearby[k])
+	return out
+
+func _mp_discovery_tick(delta: float) -> void:
+	# Beacon (host, LAN lobby open).
+	if mp_active and mp_is_host and mp_in_lobby and _mp_transport_is_lan():
+		_mp_beacon_t -= delta
+		if _mp_beacon_t <= 0.0:
+			_mp_beacon_t = 1.0
+			_mp_send_beacon()
+	# Listen.
+	if _mp_disc_listen == null:
+		return
+	var changed := false
+	while _mp_disc_listen.get_available_packet_count() > 0:
+		var pkt := _mp_disc_listen.get_packet()
+		var src := _mp_disc_listen.get_packet_ip()
+		var parsed: Variant = JSON.parse_string(pkt.get_string_from_utf8())
+		if not (parsed is Dictionary):
+			continue
+		var d: Dictionary = parsed
+		if int(d.get("fp", 0)) != 1 or src == "" or src in mp_local_ips():
+			continue
+		var entry := {
+			"ip": src, "port": clampi(int(d.get("port", MP_PORT)), 1, 65535),
+			"name": String(d.get("name", "Pilot")).substr(0, 16),
+			"map_id": clampi(int(d.get("map", 0)), 0, 2),
+			"gamemode_id": clampi(int(d.get("mode", 0)), 0, 3),
+			"players": clampi(int(d.get("players", 1)), 0, MP_MAX_PLAYERS),
+			"max_players": clampi(int(d.get("max", MP_MAX_PLAYERS)), 1, MP_MAX_PLAYERS),
+			"version": String(d.get("v", "")),
+			"version_ok": String(d.get("gate", "")) == MP_VERSION_GATE,
+			"seen": Time.get_ticks_msec() / 1000.0,
+		}
+		var key := src + ":" + str(entry["port"])
+		if not _mp_nearby.has(key) or _mp_nearby[key]["players"] != entry["players"] \
+				or _mp_nearby[key]["map_id"] != entry["map_id"]:
+			changed = true
+		_mp_nearby[key] = entry
+	var now := Time.get_ticks_msec() / 1000.0
+	for key in _mp_nearby.keys():
+		if now - float(_mp_nearby[key]["seen"]) > 3.5:
+			_mp_nearby.erase(key)
+			changed = true
+	if changed:
+		get_tree().call_group("menu", "mp_nearby_updated")
+
+func _mp_send_beacon() -> void:
+	if _mp_disc_send == null:
+		_mp_disc_send = PacketPeerUDP.new()
+		_mp_disc_send.set_broadcast_enabled(true)
+	var payload := JSON.stringify({
+		"fp": 1, "v": game_version(), "gate": MP_VERSION_GATE,
+		"name": _mp_local_name(),
+		"map": clampi(int(settings.get("map", 0)), 0, 2),
+		"mode": clampi(int(settings.get("gamemode", 0)), 0, 3),
+		"players": mp_peers.size(), "max": MP_MAX_PLAYERS, "port": MP_PORT,
+	}).to_utf8_buffer()
+	_mp_disc_send.set_dest_address("255.255.255.255", MP_DISCOVERY_PORT)
+	_mp_disc_send.put_packet(payload)
+	for ip in mp_local_ips():
+		var o := String(ip).split(".")
+		if o.size() == 4:
+			_mp_disc_send.set_dest_address("%s.%s.%s.255" % [o[0], o[1], o[2]], MP_DISCOVERY_PORT)
+			_mp_disc_send.put_packet(payload)
+
+func _mp_transport_is_lan() -> bool:
+	return String(get("mp_transport")) == "lan" if "mp_transport" in self else true
+
+# Join watchdog: ENet/EOS can hang forever on an unreachable host.
+func _mp_begin_join(target: String) -> void:
+	_mp_joining = true
+	_mp_join_t = 0.0
+	_mp_join_target = target
+	get_tree().call_group("menu", "mp_joining_changed", true)
+
+func _mp_end_join() -> void:
+	if _mp_joining:
+		_mp_joining = false
+		get_tree().call_group("menu", "mp_joining_changed", false)
+
+func mp_is_joining() -> bool:
+	return _mp_joining
+
+func mp_cancel_join() -> void:
+	if EosService.busy:
+		EosService.cancel_pending()
+		get_tree().call_group("menu", "mp_joining_changed", false)
+		return
+	if not _mp_joining:
+		return
+	mp_disconnect()
+	mp_set_status("Join cancelled.")
+	get_tree().call_group("menu", "show_panel", "multiplayer")
+
+func _mp_join_tick(delta: float) -> void:
+	_mp_discovery_tick(delta)
+	if not _mp_joining:
+		return
+	_mp_join_t += delta
+	if _mp_join_t < MP_JOIN_TIMEOUT:
+		return
+	var eos := "mp_transport" in self and String(get("mp_transport")) == "eos"
+	var msg := ("Couldn't reach the host in %ds. They may have left, or their connection blocks peer-to-peer. Ask them to re-create the lobby and try again." % int(MP_JOIN_TIMEOUT)) if eos else \
+		("Couldn't reach %s in %ds. Check: same Wi-Fi, host lobby still open, address copied exactly, and both on the same game version (%s)." % [_mp_join_target, int(MP_JOIN_TIMEOUT), game_version()])
+	mp_disconnect()
+	mp_set_status(msg)
+	get_tree().call_group("menu", "show_panel", "multiplayer")
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_join_rejected(reason: String) -> void:
+	mp_disconnect()
+	mp_set_status(reason)
+	get_tree().call_group("menu", "show_panel", "multiplayer")
+
 func mp_host() -> void:
+	if _mp_hosting:
+		mp_set_status("Already creating the LAN lobby...")
+		return
+	_mp_hosting = true
 	if mp_active:
 		mp_disconnect()
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_server(MP_PORT, MP_MAX_PLAYERS - 1)
+	for attempt in 3:
+		if err == OK:
+			break
+		await get_tree().create_timer(0.4).timeout
+		peer = ENetMultiplayerPeer.new()
+		err = peer.create_server(MP_PORT, MP_MAX_PLAYERS - 1)
+	_mp_hosting = false
 	if err != OK:
-		mp_set_status("Host failed (error %d). Port %d may be in use." % [err, MP_PORT])
+		mp_set_status("Couldn't create the LAN lobby (error %d) — port %d is busy, usually another lobby still closing. Wait a few seconds and tap HOST LAN LOBBY again; if it persists, restart the game." % [err, MP_PORT])
 		return
 	multiplayer.multiplayer_peer = peer
 	mp_active = true
@@ -3243,6 +3513,7 @@ func mp_host() -> void:
 		menu_cam.current = true
 	show_menu_map(int(settings.get("map", 0)))
 	var ips := mp_local_ips()
+	_mp_hosting = false
 	mp_set_status("Lobby open — join IP: %s" % (", ".join(ips) if not ips.is_empty() else "(check Wi-Fi IP)"))
 	get_tree().call_group("menu", "show_panel", "lobby")
 	_mp_refresh_lobby()
@@ -3250,14 +3521,19 @@ func mp_host() -> void:
 func mp_join(ip: String) -> void:
 	if mp_active:
 		mp_disconnect()
-	ip = ip.strip_edges()
-	if ip == "":
-		mp_set_status("Enter the host's IP address first.")
+	var parsed := mp_parse_address(ip)
+	if not bool(parsed["ok"]):
+		mp_set_status(String(parsed["error"]))
+		return
+	var host := String(parsed["ip"])
+	var port := int(parsed["port"])
+	if host in mp_local_ips() or host == "127.0.0.1":
+		mp_set_status("That's this phone's own address — you need the HOST phone's address (or tap their lobby under Nearby).")
 		return
 	var peer := ENetMultiplayerPeer.new()
-	var err := peer.create_client(ip, MP_PORT)
+	var err := peer.create_client(host, port)
 	if err != OK:
-		mp_set_status("Join failed (error %d). Check the IP." % err)
+		mp_set_status("Couldn't start joining %s:%d (error %d). Check the address and your Wi-Fi." % [host, port, err])
 		return
 	multiplayer.multiplayer_peer = peer
 	mp_active = true
@@ -3266,15 +3542,17 @@ func mp_join(ip: String) -> void:
 	mp_in_lobby = false
 	mp_transport = "lan"
 	mp_join_code = ""
-	_mp_join_ip = ip
+	_mp_join_ip = host
 	mp_peers = {}
-	mp_set_status("Connecting to lobby %s:%d ..." % [ip, MP_PORT])
+	_mp_begin_join("%s:%d" % [host, port])
+	mp_set_status("Connecting to %s:%d ... (tap CANCEL to stop)" % [host, port])
 
 # --- EOS online lobbies (Epic) ---
 # EosService owns login + the EOS lobby; here we start the P2P peer
 # (host is peer id 1, same as ENet) and reuse the roster/RPC flow.
 func mp_host_eos() -> void:
 	if EosService.busy:
+		mp_set_status("Already working on it — wait for it to finish or tap CANCEL.")
 		return
 	if mp_active:
 		mp_disconnect()
@@ -3353,7 +3631,8 @@ func mp_join_eos(host_product_user_id: String) -> void:
 	mp_join_code = EosService.join_code
 	_mp_join_ip = ""
 	mp_peers = {}
-	mp_set_status("Connecting to online lobby %s ..." % mp_join_code)
+	_mp_begin_join("online lobby " + mp_join_code)
+	mp_set_status("Connecting to online lobby %s ... (tap CANCEL to stop)" % mp_join_code)
 
 func _mp_eos_lobby_lost(text: String) -> void:
 	# EOS lobby closed under us (host destroyed it / disconnect).
@@ -3365,6 +3644,7 @@ func _mp_eos_lobby_lost(text: String) -> void:
 		mp_set_status(text)
 
 func mp_disconnect() -> void:
+	_mp_end_join()
 	for id in mp_peers.keys():
 		_mp_remove_avatar(int(id))
 	mp_peers.clear()
@@ -3422,6 +3702,7 @@ func _mp_broadcast_lobby() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_lobby_update(roster: Dictionary, map_id: int, gamemode: int) -> void:
+	_mp_end_join()
 	if mp_started:
 		return
 	settings["map"] = clampi(map_id, 0, 2)
@@ -3555,7 +3836,7 @@ func _mp_spawn_local(index: int) -> void:
 func _mp_connected_to_server() -> void:
 	mp_set_status("Connected — entering lobby ...")
 	_rpc_hello.rpc_id(1, _mp_local_name(), _mp_local_skin(),
-		int(player_node.cur) if player_node else 0)
+		int(player_node.cur) if player_node else 0, MP_VERSION_GATE)
 
 func _mp_connection_failed() -> void:
 	var msg := "Connection failed. The host may have left — try joining again." \
@@ -3588,10 +3869,16 @@ func _mp_peer_disconnected(id: int) -> void:
 		_rpc_peer_left.rpc(id)
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_hello(pname: String, skin: int, weapon: int) -> void:
+func _rpc_hello(pname: String, skin: int, weapon: int, gate: String = "") -> void:
 	if not mp_is_host:
 		return
 	var id := multiplayer.get_remote_sender_id()
+	if gate != MP_VERSION_GATE:
+		_rpc_join_rejected.rpc_id(id, "Version mismatch — the host is on %s and you're on a different build. Everyone must update to the same version." % game_version())
+		get_tree().create_timer(0.6).timeout.connect(func() -> void:
+			if multiplayer.multiplayer_peer:
+				multiplayer.multiplayer_peer.disconnect_peer(id))
+		return
 	var entry := _mp_entry(pname.substr(0, 16) if pname != "" else "Pilot", clampi(skin, 0, 3))
 	entry["weapon"] = weapon
 	entry["team"] = mp_peers.size() % 2  # host BLUE, joiners alternate
@@ -3611,6 +3898,7 @@ func _rpc_hello(pname: String, skin: int, weapon: int) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_welcome(map_id: int, roster: Dictionary, spawn_index: int, gamemode: int = 0) -> void:
+	_mp_end_join()
 	settings["map"] = clampi(map_id, 0, 2)
 	settings["gamemode"] = clampi(gamemode, 0, 3)
 	mp_peers = {}
@@ -4662,6 +4950,71 @@ func _remote_noise_stream() -> AudioStreamWAV:
 	_remote_noise = stream
 	return stream
 
+# Single source of truth for the displayed version:
+# application/config/version in project.godot (export preset
+# version/name is kept equal to it at release time).
+func game_version() -> String:
+	return "v" + String(ProjectSettings.get_setting("application/config/version", "0.0.0"))
+
+func gauntlet_medal(time_s: float) -> String:
+	if time_s <= 0.0:
+		return ""
+	if time_s <= GAUNTLET_MEDALS[0]:
+		return "GOLD"
+	if time_s <= GAUNTLET_MEDALS[1]:
+		return "SILVER"
+	if time_s <= GAUNTLET_MEDALS[2]:
+		return "BRONZE"
+	return "—"
+
+func gauntlet_pb_summary() -> String:
+	var best := float(settings.get("gauntlet_best", 0.0))
+	var runs := int(settings.get("gauntlet_runs", 0))
+	var last := float(settings.get("gauntlet_last", 0.0))
+	if best <= 0.0:
+		return "Gauntlet PB: no finished run yet (%d runs)" % runs
+	var txt := "Gauntlet PB: %.2fs  (%s)   Runs: %d" % [best, gauntlet_medal(best), runs]
+	if last > 0.0:
+		txt += "   Last: %.2fs" % last
+	return txt
+
+# Global leaderboard via EOS (4.5 build). Live 4.3 has no EosService
+# autoload, and the portal definitions may not exist yet: both show
+# the local PB plus a clear not-set-up message, never an error.
+# submit_ms > 0 submits a finish time first. Returns display text.
+func fetch_gauntlet_leaderboard(submit_ms: int = 0) -> String:
+	if gauntlet_lb_busy:
+		return gauntlet_lb_text
+	gauntlet_lb_busy = true
+	var svc := get_node_or_null("/root/EosService")
+	if svc == null:
+		gauntlet_lb_text = "GLOBAL LEADERBOARD\nGlobal leaderboard lives in the online (Epic) build — this build shows your personal best only."
+	else:
+		var res: Dictionary = await svc.gauntlet_leaderboard(String(settings.get("player_name", "Pilot")), submit_ms)
+		gauntlet_lb_text = _format_leaderboard(res)
+	gauntlet_lb_busy = false
+	settings["gauntlet_lb_cache"] = gauntlet_lb_text
+	save_settings()
+	_update_gauntlet_label()
+	return gauntlet_lb_text
+
+func _format_leaderboard(res: Dictionary) -> String:
+	var lines := ["GLOBAL LEADERBOARD — GAUNTLET"]
+	var entries: Array = res.get("entries", [])
+	if String(res.get("state", "")) == "ok" and not entries.is_empty():
+		for e in entries:
+			var mark := "  <- you" if bool(e.get("is_me", false)) else ""
+			lines.append("#%d  %s  %.2fs%s" % [int(e.get("rank", 0)), String(e.get("name", "Pilot")), float(e.get("score_ms", 0)) / 1000.0, mark])
+		var my_rank := int(res.get("my_rank", 0))
+		if my_rank > entries.size():
+			lines.append("Your rank: #%d  (%.2fs)" % [my_rank, float(res.get("my_score_ms", 0)) / 1000.0])
+	elif String(res.get("state", "")) == "ok":
+		lines.append("No times posted yet — finish a run to be first!")
+	var msg := String(res.get("message", ""))
+	if msg != "":
+		lines.append(msg)
+	return "\n".join(lines)
+
 func start_gauntlet() -> void:
 	settings["map"] = 4
 	settings["gamemode"] = 0
@@ -4710,14 +5063,20 @@ func _build_map_gauntlet() -> void:
 	# 6: zipline
 	_box(map_root, Vector3(72, 2.5, 0), Vector3(6, 5, 8), dark, "Platform")
 	_zipline(Vector3(74, 7.5, 0), Vector3(104, 5.5, 0))
-	_sign("jump to grab", Vector3(70, 8.5, 0), -PI / 2.0, cyan, 72)
+	_sign("PRESS JUMP to grab zipline!", Vector3(70, 8.5, 0), -PI / 2.0, accent, 80)
 	# 7: explosion-boost pad + finish slide gate
 	_box(map_root, Vector3(108, 0.25, 0), Vector3(8, 0.5, 8), accent, "BoostPad")
-	_sign("frag boost! (GL at feet)", Vector3(104, 4.5, 0), -PI / 2.0, cyan, 64)
+	_sign("frag / RPG boost! (shoot your feet)", Vector3(104, 4.5, 0), -PI / 2.0, cyan, 64)
 	_box(map_root, Vector3(118, 2.5, -4), Vector3(0.5, 5, 0.5), accent, "Gate")
 	_box(map_root, Vector3(118, 2.5, 4), Vector3(0.5, 5, 0.5), accent, "Gate")
 	_box(map_root, Vector3(118, 5.2, 0), Vector3(0.5, 0.5, 8.5), accent, "Gate")
 	_sign("FINISH", Vector3(118, 7, 0), -PI / 2.0, accent, 128)
+	# Checkpoint arches (cyan posts) + direction chevrons so the
+	# route reads at speed; splits flash at each arch.
+	for cp in GAUNTLET_CPS:
+		var cx := float(cp[0])
+		_box(map_root, Vector3(cx, 2.5, -4.6), Vector3(0.4, 5, 0.4), cyan, "Checkpoint")
+		_box(map_root, Vector3(cx, 2.5, 4.6), Vector3(0.4, 5, 0.4), cyan, "Checkpoint")
 	for lx in range(-80, 121, 10):
 		_detail(Vector3(float(lx), 0.06, 0), Vector3(5.5, 0.1, 0.55), cyan if (lx / 10) % 2 == 0 else accent)
 	_detail(Vector3(-40, 6.15, -3.4), Vector3(34, 0.3, 0.9), accent)
@@ -4732,6 +5091,13 @@ func _gauntlet_reset() -> void:
 	gauntlet_record = []
 	gauntlet_rec_t = 0.0
 	gauntlet_checkpoint = Vector3(-88, 2, 0)
+	gauntlet_cp_idx = 0
+	gauntlet_splits_run = []
+	gauntlet_flash_text = ""
+	gauntlet_flash_t = 0.0
+	gauntlet_new_pb = false
+	if gauntlet_results:
+		gauntlet_results.visible = false
 	if player_node:
 		player_node.teleport_to(player_spawn)
 		player_node.yaw = player_yaw
@@ -4779,27 +5145,76 @@ func _save_ghost() -> void:
 func _update_gauntlet_label() -> void:
 	if gauntlet_label == null:
 		var layer := CanvasLayer.new()
+		layer.layer = 5
 		add_child(layer)
 		gauntlet_label = Label.new()
 		gauntlet_label.add_theme_font_size_override("font_size", 34)
 		gauntlet_label.add_theme_color_override("font_color", Color(1, 0.75, 0.3))
+		gauntlet_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+		gauntlet_label.add_theme_constant_override("shadow_offset_x", 2)
+		gauntlet_label.add_theme_constant_override("shadow_offset_y", 2)
 		gauntlet_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-		gauntlet_label.position = Vector2(-260, 70)
-		gauntlet_label.size = Vector2(520, 90)
+		gauntlet_label.position = Vector2(-340, 56)
+		gauntlet_label.size = Vector2(680, 130)
 		gauntlet_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		layer.add_child(gauntlet_label)
+		# Results panel (finish): time, PB delta, medal, leaderboard.
+		gauntlet_results = PanelContainer.new()
+		gauntlet_results.set_anchors_preset(Control.PRESET_CENTER)
+		gauntlet_results.position = Vector2(-380, -240)
+		gauntlet_results.size = Vector2(760, 480)
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(0.05, 0.07, 0.1, 0.88)
+		style.border_color = Color(0.95, 0.55, 0.15)
+		style.set_border_width_all(2)
+		style.set_corner_radius_all(10)
+		style.set_content_margin_all(18)
+		gauntlet_results.add_theme_stylebox_override("panel", style)
+		layer.add_child(gauntlet_results)
+		var vbox := VBoxContainer.new()
+		vbox.add_theme_constant_override("separation", 10)
+		gauntlet_results.add_child(vbox)
+		gauntlet_results_label = Label.new()
+		gauntlet_results_label.add_theme_font_size_override("font_size", 24)
+		gauntlet_results_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.98))
+		gauntlet_results_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		gauntlet_results_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vbox.add_child(gauntlet_results_label)
+		var retry := Button.new()
+		retry.text = "RUN AGAIN  (R)"
+		retry.custom_minimum_size = Vector2(0, 64)
+		retry.add_theme_font_size_override("font_size", 28)
+		retry.pressed.connect(func() -> void: _gauntlet_reset())
+		vbox.add_child(retry)
+		gauntlet_results.visible = false
 	if not gauntlet_active:
 		gauntlet_label.text = ""
+		if gauntlet_results:
+			gauntlet_results.visible = false
 		return
 	var best := float(settings.get("gauntlet_best", 0.0))
-	var best_txt := "  best %.2f" % best if best > 0.0 else ""
+	var best_txt := "   PB %.2f (%s)" % [best, gauntlet_medal(best)] if best > 0.0 else "   no PB yet"
 	if gauntlet_finished:
-		var medal := "GOLD" if gauntlet_t <= 22.0 else ("SILVER" if gauntlet_t <= 28.0 else ("BRONZE" if gauntlet_t <= 35.0 else ""))
-		gauntlet_label.text = "FINISH %.2fs %s%s\nR / RESET to run again" % [gauntlet_t, medal, best_txt]
+		gauntlet_label.text = ""
+		var delta_txt := ""
+		if gauntlet_new_pb:
+			delta_txt = "NEW PERSONAL BEST!" if gauntlet_prev_best <= 0.0 else "NEW PB!  -%.2fs" % (gauntlet_prev_best - gauntlet_t)
+		elif best > 0.0:
+			delta_txt = "+%.2fs vs PB" % (gauntlet_t - best)
+		var lb := gauntlet_lb_text
+		if lb == "":
+			lb = String(settings.get("gauntlet_lb_cache", ""))
+		if lb == "":
+			lb = "GLOBAL LEADERBOARD\nLoading…"
+		gauntlet_results_label.text = "FINISH  %.2fs   %s\n%s\n%s\n\n%s" % [gauntlet_t, gauntlet_medal(gauntlet_t), delta_txt, gauntlet_pb_summary(), lb]
+		gauntlet_results.visible = true
 	elif gauntlet_started:
-		gauntlet_label.text = "%.2f%s" % [gauntlet_t, best_txt]
+		gauntlet_results.visible = false
+		var flash := "\n" + gauntlet_flash_text if gauntlet_flash_t > 0.0 else ""
+		gauntlet_label.text = "%.2f%s%s" % [gauntlet_t, best_txt, flash]
 	else:
-		gauntlet_label.text = "GAUNTLET — cross the gate!%s\nGold 22  Silver 28  Bronze 35" % best_txt
+		gauntlet_results.visible = false
+		gauntlet_label.text = "GAUNTLET — cross the gate to start!%s\nGold %.0f  Silver %.0f  Bronze %.0f   ·   R / RESET = instant restart" % [best_txt, GAUNTLET_MEDALS[0], GAUNTLET_MEDALS[1], GAUNTLET_MEDALS[2]]
 
 func _gauntlet_tick(delta: float) -> void:
 	if player_node == null:
@@ -4807,11 +5222,15 @@ func _gauntlet_tick(delta: float) -> void:
 	if Input.is_key_pressed(KEY_R):
 		_gauntlet_reset()
 		return
+	if gauntlet_flash_t > 0.0:
+		gauntlet_flash_t -= delta
 	var pos: Vector3 = player_node.global_position
 	if not gauntlet_started and not gauntlet_finished and pos.x > -84.0:
 		gauntlet_started = true
 		gauntlet_t = 0.0
 		gauntlet_record = []
+		gauntlet_splits_run = []
+		gauntlet_cp_idx = 0
 	if gauntlet_started and not gauntlet_finished:
 		gauntlet_t += delta
 		gauntlet_rec_t -= delta
@@ -4822,20 +5241,38 @@ func _gauntlet_tick(delta: float) -> void:
 		if gauntlet_ghost and not gauntlet_ghost_data.is_empty():
 			var idx := clampi(int(gauntlet_t / 0.05), 0, gauntlet_ghost_data.size() - 1)
 			var g: Array = gauntlet_ghost_data[idx]
-			gauntlet_ghost.visible = true
-			gauntlet_ghost.global_position = Vector3(float(g[0]), float(g[1]), float(g[2]))
-			gauntlet_ghost.rotation.y = float(g[3])
-		# Checkpoints
-		for cp in [[-56.0, Vector3(-56, 2, 0)], [-14.0, Vector3(-18, 8, 0)], [12.0, Vector3(12, 2, 0)], [48.0, Vector3(48, 2, 0)], [70.0, Vector3(72, 7, 0)], [104.0, Vector3(104, 2, 0)]]:
-			if pos.x > float(cp[0]):
-				gauntlet_checkpoint = cp[1]
+			if g.size() >= 4:
+				gauntlet_ghost.visible = true
+				gauntlet_ghost.global_position = Vector3(float(g[0]), float(g[1]), float(g[2]))
+				gauntlet_ghost.rotation.y = float(g[3])
+		# Checkpoints + split vs PB splits
+		while gauntlet_cp_idx < GAUNTLET_CPS.size() and pos.x > float(GAUNTLET_CPS[gauntlet_cp_idx][0]):
+			var cp: Array = GAUNTLET_CPS[gauntlet_cp_idx]
+			gauntlet_checkpoint = cp[1]
+			gauntlet_splits_run.append(gauntlet_t)
+			var pb_splits: Array = settings.get("gauntlet_splits", [])
+			if gauntlet_cp_idx < pb_splits.size():
+				var d := gauntlet_t - float(pb_splits[gauntlet_cp_idx])
+				gauntlet_flash_text = "%s  %.2f  (%s%.2f vs PB)" % [String(cp[2]), gauntlet_t, "+" if d >= 0.0 else "-", absf(d)]
+			else:
+				gauntlet_flash_text = "%s  %.2f" % [String(cp[2]), gauntlet_t]
+			gauntlet_flash_t = 2.2
+			gauntlet_cp_idx += 1
 		if pos.x >= 118.0 and absf(pos.z) < 6.0:
 			gauntlet_finished = true
 			gauntlet_started = false
-			var best := float(settings.get("gauntlet_best", 0.0))
-			if best <= 0.0 or gauntlet_t < best:
+			gauntlet_prev_best = float(settings.get("gauntlet_best", 0.0))
+			gauntlet_new_pb = gauntlet_prev_best <= 0.0 or gauntlet_t < gauntlet_prev_best
+			settings["gauntlet_runs"] = int(settings.get("gauntlet_runs", 0)) + 1
+			settings["gauntlet_last"] = gauntlet_t
+			if gauntlet_new_pb:
 				settings["gauntlet_best"] = gauntlet_t
-				save_settings()
+				settings["gauntlet_splits"] = gauntlet_splits_run.duplicate()
 				_save_ghost()
+			save_settings()
 			play_sfx("kill", 0.0, 0.0, 1.2)
+			# Submit every finish (EOS MIN aggregation keeps the
+			# best); results panel refreshes when it returns.
+			gauntlet_lb_text = ""
+			fetch_gauntlet_leaderboard(int(round(gauntlet_t * 1000.0)))
 	_update_gauntlet_label()

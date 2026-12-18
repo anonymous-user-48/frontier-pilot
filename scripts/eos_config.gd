@@ -19,7 +19,7 @@ extends RefCounted
 ## server / trusted-server client here.
 
 const PRODUCT_NAME := "Frontier Pilot"
-const PRODUCT_VERSION := "0.1.3"
+const PRODUCT_VERSION := "0.1.4"
 
 const PRODUCT_ID := "168ab2253e4c422cb10ff13d46f3db0e"
 const SANDBOX_ID := "774ea595a69140dc91ede658b2ab2e9f"
@@ -36,9 +36,19 @@ const ENCRYPTION_KEY := "a72d10ca5b068e8272ba3722d06ab03c567a25bce0d075bd7a62eca
 # build has a different value cannot join each other's lobbies.
 # Bump it whenever the multiplayer protocol (RPCs) changes.
 const GAME_ID := "frontier-pilot"
-const GAME_VERSION := "fp-eos-3"
+const GAME_VERSION := "fp-eos-4"
 const BUCKET_ID := "frontier-pilot"
 const SOCKET_NAME := "FrontierPilot"
+
+# Gauntlet global leaderboard (Epic Developer Portal definitions,
+# see eos-test/EOS_NOTES.md "Gauntlet leaderboard setup"):
+# stat GAUNTLET_TIME_MS (aggregation MIN, integer milliseconds) +
+# leaderboard GAUNTLET_BEST_TIME on that stat (aggregation MIN,
+# sort ascending, never expire). Until those exist in the portal
+# the game shows the local personal best and a "not set up yet"
+# message instead of failing.
+const GAUNTLET_LEADERBOARD_ID := "GAUNTLET_BEST_TIME"
+const GAUNTLET_STAT_NAME := "GAUNTLET_TIME_MS"
 
 
 static func is_configured() -> bool:

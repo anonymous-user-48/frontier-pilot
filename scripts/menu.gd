@@ -31,6 +31,8 @@ var ads_hold_check: CheckBox
 var profile_name_edit: LineEdit
 var profile_email_edit: LineEdit
 var profile_stats_label: Label
+var profile_gauntlet_label: Label
+var gauntlet_btn: Button
 var respawn_btn: Button
 var lo_title_label: Label
 var pad_debug_label: Label
@@ -39,6 +41,10 @@ var mp_ip_edit: LineEdit
 var mp_code_edit: LineEdit
 var mp_browse_box: VBoxContainer
 var mp_status_label: Label
+var mp_nearby_box: VBoxContainer
+var mp_cancel_btn: Button
+var lobby_copy_btn: Button
+var lobby_copy_code_btn: Button
 var lobby_info_label: Label
 var lobby_roster_label: Label
 var lobby_wait_label: Label
@@ -284,8 +290,8 @@ func _build() -> void:
 	title_row.add_child(bar)
 	var title2 := _make_label("PILOT", 74, title_row)
 	title2.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
-	var sub := _make_label("E A R L Y   A C C E S S", 19, left)
-	sub.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
+	var early := _make_label("E A R L Y   A C C E S S   ·   " + game.game_version(), 21, left)
+	early.add_theme_color_override("font_color", Color(0.95, 0.55, 0.15))
 	var spacer := Control.new()
 	spacer.custom_minimum_size = Vector2(1, 4)
 	left.add_child(spacer)
@@ -329,7 +335,9 @@ func _build() -> void:
 	_make_menu_item("PROFILE", left).pressed.connect(func() -> void: back_target = "main"; show_panel("profile"))
 	_make_menu_item("SETTINGS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("settings"))
 	_make_menu_item("CONTROLS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("controls"))
-	_make_menu_item("GAUNTLET (time trial)", left).pressed.connect(func() -> void: game.start_gauntlet())
+	gauntlet_btn = _make_menu_item("GAUNTLET (time trial)", left)
+	gauntlet_btn.pressed.connect(func() -> void: game.start_gauntlet())
+	_refresh_gauntlet_btn()
 	_make_menu_item("DEV MODE", left).pressed.connect(func() -> void: game.start_game(true))
 	_make_menu_item("QUIT", left).pressed.connect(func() -> void: get_tree().quit())
 	# right side: real 3D seated pilot in a transparent SubViewport
@@ -364,7 +372,7 @@ func _build() -> void:
 	hint.offset_bottom = -14
 	main_root.add_child(hint)
 	var ver := Label.new()
-	ver.text = "FRONTIER PILOT · Early Access"
+	ver.text = "FRONTIER PILOT · Early Access · " + game.game_version()
 	ver.add_theme_font_size_override("font_size", 17)
 	ver.add_theme_color_override("font_color", Color(0.55, 0.6, 0.66))
 	ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -488,9 +496,11 @@ func _build() -> void:
 	mpv.add_child(eos_row)
 	_make_button("CREATE ONLINE LOBBY", eos_row).pressed.connect(func() -> void:
 		_mp_save_fields()
+		mp_joining_changed(true)
 		game.mp_host_eos())
 	_make_button("BROWSE LOBBIES", eos_row).pressed.connect(func() -> void:
 		_mp_save_fields()
+		mp_joining_changed(true)
 		game.mp_browse_eos())
 	var code_row := HBoxContainer.new()
 	code_row.add_theme_constant_override("separation", 16)
@@ -503,7 +513,10 @@ func _build() -> void:
 	code_row.add_child(mp_code_edit)
 	_make_button("JOIN BY CODE", code_row).pressed.connect(func() -> void:
 		_mp_save_fields()
+		mp_joining_changed(true)
 		game.mp_join_eos_code(mp_code_edit.text))
+	_make_button("PASTE CODE", code_row).pressed.connect(func() -> void:
+		mp_code_edit.text = DisplayServer.clipboard_get().strip_edges().to_upper().substr(0, 6))
 	mp_browse_box = VBoxContainer.new()
 	mp_browse_box.add_theme_constant_override("separation", 8)
 	mpv.add_child(mp_browse_box)
@@ -511,11 +524,15 @@ func _build() -> void:
 	mp_status_label.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
 	mp_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	mp_status_label.custom_minimum_size = Vector2(900, 44)
+	_make_label("NEARBY LAN LOBBIES (same Wi-Fi)", 22, mpv)
+	mp_nearby_box = VBoxContainer.new()
+	mp_nearby_box.add_theme_constant_override("separation", 8)
+	mpv.add_child(mp_nearby_box)
 	_make_label("LAN / DIRECT IP — same Wi-Fi (internet needs UDP 24565 forwarded)", 22, mpv)
 	mp_ip_edit = LineEdit.new()
 	mp_ip_edit.custom_minimum_size = Vector2(520, 44)
 	mp_ip_edit.add_theme_font_size_override("font_size", 26)
-	mp_ip_edit.placeholder_text = "Host IP, e.g. 192.168.1.20"
+	mp_ip_edit.placeholder_text = "192.168.1.20, 192.168.1.20:24565, or FP-XXXXXXX"
 	mp_ip_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
 	mpv.add_child(mp_ip_edit)
 	var mp_row := HBoxContainer.new()
@@ -527,6 +544,11 @@ func _build() -> void:
 	_make_button("JOIN LAN LOBBY", mp_row).pressed.connect(func() -> void:
 		_mp_save_fields()
 		game.mp_join(mp_ip_edit.text))
+	_make_button("PASTE ADDRESS", mp_row).pressed.connect(func() -> void:
+		mp_ip_edit.text = DisplayServer.clipboard_get().strip_edges())
+	mp_cancel_btn = _make_button("CANCEL JOIN", mp_row)
+	mp_cancel_btn.visible = false
+	mp_cancel_btn.pressed.connect(func() -> void: game.mp_cancel_join())
 	_make_label("Host picks map + gamemode in the lobby. NPC enemies are off; pause does not stop the match.", 17, mpv)
 	for btn in mpv.find_children("*", "Button", true, false):
 		(btn as Button).custom_minimum_size.y = 48
@@ -544,6 +566,19 @@ func _build() -> void:
 	lobby_info_label.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
 	lobby_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lobby_info_label.custom_minimum_size = Vector2(1000, 50)
+	var lob_copy_row := HBoxContainer.new()
+	lob_copy_row.add_theme_constant_override("separation", 16)
+	lob.add_child(lob_copy_row)
+	lobby_copy_btn = _make_button("COPY ADDRESS", lob_copy_row)
+	lobby_copy_btn.custom_minimum_size = Vector2(380, 52)
+	lobby_copy_btn.pressed.connect(func() -> void:
+		if String(game.get("mp_transport")) == "eos":
+			_mp_copy(String(game.get("mp_join_code")), "join code")
+		else:
+			_mp_copy(game.mp_lan_address_text(), "LAN address"))
+	lobby_copy_code_btn = _make_button("COPY SHARE CODE", lob_copy_row)
+	lobby_copy_code_btn.custom_minimum_size = Vector2(380, 52)
+	lobby_copy_code_btn.pressed.connect(func() -> void: _mp_copy(game.mp_lan_share_code(), "share code"))
 	var lob_opts := HBoxContainer.new()
 	lob_opts.add_theme_constant_override("separation", 16)
 	lob.add_child(lob_opts)
@@ -597,6 +632,8 @@ func _build() -> void:
 		game.settings["player_email"] = profile_email_edit.text.strip_edges()
 		game.save_settings()
 		_refresh_profile())
+	profile_gauntlet_label = _make_label("", 21, prof)
+	profile_gauntlet_label.add_theme_color_override("font_color", Color(0.85, 0.9, 0.95))
 	profile_stats_label = _make_label("", 22, prof)
 	var prof_back := _make_button("Back", prof)
 	prof_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
@@ -1023,6 +1060,17 @@ func refresh_controls() -> void:
 	note.add_theme_font_size_override("font_size", 18)
 	controls_list.add_child(note)
 
+func _refresh_gauntlet_btn() -> void:
+	if gauntlet_btn == null:
+		return
+	var best := float(game.settings.get("gauntlet_best", 0.0))
+	gauntlet_btn.text = "GAUNTLET (time trial)" + ("   PB %.2fs" % best if best > 0.0 else "")
+
+func _profile_leaderboard_async() -> void:
+	var txt: String = await game.fetch_gauntlet_leaderboard()
+	if is_inside_tree() and profile_gauntlet_label:
+		profile_gauntlet_label.text = "\n" + game.gauntlet_pb_summary() + "\n" + txt
+
 func _refresh_profile() -> void:
 	if profile_name_edit == null:
 		return
@@ -1046,9 +1094,56 @@ func _refresh_profile() -> void:
 	for r in rows:
 		txt += "\n  %s — %d" % [game.profile_weapon_name(String(r[0])), int(r[1])]
 	profile_stats_label.text = txt
+	_refresh_gauntlet_btn()
+	if profile_gauntlet_label:
+		var cached := String(game.settings.get("gauntlet_lb_cache", ""))
+		profile_gauntlet_label.text = "\n" + game.gauntlet_pb_summary() + "\n" + (cached if cached != "" else "GLOBAL LEADERBOARD\nLoading…")
+		_profile_leaderboard_async()
 	var sc := profile_stats_label.get_parent().get_parent()
 	if sc is ScrollContainer:
 		(sc as ScrollContainer).scroll_vertical = 0
+
+
+func _mp_copy(text: String, what: String) -> void:
+	if text == "":
+		mp_status_changed("Nothing to copy yet — check you're on Wi-Fi.")
+		return
+	DisplayServer.clipboard_set(text)
+	mp_status_changed("Copied %s: %s" % [what, text])
+
+func mp_joining_changed(joining: bool) -> void:
+	if mp_cancel_btn:
+		mp_cancel_btn.visible = joining
+
+# Nearby LAN lobbies (UDP discovery in main.gd), tap to join.
+func mp_nearby_updated() -> void:
+	if mp_nearby_box == null or game == null:
+		return
+	for child in mp_nearby_box.get_children():
+		child.queue_free()
+	var lobbies: Array = game.mp_nearby_lobbies()
+	if lobbies.is_empty():
+		_make_label("Searching… host must have a LAN lobby open on the same Wi-Fi.", 18, mp_nearby_box)
+	for entry in lobbies:
+		var e: Dictionary = entry
+		var label := "%s  ·  %s  ·  %s  ·  %d/%d pilots  ·  %s" % [
+			String(e["name"]), game.MAP_NAMES[int(e["map_id"])],
+			game.GAMEMODE_NAMES[int(e["gamemode_id"])],
+			int(e["players"]), int(e["max_players"]), String(e["ip"])]
+		if not bool(e["version_ok"]):
+			label += "  (different version %s — update to join)" % String(e["version"])
+		var btn := _make_button("JOIN  " + label, mp_nearby_box)
+		btn.custom_minimum_size = Vector2(980, 52)
+		btn.add_theme_font_size_override("font_size", 21)
+		btn.disabled = not bool(e["version_ok"]) or int(e["players"]) >= int(e["max_players"])
+		var addr := "%s:%d" % [String(e["ip"]), int(e["port"])]
+		btn.pressed.connect(func() -> void:
+			_mp_save_fields()
+			if mp_ip_edit:
+				mp_ip_edit.text = addr
+			game.mp_join(addr))
+	if current_panel == "multiplayer":
+		_refresh_focusables()
 
 func _mp_save_fields() -> void:
 	if mp_name_edit:
@@ -1073,7 +1168,7 @@ func _mp_browse_updated(results: Array) -> void:
 			int(info.get("players", 0)), int(info.get("max_players", 8)),
 			String(info.get("join_code", ""))]
 		if not bool(info.get("version_ok", true)):
-			label += "  (different version)"
+			label += "  (different version %s — update to join)" % String(info.get("version", "?"))
 		var idx := int(info.get("index", 0))
 		var btn := _make_button("JOIN  " + label, mp_browse_box)
 		btn.custom_minimum_size = Vector2(980, 52)
@@ -1088,6 +1183,8 @@ func _mp_browse_updated(results: Array) -> void:
 func mp_status_changed(text: String) -> void:
 	if mp_status_label:
 		mp_status_label.text = text
+	if mp_cancel_btn and game and not bool(game.mp_is_joining()) and not EosService.busy:
+		mp_cancel_btn.visible = false
 
 # Called by main.gd whenever lobby membership/settings change.
 func refresh_lobby() -> void:
@@ -1103,15 +1200,20 @@ func refresh_lobby() -> void:
 	lobby_start_btn.visible = is_host
 	var info := "%s  ·  %s" % [game.MAP_NAMES[map_id], game.GAMEMODE_NAMES[mode_id]]
 	if String(game.get("mp_transport")) == "eos":
-		info += "\nOnline lobby — join code %s — share it with your pilots" % String(game.get("mp_join_code"))
+		info += "\nOnline join code:  %s" % String(game.get("mp_join_code"))
 		if not is_host:
 			info += "\nHost picks the map and starts the match."
 	elif is_host:
 		var ips: Array = game.mp_local_ips()
-		info += "\nJoin IP: %s  (port %d) — share this with your pilots" % [", ".join(ips) if not ips.is_empty() else "(check Wi-Fi IP)", game.MP_PORT]
+		info += "\nLAN address:  %s      Share code:  %s\nNearby pilots see this lobby automatically; or copy the address/code and send it." % [game.mp_lan_address_text() if not ips.is_empty() else "(no Wi-Fi IP found — check Wi-Fi)", game.mp_lan_share_code()]
 	else:
 		info += "\nHost picks the map and starts the match."
 	lobby_info_label.text = info
+	if lobby_copy_btn:
+		lobby_copy_btn.visible = is_host
+		lobby_copy_btn.text = "COPY JOIN CODE" if String(game.get("mp_transport")) == "eos" else "COPY ADDRESS"
+	if lobby_copy_code_btn:
+		lobby_copy_code_btn.visible = is_host and String(game.get("mp_transport")) != "eos"
 	var peers: Dictionary = game.get("mp_peers")
 	var ids: Array = peers.keys()
 	ids.sort()
@@ -1145,6 +1247,11 @@ func show_panel(name: String) -> void:
 		elif not radio_player.playing:
 			radio_player.play()
 	current_panel = name
+	if game:
+		if name == "multiplayer" or name == "lobby":
+			game.mp_discovery_start()
+		else:
+			game.mp_discovery_stop()
 	if name == "main":
 		_reset_menu_animation()
 		if main_map_btn:
@@ -1183,6 +1290,8 @@ func show_panel(name: String) -> void:
 			mp_ip_edit.text = String(game.settings.get("join_ip", ""))
 		if mp_status_label:
 			mp_status_label.text = String(game.get("mp_status"))
+		mp_nearby_updated()
+		mp_joining_changed(bool(game.mp_is_joining()))
 	_refresh_focusables()
 
 func _refresh_focusables() -> void:

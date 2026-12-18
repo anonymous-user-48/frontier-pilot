@@ -395,7 +395,9 @@ func _look_blend_exit() -> void:
 # C1: explosion boosting. Radial impulse from own blasts (frag/GL/RPG/
 # Auto GL via grenade.gd); self-damage unchanged. Vertical capped,
 # reduced in multiplayer.
-func apply_explosion_boost(blast_pos: Vector3, radius: float) -> void:
+# power > 1 only for the RPG-7 (Logan: boost a lot): ~2x impulse,
+# vertical cap raised to 18. Other explosives stay at power 1.
+func apply_explosion_boost(blast_pos: Vector3, radius: float, power := 1.0) -> void:
 	if embarked or hmg_mounted:
 		return
 	var to := (global_position + Vector3(0, 0.2, 0)) - blast_pos
@@ -403,17 +405,17 @@ func apply_explosion_boost(blast_pos: Vector3, radius: float) -> void:
 	if dist >= radius:
 		return
 	var dir := to.normalized() if dist > 0.05 else Vector3.UP
-	var mag := lerpf(13.0, 4.0, dist / radius)
+	var mag := lerpf(13.0, 4.0, dist / radius) * power
 	if game and bool(game.get("mp_active")):
 		mag *= 0.6
 	var impulse := dir * mag
-	impulse.y = minf(impulse.y, 10.0)
+	impulse.y = minf(impulse.y, minf(10.0 * power, 18.0))
 	velocity += impulse
 	_clamp_hspeed()
 	sliding = 0.0
 	jumps = mini(jumps, 1)  # double jump available after the boost
 	coyote = 0.0
-	fov_punch = 3.0
+	fov_punch = 3.0 * power
 	_net_event("explosion_boost")
 	_haptic(40, 0.9)
 
@@ -1303,9 +1305,9 @@ func _build_mag_prop() -> void:
 		cone.position = Vector3(0, 0, 0.29)
 		cone.rotation.x = PI / 2.0
 		mag_prop.add_child(cone)
-		_gl_cyl(mag_prop, 0.020, 0.34, Vector3(0, 0, -0.33), dk, 10)  # motor stick
-		for i in 4:  # folding fins at the back of the stick
-			_vm_box(mag_prop, Vector3(0.004, 0.075, 0.09), Vector3(0, 0, -0.46), Vector3(0, 0, i * PI / 2.0), olive15)
+		_gl_cyl(mag_prop, 0.038, 0.34, Vector3(0, 0, -0.33), dk, 12)  # motor stick (thickened)
+		# No fins (Logan): thick tail section at the back of the stick.
+		_gl_cyl(mag_prop, 0.058, 0.16, Vector3(0, 0, -0.46), olive15, 14)
 	elif cur == 15:  # AGL belt box
 		_vm_box(mag_prop, Vector3(0.10, 0.14, 0.12), Vector3.ZERO, Vector3.ZERO, dk)
 		_vm_box(mag_prop, Vector3(0.104, 0.028, 0.124), Vector3(0, -0.082, 0), Vector3.ZERO, orng)
@@ -3178,10 +3180,10 @@ func _rpg_reload_pose(p: float) -> Array:
 	var grot := _key(p, [[0.0, Vector3.ZERO], [0.15, Vector3(-0.18, 0.38, 0.22)],
 		[0.85, Vector3(-0.18, 0.38, 0.22)], [1.0, Vector3.ZERO]])
 	# Rocket path in gun-local space (origin = warhead body centre,
-	# seated at MAG_PIVOT[15]). It rises from below-right, aligns
+	# seated at MAG_PIVOT[14]). It rises from below-right, aligns
 	# ahead of the muzzle (stick pointing back at the tube mouth),
 	# then slides straight back (-Z) into the tube.
-	var seat: Vector3 = MAG_PIVOT[15]
+	var seat: Vector3 = MAG_PIVOT[14]
 	var rocket := _key(p, [
 		[0.0, seat + Vector3(0.28, -0.62, 0.30)],
 		[0.30, seat + Vector3(0.10, -0.34, 0.52)],
@@ -3197,14 +3199,14 @@ func _rpg_reload_pose(p: float) -> Array:
 	var hand_target := rocket + Vector3(0.02, -0.10, -0.02)
 	var hand := _key(p, [
 		[0.0, Vector3.ZERO],
-		[0.30, hand_target - SUPPORT_POS[15]],
-		[0.86, hand_target - SUPPORT_POS[15]],
+		[0.30, hand_target - SUPPORT_POS[14]],
+		[0.86, hand_target - SUPPORT_POS[14]],
 		[0.93, Vector3(0.02, -0.06, 0.10)],
 		[1.0, Vector3.ZERO]])
 	# Recompute hand on the moving rocket during carry/insert so it
 	# never detaches (keyframe above only sets the endpoints).
 	if p > 0.30 and p <= 0.86:
-		hand = hand_target - SUPPORT_POS[15]
+		hand = hand_target - SUPPORT_POS[14]
 	_pose_support(hand, Vector3(-0.35, 0, 0.25) * clampf(p / 0.3, 0.0, 1.0) * clampf((1.0 - p) / 0.14, 0.0, 1.0))
 	if rpg_warhead_node:
 		rpg_warhead_node.visible = p >= 0.86

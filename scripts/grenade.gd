@@ -63,15 +63,15 @@ func _ready() -> void:
 		tip.rotation.x = -PI / 2.0
 		tip.position = Vector3(0, 0, -0.37)
 		add_child(tip)
-		for i in 4:
-			var fin := MeshInstance3D.new()
-			var bm := BoxMesh.new()
-			bm.size = Vector3(0.005, 0.16, 0.14)
-			bm.material = olive
-			fin.mesh = bm
-			fin.position = Vector3(0, 0, 0.24)
-			fin.rotation.z = i * PI / 2.0
-			add_child(fin)
+		# No fins (Logan): thick tail/motor section instead.
+		var tail := MeshInstance3D.new()
+		var tlm := CylinderMesh.new()
+		tlm.top_radius = 0.115; tlm.bottom_radius = 0.095; tlm.height = 0.20; tlm.radial_segments = 12
+		tlm.material = olive
+		tail.mesh = tlm
+		tail.rotation.x = PI / 2.0
+		tail.position = Vector3(0, 0, 0.30)
+		add_child(tail)
 		var smoke := CPUParticles3D.new()
 		smoke.amount = 90
 		smoke.lifetime = 1.1
@@ -162,7 +162,7 @@ func _explode() -> void:
 			player.take_damage(lerpf(35.0, 5.0, pd / blast_radius), global_position)
 			# C1 explosion boosting: own blasts launch the player.
 			if player.has_method("apply_explosion_boost"):
-				player.apply_explosion_boost(global_position, blast_radius)
+				player.apply_explosion_boost(global_position, blast_radius, 2.0 if rocket else 1.0)
 	for d in get_tree().get_nodes_in_group("dummy"):
 		var dist: float = global_position.distance_to(d.global_position)
 		if dist < blast_radius and game:
