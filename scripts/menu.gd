@@ -1,0 +1,1666 @@
+extends CanvasLayer
+# Main menu / pause / settings / controls. Touch-friendly big buttons,
+# controller navigable (D-pad/stick focus + A to select, B to go back).
+
+const Icons = preload("res://scripts/icons.gd")
+const PilotRigid = preload("res://scripts/pilot_rigid.gd")
+var game: Node
+var root: Control
+var panels := {}
+var back_target := "main"
+var awaiting_remap := false
+var controls_list: VBoxContainer
+var value_labels := {}
+var sliders := {}
+var invert_check: CheckBox
+var quality_opt: OptionButton
+var difficulty_opt: OptionButton
+var difficulty_btn: Button
+const DIFFICULTY_NAMES := ["EASY", "NORMAL", "HARD", "NO ENEMIES"]
+const GAMEMODE_DESCRIPTIONS := [
+	"Survive scaling waves of enemy pilots. No timer — how long can you last?",
+	"Blue vs Red. First team to 25 kills wins (5:00). Bots fill Red solo; teams in multiplayer.",
+	"Steal the enemy flag and bring it home. First to 3 captures wins (7:00).",
+	"Hold the zone to score — it moves every 60s. First team to 100 wins (5:00)."]
+var aim_assist_opt: OptionButton
+var aim_assist_check: CheckBox
+var slide_release_jump_check: CheckBox
+var ads_hold_check: CheckBox
+var profile_name_edit: LineEdit
+var profile_email_edit: LineEdit
+var profile_stats_label: Label
+var respawn_btn: Button
+var lo_title_label: Label
+var pad_debug_label: Label
+var mp_name_edit: LineEdit
+var mp_ip_edit: LineEdit
+var mp_code_edit: LineEdit
+var mp_browse_box: VBoxContainer
+var mp_status_label: Label
+var lobby_info_label: Label
+var lobby_roster_label: Label
+var lobby_wait_label: Label
+var lobby_start_btn: Button
+var lobby_map_btn: Button
+var lobby_mode_btn: Button
+var main_map_btn: Button
+var main_mode_btn: Button
+var main_mode_desc: Label
+var radio_player: AudioStreamPlayer  # sci-fi radio chatter ambience (start menu only)
+var loadout_buttons := {}
+# Menu pilot: REAL 3D pilot (per-skin GLB) in a SubViewport, seated
+# pose driven procedurally on the skeleton every frame (breathing,
+# head glance, slight pistol inspection over a slow 15s cycle).
+# Replaces the pre-rendered frame crossfade, which still looked
+# choppy on device. Bone pose is computed from delta time, so motion
+# interpolates smoothly at display refresh rate.
+const MENU_CYCLE := 15.0
+const MENU_PILOT_SCENES := [
+	preload("res://assets/models/pilot_olive_animated.glb"),
+	preload("res://assets/models/pilot_coat_animated.glb"),
+	preload("res://assets/models/pilot_robot_animated.glb"),
+	preload("res://assets/models/pilot_fur_animated.glb")]
+const MENU_PISTOL_SCENE := preload("res://assets/models/weapon_pistol.glb")
+var menu_anim_t := 0.0
+var menu_viewport: SubViewport
+var menu_pilot_holder: Node3D
+var menu_skel: Skeleton3D
+var menu_skin_i := -1
+var menu_gun_r: Node3D
+var menu_gun_attach := {}  # side -> BoneAttachment3D holding the pistol
+var attach_buttons := {}  # sight/muzzle/mag toggle buttons  # item key -> Button (current item list)
+var lo_cat_view: VBoxContainer
+var lo_item_view: VBoxContainer
+var lo_item_title: Label
+var lo_items_box: VBoxContainer
+var lo_cat_buttons := {}  # category -> Button
+var lo_attach_view: VBoxContainer
+var lo_attach_box: VBoxContainer
+var lo_attach_title: Label
+var lo_attach_cat := "primary"
+var lo_attach_open := false
+var lo_current_cat := ""
+const LO_CATS := [["primary", "PRIMARY WEAPON"], ["secondary", "SECONDARY"], ["lethal", "LETHAL"], ["tactical", "TACTICAL"], ["special", "SPECIAL ABILITY"], ["passive", "PASSIVE"]]
+const LETHAL_INFO := {0: ["THROWING AXE", "x2 · hold RB, release to throw"], 1: ["FRAG GRENADE", "hold RB, release to throw"], 2: ["MOLOTOV", "fire pool · area denial · hold RB"]}
+const TACTICAL_INFO := {0: ["CLOAK", "invisible 3s · LB"], 1: ["STIM", "heal + speed + FOV · LB"], 2: ["GRAPPLE HOOK", "zip to aim point · LB"], 3: ["SMOKE GRENADE", "blocks enemy sight · LB"]}
+const PASSIVE_INFO := {0: ["SLIDE BOOSTERS", "much stronger slide boost"], 1: ["JUMP BOOSTERS", "higher jump + double jump"], 2: ["WALL HANGS", "hang 3s when wall-run ends"]}
+const SPECIAL_INFO := {0: ["SMART PISTOL", "lock-on · 3 shots to kill a pilot · 2 mags"], 1: ["M2 BROWNING HMG", "deployable tripod gun · hold Y to mount"], 2: ["BALLISTIC SHIELD", "shield + secondary · works with any primary"]}
+const PILOT_INFO := {0: ["FRONTIER PILOT", "standard issue"], 1: ["FREELANCER", "long yellow coat"], 2: ["ROBO PILOT", "medic unit · blade legs"], 3: ["MERCENARY", "heavy mantle · blue X"]}
+const LOADOUT_INFO := {0: ["ASSAULT RIFLE", "30 rd · auto"], 1: ["SMG", "36 rd · fast"], 2: ["GRENADE LAUNCHER", "6 rd · explosive"], 4: ["LMG", "100 rd · sustained"], 6: ["SHOTGUN", "6 rd · pump"], 8: ["DOUBLE-BARREL SNIPER", "twin barrels · 2 shots · scope"], 11: ["AK RIFLE", "30 rd · slow, hard-hitting"], 12: ["HIGH-POWERED REVOLVER", "5 rd · huge damage"], 16: ["DMR", "12 rd · semi · scoped"], 3: ["PISTOL", "12 rd · semi"], 5: ["REVOLVER", "5 rd · heavy"], 9: ["TRIPLE ACTION THUNDER", ".50 BMG · single-shot breech pistol"], 10: ["BURST PISTOL", "20 rd · 3-round burst"], 13: ["CHARGE RIFLE", "hold fire · beam · charge cells"], 14: ["RPG-7", "big warhead · front-loaded rocket"], 15: ["AUTO GRENADE LAUNCHER", "full-auto · small blasts"]}
+# Manual gamepad navigation: Godot's built-in ui_accept/ui_cancel actions have
+# NO joypad bindings, so a focused Button never activates with A and B does
+# nothing unless handled explicitly (the reported bug). We handle A/B/D-pad/
+# stick ourselves and consume the events before the GUI sees them.
+var focusables: Array = []
+var sel := 0
+var current_panel := "main"
+var stick_dir := 0
+var stick_t := 0.0
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	layer = 10
+	add_to_group("menu")
+	game = get_tree().get_first_node_in_group("game")
+	# Synthesized sci-fi radio chatter (audible soft static bed +
+	# crackle, formant voice-like transmissions, no tone beeps;
+	# static added 2026-12-18) looping quietly
+	# behind the start menu; stops the moment gameplay starts.
+	radio_player = AudioStreamPlayer.new()
+	radio_player.process_mode = Node.PROCESS_MODE_ALWAYS
+	var radio_stream := (preload("res://assets/audio/menu_radio.wav") as AudioStreamWAV).duplicate() as AudioStreamWAV
+	radio_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	radio_stream.loop_begin = 0
+	radio_stream.loop_end = int(radio_stream.get_length() * radio_stream.mix_rate)
+	radio_player.stream = radio_stream
+	add_child(radio_player)
+	_build()
+	EosService.browse_updated.connect(_mp_browse_updated)
+	show_panel("main")
+
+func _style_btn(b: Button) -> Button:
+	b.custom_minimum_size = Vector2(340, 64)
+	b.add_theme_font_size_override("font_size", 28)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.08, 0.1, 0.14, 0.85)
+	normal.border_color = Color(0.95, 0.55, 0.15, 0.9)
+	normal.set_border_width_all(2)
+	normal.set_corner_radius_all(8)
+	normal.content_margin_left = 24
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.2, 0.26, 0.34, 0.95)
+	var focus := normal.duplicate() as StyleBoxFlat
+	focus.bg_color = Color(0.85, 0.45, 0.1, 0.95)
+	focus.border_color = Color(1, 1, 1)
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", focus)
+	b.add_theme_stylebox_override("focus", focus)
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	return b
+
+# Titanfall-style loadout row: dark translucent angular panel,
+# thick orange left bar, white/orange focus fill. No rounded card look.
+func _style_loadout_btn(b: Button) -> Button:
+	b.custom_minimum_size = Vector2(760, 66)
+	b.add_theme_font_size_override("font_size", 20)
+	b.add_theme_color_override("font_color", Color(0.88, 0.90, 0.93))
+	b.add_theme_color_override("font_hover_color", Color(1, 1, 1))
+	b.add_theme_color_override("font_focus_color", Color(1, 1, 1))
+	b.add_theme_color_override("font_pressed_color", Color(1, 1, 1))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.05, 0.07, 0.10, 0.88)
+	normal.border_color = Color(0.95, 0.55, 0.15, 0.95)
+	normal.border_width_left = 6
+	normal.border_width_top = 1
+	normal.border_width_right = 1
+	normal.border_width_bottom = 1
+	normal.set_corner_radius_all(2)
+	normal.content_margin_left = 18
+	normal.content_margin_right = 14
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.13, 0.18, 0.24, 0.95)
+	var focus := normal.duplicate() as StyleBoxFlat
+	focus.bg_color = Color(0.88, 0.47, 0.10, 0.97)
+	focus.border_color = Color(1, 1, 1)
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", focus)
+	b.add_theme_stylebox_override("focus", focus)
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	return b
+
+func _make_button(text: String, parent: Container) -> Button:
+	var b := _style_btn(Button.new())
+	b.text = text
+	parent.add_child(b)
+	return b
+
+func _make_label(text: String, size_px: int, parent: Container) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", size_px)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	l.add_theme_constant_override("shadow_offset_x", 2)
+	l.add_theme_constant_override("shadow_offset_y", 2)
+	parent.add_child(l)
+	return l
+
+
+func _style_menu_item(b: Button, primary: bool) -> Button:
+	b.custom_minimum_size = Vector2(430, 38 if primary else 32)
+	b.add_theme_font_size_override("font_size", 34 if primary else 24)
+	b.add_theme_color_override("font_color", Color(0.78, 0.8, 0.84))
+	b.add_theme_color_override("font_hover_color", Color(1, 1, 1))
+	b.add_theme_color_override("font_focus_color", Color(1, 1, 1))
+	b.add_theme_color_override("font_pressed_color", Color(1, 1, 1))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0, 0, 0, 0)
+	normal.content_margin_left = 22
+	var focus := StyleBoxFlat.new()
+	focus.bg_color = Color(1, 1, 1, 0.09)
+	focus.border_color = Color(0.95, 0.55, 0.15)
+	focus.border_width_left = 7
+	focus.content_margin_left = 22
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", focus)
+	b.add_theme_stylebox_override("pressed", focus)
+	b.add_theme_stylebox_override("focus", focus)
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	return b
+
+func _make_menu_item(text: String, parent: Container, primary := false) -> Button:
+	var b := _style_menu_item(Button.new(), primary)
+	b.text = text
+	parent.add_child(b)
+	return b
+
+func _panel_box(name: String, scrollable := false) -> VBoxContainer:
+	var margin := MarginContainer.new()
+	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 70)
+	margin.add_theme_constant_override("margin_top", 46)
+	margin.add_theme_constant_override("margin_right", 70)
+	margin.add_theme_constant_override("margin_bottom", 40)
+	root.add_child(margin)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 14)
+	if scrollable:
+		var scroll := ScrollContainer.new()
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		margin.add_child(scroll)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.add_child(v)
+	else:
+		margin.add_child(v)
+	panels[name] = margin
+	return v
+
+func _build() -> void:
+	root = Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(root)
+	var bg := ColorRect.new()
+	bg.color = Color(0.015, 0.03, 0.05, 0.96)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(bg)
+
+	# ---- Main (Titanfall-style: big title left, pilot panel right) ----
+	var main_root := Control.new()
+	main_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	main_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(main_root)
+	panels["main"] = main_root
+	# teal glow wash on the right, behind the pilot
+	var glow := ColorRect.new()
+	glow.color = Color(0.05, 0.35, 0.42, 0.16)
+	glow.anchor_left = 0.52
+	glow.anchor_right = 1.0
+	glow.anchor_bottom = 1.0
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	main_root.add_child(glow)
+	# left column: title + menu items
+	var left := VBoxContainer.new()
+	left.anchor_left = 0.0
+	left.anchor_top = 0.0
+	left.offset_left = 86
+	left.offset_top = 14
+	left.offset_right = 760
+	left.offset_bottom = 820
+	left.add_theme_constant_override("separation", 3)
+	main_root.add_child(left)
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 16)
+	left.add_child(title_row)
+	var title := _make_label("FRONTIER", 74, title_row)
+	title.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	var bar := ColorRect.new()
+	bar.color = Color(0.2, 0.75, 0.9)
+	bar.custom_minimum_size = Vector2(6, 78)
+	title_row.add_child(bar)
+	var title2 := _make_label("PILOT", 74, title_row)
+	title2.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	var sub := _make_label("E A R L Y   A C C E S S", 19, left)
+	sub.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
+	var spacer := Control.new()
+	spacer.custom_minimum_size = Vector2(1, 4)
+	left.add_child(spacer)
+	_make_menu_item("PLAY", left, true).pressed.connect(func() -> void: game.start_game())
+	main_map_btn = _make_menu_item("MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 2)] + "  >", left)
+	main_map_btn.pressed.connect(func() -> void:
+		var cur := (int(game.settings.get("map", 0)) + 1) % 3
+		game.settings["map"] = cur
+		game.save_settings()
+		main_map_btn.text = "MAP:  " + game.MAP_NAMES[cur] + "  >"
+		game.show_menu_map(cur))
+	difficulty_btn = _make_menu_item("DIFFICULTY:  " + DIFFICULTY_NAMES[clampi(int(game.settings.get("difficulty", 1)), 0, 3)] + "  >", left)
+	difficulty_btn.pressed.connect(func() -> void:
+		var cur := (int(game.settings.get("difficulty", 1)) + 1) % 4
+		game.settings["difficulty"] = cur
+		game.save_settings()
+		difficulty_btn.text = "DIFFICULTY:  " + DIFFICULTY_NAMES[cur] + "  >"
+		if difficulty_opt:
+			difficulty_opt.select(cur))
+	main_mode_btn = _make_menu_item("GAMEMODE:  " + game.GAMEMODE_NAMES[clampi(int(game.settings.get("gamemode", 0)), 0, 3)] + "  >", left)
+	main_mode_desc = _make_label(GAMEMODE_DESCRIPTIONS[clampi(int(game.settings.get("gamemode", 0)), 0, 3)], 17, left)
+	main_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	main_mode_desc.custom_minimum_size = Vector2(600, 0)
+	main_mode_desc.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
+	main_mode_btn.pressed.connect(func() -> void:
+		var cur := (int(game.settings.get("gamemode", 0)) + 1) % 4
+		game.settings["gamemode"] = cur
+		game.save_settings()
+		main_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[cur] + "  >"
+		main_mode_desc.text = GAMEMODE_DESCRIPTIONS[cur])
+	_make_menu_item("MULTIPLAYER", left).pressed.connect(func() -> void: back_target = "main"; show_panel("multiplayer"))
+	var skin_btn := _make_menu_item("SKIN:  " + PILOT_INFO[clampi(int(game.settings.get("loadout_pilot", 0)), 0, 3)][0] + "  >", left)
+	skin_btn.pressed.connect(func() -> void:
+		var cur := (int(game.settings.get("loadout_pilot", 0)) + 1) % 4
+		game.settings["loadout_pilot"] = cur
+		game.save_settings()
+		skin_btn.text = "SKIN:  " + PILOT_INFO[cur][0] + "  >"
+		_reset_menu_animation())
+	_make_menu_item("LOADOUT", left).pressed.connect(func() -> void: back_target = "main"; show_panel("loadout"))
+	_make_menu_item("PROFILE", left).pressed.connect(func() -> void: back_target = "main"; show_panel("profile"))
+	_make_menu_item("SETTINGS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("settings"))
+	_make_menu_item("CONTROLS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("controls"))
+	_make_menu_item("DEV MODE", left).pressed.connect(func() -> void: game.start_game(true))
+	_make_menu_item("QUIT", left).pressed.connect(func() -> void: get_tree().quit())
+	# right side: real 3D seated pilot in a transparent SubViewport
+	var vp_container := SubViewportContainer.new()
+	vp_container.anchor_left = 0.50
+	vp_container.anchor_top = 0.0
+	vp_container.anchor_right = 0.99
+	vp_container.anchor_bottom = 1.0
+	vp_container.stretch = true
+	vp_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	main_root.add_child(vp_container)
+	menu_viewport = SubViewport.new()
+	menu_viewport.transparent_bg = true
+	menu_viewport.own_world_3d = true
+	# MSAA in a transparent SubViewport crashes on Logan's PowerVR
+	# phone in the start menu -- keep it off.
+	menu_viewport.msaa_3d = Viewport.MSAA_DISABLED
+	menu_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp_container.add_child(menu_viewport)
+	_build_menu_stage()
+	_reset_menu_animation()
+	# bottom hints
+	var hint := Label.new()
+	hint.text = "A  Select        B  Back        Start  Pause"
+	hint.add_theme_font_size_override("font_size", 19)
+	hint.add_theme_color_override("font_color", Color(0.8, 0.83, 0.87))
+	hint.anchor_top = 1.0
+	hint.anchor_bottom = 1.0
+	hint.offset_left = 86
+	hint.offset_top = -48
+	hint.offset_right = 700
+	hint.offset_bottom = -14
+	main_root.add_child(hint)
+	var ver := Label.new()
+	ver.text = "FRONTIER PILOT · Early Access"
+	ver.add_theme_font_size_override("font_size", 17)
+	ver.add_theme_color_override("font_color", Color(0.55, 0.6, 0.66))
+	ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	ver.anchor_left = 1.0
+	ver.anchor_top = 1.0
+	ver.anchor_right = 1.0
+	ver.anchor_bottom = 1.0
+	ver.offset_left = -420
+	ver.offset_top = -44
+	ver.offset_right = -40
+	ver.offset_bottom = -14
+	main_root.add_child(ver)
+
+	# ---- Loadout: category screen first (Primaries / Secondaries /
+	# Tactical / Special), selecting a category opens its item list;
+	# B / Back returns to the category menu. Compact card, small
+	# text, silhouette/icon on every row. ----
+	var lo_margin := MarginContainer.new()
+	lo_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(lo_margin)
+	panels["loadout"] = lo_margin
+	var lo_center := CenterContainer.new()
+	lo_margin.add_child(lo_center)
+	var lo_card := PanelContainer.new()
+	var card_style := StyleBoxFlat.new()
+	card_style.bg_color = Color(0.03, 0.05, 0.08, 0.94)
+	card_style.border_color = Color(0.95, 0.55, 0.15, 0.9)
+	card_style.border_width_left = 8
+	card_style.border_width_top = 2
+	card_style.border_width_right = 2
+	card_style.border_width_bottom = 2
+	card_style.set_corner_radius_all(3)
+	card_style.content_margin_left = 22
+	card_style.content_margin_right = 22
+	card_style.content_margin_top = 16
+	card_style.content_margin_bottom = 16
+	lo_card.add_theme_stylebox_override("panel", card_style)
+	lo_center.add_child(lo_card)
+	var lo := VBoxContainer.new()
+	lo.add_theme_constant_override("separation", 8)
+	lo_card.add_child(lo)
+	var lo_title := _make_label("PILOT LOADOUT", 36, lo)
+	lo_title.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	# Category view
+	lo_cat_view = VBoxContainer.new()
+	lo_cat_view.add_theme_constant_override("separation", 6)
+	lo.add_child(lo_cat_view)
+	_make_label("Select a slot.  Y = attachments for the highlighted gun.  B = back.", 15, lo_cat_view)
+	for cat in LO_CATS:
+		var cb := _style_loadout_btn(Button.new())
+		lo_cat_view.add_child(cb)
+		cb.custom_minimum_size = Vector2(760, 72)
+		cb.add_theme_font_size_override("font_size", 21)
+		lo_cat_buttons[cat[0]] = cb
+		var cat_key: String = cat[0]
+		cb.pressed.connect(func() -> void: _open_loadout_category(cat_key))
+	respawn_btn = _style_loadout_btn(Button.new())
+	respawn_btn.text = "▶  RESPAWN  (with this loadout)"
+	respawn_btn.visible = false
+	lo_cat_view.add_child(respawn_btn)
+	respawn_btn.custom_minimum_size = Vector2(760, 64)
+	respawn_btn.add_theme_font_size_override("font_size", 22)
+	respawn_btn.pressed.connect(func() -> void: game.finish_respawn())
+	var lo_back := _style_loadout_btn(Button.new())
+	lo_back.text = "← BACK"
+	lo_cat_view.add_child(lo_back)
+	lo_back.custom_minimum_size = Vector2(220, 44)
+	lo_back.add_theme_font_size_override("font_size", 16)
+	lo_back.pressed.connect(func() -> void: _go_back())
+	# Item view (filled per category)
+	lo_item_view = VBoxContainer.new()
+	lo_item_view.add_theme_constant_override("separation", 6)
+	lo_item_view.visible = false
+	lo.add_child(lo_item_view)
+	lo_item_title = _make_label("", 20, lo_item_view)
+	lo_item_title.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
+	var lo_scroll := ScrollContainer.new()
+	lo_scroll.custom_minimum_size = Vector2(780, 540)
+	lo_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lo_item_view.add_child(lo_scroll)
+	lo_items_box = VBoxContainer.new()
+	lo_items_box.add_theme_constant_override("separation", 6)
+	lo_scroll.add_child(lo_items_box)
+	var lo_item_back := _style_loadout_btn(Button.new())
+	lo_item_back.text = "← SLOTS"
+	lo_item_view.add_child(lo_item_back)
+	lo_item_back.custom_minimum_size = Vector2(220, 44)
+	lo_item_back.add_theme_font_size_override("font_size", 16)
+	lo_item_back.pressed.connect(func() -> void: _go_back())
+	# Attachments view (Y / tap ATTACHMENTS in loadout)
+	lo_attach_view = VBoxContainer.new()
+	lo_attach_view.add_theme_constant_override("separation", 6)
+	lo_attach_view.visible = false
+	lo.add_child(lo_attach_view)
+	lo_attach_title = _make_label("ATTACHMENTS", 20, lo_attach_view)
+	lo_attach_title.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
+	lo_attach_box = VBoxContainer.new()
+	lo_attach_box.add_theme_constant_override("separation", 6)
+	lo_attach_view.add_child(lo_attach_box)
+	var lo_attach_back := _style_loadout_btn(Button.new())
+	lo_attach_back.text = "← BACK"
+	lo_attach_view.add_child(lo_attach_back)
+	lo_attach_back.custom_minimum_size = Vector2(220, 44)
+	lo_attach_back.add_theme_font_size_override("font_size", 16)
+	lo_attach_back.pressed.connect(func() -> void: _go_back())
+
+	# ---- Multiplayer: EOS online lobbies + LAN/IP fallback ----
+	var mpv := _panel_box("multiplayer", true)
+	mpv.add_theme_constant_override("separation", 8)
+	_make_label("MULTIPLAYER", 38, mpv)
+	_make_label("Your pilot name", 22, mpv)
+	mp_name_edit = LineEdit.new()
+	mp_name_edit.custom_minimum_size = Vector2(520, 44)
+	mp_name_edit.add_theme_font_size_override("font_size", 26)
+	mp_name_edit.max_length = 16
+	mp_name_edit.placeholder_text = "Pilot"
+	mpv.add_child(mp_name_edit)
+	_make_label("ONLINE — EPIC LOBBIES (play from anywhere, no IP needed)", 22, mpv)
+	var eos_row := HBoxContainer.new()
+	eos_row.add_theme_constant_override("separation", 16)
+	mpv.add_child(eos_row)
+	_make_button("CREATE ONLINE LOBBY", eos_row).pressed.connect(func() -> void:
+		_mp_save_fields()
+		game.mp_host_eos())
+	_make_button("BROWSE LOBBIES", eos_row).pressed.connect(func() -> void:
+		_mp_save_fields()
+		game.mp_browse_eos())
+	var code_row := HBoxContainer.new()
+	code_row.add_theme_constant_override("separation", 16)
+	mpv.add_child(code_row)
+	mp_code_edit = LineEdit.new()
+	mp_code_edit.custom_minimum_size = Vector2(340, 48)
+	mp_code_edit.add_theme_font_size_override("font_size", 28)
+	mp_code_edit.max_length = 6
+	mp_code_edit.placeholder_text = "JOIN CODE"
+	code_row.add_child(mp_code_edit)
+	_make_button("JOIN BY CODE", code_row).pressed.connect(func() -> void:
+		_mp_save_fields()
+		game.mp_join_eos_code(mp_code_edit.text))
+	mp_browse_box = VBoxContainer.new()
+	mp_browse_box.add_theme_constant_override("separation", 8)
+	mpv.add_child(mp_browse_box)
+	mp_status_label = _make_label("", 20, mpv)
+	mp_status_label.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
+	mp_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	mp_status_label.custom_minimum_size = Vector2(900, 44)
+	_make_label("LAN / DIRECT IP — same Wi-Fi (internet needs UDP 24565 forwarded)", 22, mpv)
+	mp_ip_edit = LineEdit.new()
+	mp_ip_edit.custom_minimum_size = Vector2(520, 44)
+	mp_ip_edit.add_theme_font_size_override("font_size", 26)
+	mp_ip_edit.placeholder_text = "Host IP, e.g. 192.168.1.20"
+	mp_ip_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+	mpv.add_child(mp_ip_edit)
+	var mp_row := HBoxContainer.new()
+	mp_row.add_theme_constant_override("separation", 16)
+	mpv.add_child(mp_row)
+	_make_button("HOST LAN LOBBY", mp_row).pressed.connect(func() -> void:
+		_mp_save_fields()
+		game.mp_host())
+	_make_button("JOIN LAN LOBBY", mp_row).pressed.connect(func() -> void:
+		_mp_save_fields()
+		game.mp_join(mp_ip_edit.text))
+	_make_label("Host picks map + gamemode in the lobby. NPC enemies are off; pause does not stop the match.", 17, mpv)
+	for btn in mpv.find_children("*", "Button", true, false):
+		(btn as Button).custom_minimum_size.y = 48
+		(btn as Button).add_theme_font_size_override("font_size", 23)
+	var mp_back := _make_button("Back", mpv)
+	mp_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	mp_back.pressed.connect(func() -> void: show_panel(back_target))
+
+	# ---- Multiplayer lobby: host waits here, joiners see the
+	# roster, host presses START MATCH when everyone is in. ----
+	var lob := _panel_box("lobby")
+	lob.add_theme_constant_override("separation", 8)
+	_make_label("LOBBY", 38, lob)
+	lobby_info_label = _make_label("", 20, lob)
+	lobby_info_label.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
+	lobby_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lobby_info_label.custom_minimum_size = Vector2(1000, 50)
+	var lob_opts := HBoxContainer.new()
+	lob_opts.add_theme_constant_override("separation", 16)
+	lob.add_child(lob_opts)
+	lobby_map_btn = _make_button("MAP:  GREYBOX  >", lob_opts)
+	lobby_map_btn.custom_minimum_size = Vector2(380, 48)
+	lobby_map_btn.add_theme_font_size_override("font_size", 22)
+	lobby_map_btn.pressed.connect(func() -> void: game.mp_lobby_cycle_map())
+	lobby_mode_btn = _make_button("GAMEMODE:  ATTRITION  >", lob_opts)
+	lobby_mode_btn.custom_minimum_size = Vector2(520, 48)
+	lobby_mode_btn.add_theme_font_size_override("font_size", 22)
+	lobby_mode_btn.pressed.connect(func() -> void: game.mp_lobby_cycle_gamemode())
+	_make_label("PILOTS IN LOBBY", 20, lob)
+	lobby_roster_label = _make_label("", 22, lob)
+	lobby_roster_label.custom_minimum_size = Vector2(900, 218)
+	lobby_wait_label = _make_label("", 20, lob)
+	lobby_wait_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+	var lob_row := HBoxContainer.new()
+	lob_row.add_theme_constant_override("separation", 16)
+	lob.add_child(lob_row)
+	lobby_start_btn = _make_button("▶  START MATCH", lob_row)
+	lobby_start_btn.custom_minimum_size = Vector2(380, 56)
+	lobby_start_btn.pressed.connect(func() -> void: game.mp_start_match())
+	var lob_leave := _make_button("LEAVE LOBBY", lob_row)
+	lob_leave.custom_minimum_size = Vector2(320, 56)
+	lob_leave.pressed.connect(func() -> void:
+		game.mp_leave_lobby()
+		show_panel("multiplayer"))
+
+	# ---- Profile (local save: name, email label, stats) ----
+	var prof := _panel_box("profile", true)
+	_make_label("PLAYER PROFILE", 44, prof)
+	_make_label("Pilot name (shown in multiplayer)", 22, prof)
+	profile_name_edit = LineEdit.new()
+	profile_name_edit.custom_minimum_size = Vector2(520, 56)
+	profile_name_edit.add_theme_font_size_override("font_size", 26)
+	profile_name_edit.max_length = 16
+	profile_name_edit.placeholder_text = "Pilot"
+	prof.add_child(profile_name_edit)
+	_make_label("Email address", 22, prof)
+	profile_email_edit = LineEdit.new()
+	profile_email_edit.custom_minimum_size = Vector2(520, 56)
+	profile_email_edit.add_theme_font_size_override("font_size", 26)
+	profile_email_edit.placeholder_text = "you@example.com"
+	profile_email_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_EMAIL_ADDRESS
+	prof.add_child(profile_email_edit)
+	_make_label("Saved on this device only — no account server yet, so this does not back up or recover your profile online.", 17, prof)
+	var prof_save := _make_button("Save profile", prof)
+	prof_save.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	prof_save.pressed.connect(func() -> void:
+		game.settings["player_name"] = profile_name_edit.text.strip_edges()
+		game.settings["player_email"] = profile_email_edit.text.strip_edges()
+		game.save_settings()
+		_refresh_profile())
+	profile_stats_label = _make_label("", 22, prof)
+	var prof_back := _make_button("Back", prof)
+	prof_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	prof_back.pressed.connect(func() -> void: show_panel(back_target))
+
+	# ---- Pause ----
+	var pause := _panel_box("pause")
+	_make_label("PAUSED", 52, pause)
+	_make_button("▶  Resume", pause).pressed.connect(func() -> void: game.resume_game())
+	_make_button("Settings", pause).pressed.connect(func() -> void: back_target = "pause"; show_panel("settings"))
+	_make_button("Controls", pause).pressed.connect(func() -> void: back_target = "pause"; show_panel("controls"))
+	_make_button("Quit to Menu", pause).pressed.connect(func() -> void: game.quit_to_menu())
+
+	# ---- Settings ----
+	var setv := _panel_box("settings", true)
+	_make_label("SETTINGS", 44, setv)
+	_add_slider(setv, "touch_sens", "Touch look sensitivity", 0.3, 2.5, 0.05)
+	_add_slider(setv, "pad_sens", "Controller look sensitivity", 0.3, 2.5, 0.05)
+	_add_slider(setv, "fov", "Field of view", 70.0, 110.0, 1.0)
+	_add_slider(setv, "menu_radio_vol", "Menu radio chatter volume", 0.0, 1.0, 0.05)
+	invert_check = CheckBox.new()
+	invert_check.text = "Invert Y look"
+	invert_check.custom_minimum_size = Vector2(340, 52)
+	invert_check.add_theme_font_size_override("font_size", 24)
+	invert_check.toggled.connect(func(on: bool) -> void:
+		game.settings["invert_y"] = on
+		game.save_settings())
+	setv.add_child(invert_check)
+	var qrow := HBoxContainer.new()
+	qrow.add_theme_constant_override("separation", 16)
+	setv.add_child(qrow)
+	_make_label("Graphics quality", 24, qrow)
+	quality_opt = OptionButton.new()
+	quality_opt.custom_minimum_size = Vector2(220, 52)
+	quality_opt.add_theme_font_size_override("font_size", 24)
+	for q in ["Low (fastest)", "Balanced", "High"]:
+		quality_opt.add_item(q)
+	quality_opt.item_selected.connect(func(idx: int) -> void:
+		game.settings["quality"] = idx
+		game.apply_settings()
+		game.save_settings())
+	qrow.add_child(quality_opt)
+	var drow := HBoxContainer.new()
+	drow.add_theme_constant_override("separation", 16)
+	setv.add_child(drow)
+	_make_label("Difficulty", 24, drow)
+	difficulty_opt = OptionButton.new()
+	difficulty_opt.custom_minimum_size = Vector2(220, 52)
+	difficulty_opt.add_theme_font_size_override("font_size", 24)
+	for dn in ["Easy", "Normal", "Hard", "No Enemies"]:
+		difficulty_opt.add_item(dn)
+	difficulty_opt.item_selected.connect(func(idx: int) -> void:
+		game.settings["difficulty"] = idx
+		game.save_settings()
+		if difficulty_btn:
+			difficulty_btn.text = "DIFFICULTY:  " + DIFFICULTY_NAMES[idx] + "  >")
+	drow.add_child(difficulty_opt)
+	var arow := HBoxContainer.new()
+	arow.add_theme_constant_override("separation", 16)
+	setv.add_child(arow)
+	_make_label("Aim assist", 24, arow)
+	aim_assist_opt = OptionButton.new()
+	aim_assist_opt.custom_minimum_size = Vector2(220, 52)
+	aim_assist_opt.add_theme_font_size_override("font_size", 24)
+	for a in ["Off", "Low", "Normal", "High"]:
+		aim_assist_opt.add_item(a)
+	aim_assist_opt.item_selected.connect(func(idx: int) -> void:
+		game.settings["aim_assist"] = idx
+		game.save_settings())
+	arow.add_child(aim_assist_opt)
+	aim_assist_check = CheckBox.new()
+	aim_assist_check.text = "Aim assist enabled"
+	aim_assist_check.custom_minimum_size = Vector2(340, 52)
+	aim_assist_check.add_theme_font_size_override("font_size", 24)
+	aim_assist_check.toggled.connect(func(on: bool) -> void:
+		game.settings["aim_assist_on"] = on
+		game.save_settings())
+	setv.add_child(aim_assist_check)
+	ads_hold_check = CheckBox.new()
+	ads_hold_check.text = "Hold to ADS (touch button; off = toggle)"
+	ads_hold_check.custom_minimum_size = Vector2(640, 52)
+	ads_hold_check.add_theme_font_size_override("font_size", 24)
+	ads_hold_check.toggled.connect(func(on: bool) -> void:
+		game.settings["ads_hold"] = on
+		game.save_settings()
+		get_tree().call_group("hud", "reset_ads_button"))
+	setv.add_child(ads_hold_check)
+	slide_release_jump_check = CheckBox.new()
+	slide_release_jump_check.text = "Jump when releasing slide button"
+	slide_release_jump_check.custom_minimum_size = Vector2(560, 52)
+	slide_release_jump_check.add_theme_font_size_override("font_size", 24)
+	slide_release_jump_check.toggled.connect(func(on: bool) -> void:
+		game.settings["slide_release_jump"] = on
+		game.save_settings())
+	setv.add_child(slide_release_jump_check)
+	_make_label("Touch buttons", 26, setv)
+	_add_slider(setv, "btn_scale", "Button size", 0.6, 1.6, 0.05)
+	_add_slider(setv, "btn_alpha", "Button opacity", 0.15, 1.0, 0.05)
+	_make_button("Edit button positions (drag)", setv).pressed.connect(func() -> void: game.edit_touch_buttons())
+	_make_button("Reset touch buttons", setv).pressed.connect(func() -> void:
+		game.settings["btn_scale"] = 1.0
+		game.settings["btn_alpha"] = 1.0
+		game.settings["btn_pos"] = {}
+		game.settings["btn_scale_map"] = {}
+		game.settings["btn_alpha_map"] = {}
+		game.save_settings()
+		game.apply_settings()
+		_sync_settings())
+	_make_button("Back", setv).pressed.connect(func() -> void: show_panel(back_target))
+
+	# ---- Controls ----
+	var ctrl := _panel_box("controls")
+	_make_label("CONTROLS — Titanfall layout", 40, ctrl)
+	_make_label("Tap an action, then press a controller button or trigger to remap.", 19, ctrl)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(620, 330)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	ctrl.add_child(scroll)
+	controls_list = VBoxContainer.new()
+	controls_list.add_theme_constant_override("separation", 8)
+	controls_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(controls_list)
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 16)
+	ctrl.add_child(brow)
+	_make_button("Reset defaults", brow).pressed.connect(func() -> void:
+		game.reset_pad_map()
+		refresh_controls())
+	_make_button("Back", brow).pressed.connect(func() -> void: show_panel(back_target))
+	pad_debug_label = _make_label("", 17, ctrl)
+	pad_debug_label.add_theme_color_override("font_color", Color(0.65, 1.0, 0.75))
+
+# Detailed side-profile silhouettes (shared with the HUD, icons.gd).
+func _weapon_silhouette(wi: int) -> ImageTexture:
+	return Icons.weapon_texture(wi)
+
+func _item_icon(kind: String) -> ImageTexture:
+	return Icons.item_texture(kind)
+
+func _lo_selected(cat: String) -> int:
+	var v := int(game.settings.get("loadout_" + cat, 0))
+	if cat == "primary" and v not in [0, 1, 2, 4, 6, 8, 11, 12, 13, 14, 15, 16]:
+		v = 0
+	if cat == "secondary" and v not in [3, 5, 9, 10]:
+		v = 3
+	return v
+
+func _lo_item_name(cat: String, idx: int) -> String:
+	match cat:
+		"lethal":
+			return LETHAL_INFO[idx][0]
+		"tactical":
+			return TACTICAL_INFO[idx][0]
+		"special":
+			return SPECIAL_INFO[idx][0]
+		"passive":
+			return PASSIVE_INFO[idx][0]
+		"pilot":
+			return PILOT_INFO[idx][0]
+		_:
+			return LOADOUT_INFO[idx][0]
+
+func _open_loadout_category(cat: String) -> void:
+	lo_current_cat = cat
+	for c in lo_items_box.get_children():
+		c.queue_free()
+	loadout_buttons.clear()
+	var items: Array = []
+	match cat:
+		"primary":
+			items = [0, 1, 2, 4, 6, 8, 11, 12, 16, 13, 14, 15]
+		"secondary":  # second slot (Charge/RPG/Auto GL are primaries now)
+			items = [3, 5, 10, 9]
+		"lethal":
+			items = [0, 1, 2]
+		"tactical":
+			items = [0, 1, 2, 3]
+		"special":
+			items = [0, 1, 2]  # Smart Pistol / M2 HMG / ballistic shield
+		"passive":
+			items = [0, 1, 2]  # Slide / Jump Boosters / Wall Hangs
+		"pilot":
+			items = [0, 1, 2, 3]  # Olive / Coat / Robot / Fur pilot skin
+	for cat_def in LO_CATS:
+		if cat_def[0] == cat:
+			lo_item_title.text = cat_def[1]
+	var icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang"], "pilot": ["cloak", "stim", "grapple", "cloak"]}
+	if cat in ["primary", "secondary"]:
+		var abtn := _style_loadout_btn(Button.new())
+		lo_items_box.add_child(abtn)
+		abtn.custom_minimum_size = Vector2(760, 52)
+		abtn.add_theme_font_size_override("font_size", 18)
+		abtn.text = "⚙ ATTACHMENTS  (Y / tap)  —  %s" % _lo_item_name(cat, _lo_selected(cat))
+		var acat: String = cat
+		abtn.pressed.connect(func() -> void: _open_attachments(acat))
+	for idx in items:
+		var b := _style_loadout_btn(Button.new())
+		lo_items_box.add_child(b)
+		b.custom_minimum_size = Vector2(760, 62)
+		b.add_theme_font_size_override("font_size", 16)
+		b.icon = _weapon_silhouette(idx) if cat in ["primary", "secondary"] else _item_icon(icons[cat][idx])
+		b.expand_icon = false
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		loadout_buttons[idx] = b
+		var item_idx: int = idx
+		b.pressed.connect(func() -> void:
+			game.settings["loadout_" + lo_current_cat] = item_idx
+			game.save_settings()
+			refresh_loadout()
+			if lo_current_cat in ["primary", "secondary"] and game.player_node:
+				game.player_node.apply_loadout()
+			if lo_current_cat == "pilot":
+				_reset_menu_animation()
+				if game.player_node:
+					game.player_node.apply_loadout())
+	attach_buttons.clear()
+	lo_cat_view.visible = false
+	lo_item_view.visible = true
+	refresh_loadout()
+	_refresh_focusables()
+
+func _open_attachments(cat: String) -> void:
+	lo_attach_cat = cat if cat in ["primary", "secondary"] else "primary"
+	lo_attach_open = true
+	lo_cat_view.visible = false
+	lo_item_view.visible = false
+	lo_attach_view.visible = true
+	_refresh_attachments()
+	_refresh_focusables()
+
+func _close_attachments() -> void:
+	lo_attach_open = false
+	lo_attach_view.visible = false
+	if lo_current_cat != "":
+		lo_item_view.visible = true
+	else:
+		lo_cat_view.visible = true
+	refresh_loadout()
+	_refresh_focusables()
+
+func _refresh_attachments() -> void:
+	if lo_attach_box == null:
+		return
+	for c in lo_attach_box.get_children():
+		c.queue_free()
+	attach_buttons.clear()
+	var w := _lo_selected(lo_attach_cat)
+	lo_attach_title.text = "ATTACHMENTS — %s" % _lo_item_name(lo_attach_cat, w)
+	var alt := {0: "EXTENDED MAG (45)", 1: "EXTENDED MAG (54)", 3: "EXTENDED MAG (20)",
+		4: "DECREASED MAG (50, faster reload)", 6: "TUBE EXTENSION (8 shells)",
+		10: "EXTENDED MAG (32)", 11: "EXTENDED MAG (45)", 16: "EXTENDED MAG (20)"}
+	var rows := []
+	if w != 8 and w != 16:  # scoped guns keep built-in scope
+		rows.append(["sight", "SIGHT:  %s" % ("RED DOT" if int(game.settings.get("sight_%d" % w, 0)) == 1 else "IRON SIGHTS")])
+	if w not in [2, 6, 8, 9, 13, 14, 15]:
+		rows.append(["muzzle", "MUZZLE:  %s" % ("SUPPRESSOR" if int(game.settings.get("supp_%d" % w, 0)) == 1 else "NONE")])
+	if w in [0, 1, 3, 4, 6, 10, 11, 16]:
+		rows.append(["mag", "MAGAZINE:  %s" % (alt.get(w, "") if int(game.settings.get("mag_%d" % w, 0)) == 1 else "STANDARD")])
+	if rows.is_empty():
+		_make_label("No attachments for this weapon.", 16, lo_attach_box)
+	for row in rows:
+		var ab := _style_loadout_btn(Button.new())
+		lo_attach_box.add_child(ab)
+		ab.custom_minimum_size = Vector2(760, 56)
+		ab.add_theme_font_size_override("font_size", 18)
+		ab.text = row[1] + "   (tap / A to change)"
+		attach_buttons[row[0]] = ab
+		var att_key: String = row[0]
+		ab.pressed.connect(func() -> void:
+			var ww := _lo_selected(lo_attach_cat)
+			var key: String = {"sight": "sight_%d", "muzzle": "supp_%d", "mag": "mag_%d"}[att_key] % ww
+			game.settings[key] = 1 - int(game.settings.get(key, 0))
+			game.save_settings()
+			_refresh_attachments()
+			_refresh_focusables()
+			if game.player_node:
+				game.player_node.apply_loadout())
+
+func _close_loadout_category() -> void:
+	lo_current_cat = ""
+	lo_item_view.visible = false
+	lo_cat_view.visible = true
+	refresh_loadout()
+	_refresh_focusables()
+
+func refresh_loadout() -> void:
+	if game == null:
+		return
+	for cat_def in LO_CATS:
+		var cat: String = cat_def[0]
+		if lo_cat_buttons.has(cat):
+			var cb2 := lo_cat_buttons[cat] as Button
+			cb2.text = "%s\n%s" % [cat_def[1], _lo_item_name(cat, _lo_selected(cat))]
+			var sel2 := _lo_selected(cat)
+			var cat_icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang"], "pilot": ["cloak", "stim", "grapple"]}
+			cb2.icon = _weapon_silhouette(sel2) if cat in ["primary", "secondary"] else _item_icon(cat_icons[cat][sel2])
+			cb2.expand_icon = false
+			cb2.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	if lo_current_cat == "":
+		return
+	var sel_idx := _lo_selected(lo_current_cat)
+	for idx in loadout_buttons.keys():
+		var info: Array
+		match lo_current_cat:
+			"lethal":
+				info = LETHAL_INFO[idx]
+			"tactical":
+				info = TACTICAL_INFO[idx]
+			"special":
+				info = SPECIAL_INFO[idx]
+			"passive":
+				info = PASSIVE_INFO[idx]
+			"pilot":
+				info = PILOT_INFO[idx]
+			_:
+				info = LOADOUT_INFO[idx]
+		var selected: bool = idx == sel_idx
+		(loadout_buttons[idx] as Button).text = "%s %s  —  %s" % ["▸" if selected else " ", info[0], info[1]]
+		(loadout_buttons[idx] as Button).add_theme_color_override("font_color",
+			Color(0.95, 0.62, 0.18) if selected else Color(0.78, 0.8, 0.84))
+	if lo_attach_open:
+		_refresh_attachments()
+func _add_slider(parent: Container, key: String, label: String, mn: float, mx: float, step: float) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	parent.add_child(row)
+	var l := _make_label(label, 24, row)
+	l.custom_minimum_size = Vector2(360, 52)
+	var s := HSlider.new()
+	s.min_value = mn
+	s.max_value = mx
+	s.step = step
+	s.custom_minimum_size = Vector2(320, 52)
+	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(s)
+	var val := _make_label("", 24, row)
+	val.custom_minimum_size = Vector2(70, 52)
+	sliders[key] = s
+	value_labels[key] = val
+	s.value_changed.connect(func(v: float) -> void:
+		game.settings[key] = v
+		val.text = "%.2f" % v if key != "fov" else "%d" % int(v)
+		game.apply_settings()
+		game.save_settings())
+
+func _sync_settings() -> void:
+	for key in sliders.keys():
+		var v: float = float(game.settings[key])
+		sliders[key].set_value_no_signal(v)
+		value_labels[key].text = "%.2f" % v if key != "fov" else "%d" % int(v)
+	invert_check.set_pressed_no_signal(bool(game.settings["invert_y"]))
+	quality_opt.select(int(game.settings["quality"]))
+	if difficulty_opt:
+		difficulty_opt.select(clampi(int(game.settings.get("difficulty", 1)), 0, 3))
+	aim_assist_opt.select(clampi(int(game.settings.get("aim_assist", 2)), 0, 3))
+	aim_assist_check.set_pressed_no_signal(bool(game.settings.get("aim_assist_on", true)))
+	slide_release_jump_check.set_pressed_no_signal(bool(game.settings.get("slide_release_jump", true)))
+	if ads_hold_check:
+		ads_hold_check.set_pressed_no_signal(bool(game.settings.get("ads_hold", false)))
+
+func refresh_controls() -> void:
+	for c in controls_list.get_children():
+		c.queue_free()
+	for action in game.pad_map.keys():
+		var b := _style_btn(Button.new())
+		b.custom_minimum_size = Vector2(600, 54)
+		b.add_theme_font_size_override("font_size", 23)
+		b.text = "%s  —  %s" % [game.action_label(action), game.pad_button_name(int(game.pad_map[action]))]
+		var act: String = action
+		b.pressed.connect(func() -> void:
+			game.remap_action = act
+			game.remap_armed = false
+			awaiting_remap = true
+			b.text = "%s  —  press a button…" % game.action_label(act))
+		controls_list.add_child(b)
+	var note := Label.new()
+	note.text = "Left stick move (auto-sprint forward; click: sprint) · Right stick look (click: melee)\nKeyboard/mouse: WASD (auto-sprint), Ctrl slide, Space jump, F melee,\nR reload, 1/2/Q swap weapons, RMB ADS, LMB fire, Esc pause."
+	note.add_theme_font_size_override("font_size", 18)
+	controls_list.add_child(note)
+
+func _refresh_profile() -> void:
+	if profile_name_edit == null:
+		return
+	profile_name_edit.text = String(game.settings.get("player_name", "Pilot"))
+	profile_email_edit.text = String(game.settings.get("player_email", ""))
+	var t := int(float(game.settings.get("profile_time", 0.0)))
+	var kills_n := int(game.settings.get("profile_kills", 0))
+	var deaths_n := int(game.settings.get("profile_deaths", 0))
+	var kdr := float(kills_n) / float(maxi(deaths_n, 1))
+	var wk: Dictionary = game.settings.get("weapon_kills", {})
+	var rows: Array = []
+	for k in wk.keys():
+		rows.append([String(k), int(wk[k])])
+	rows.sort_custom(func(a, b): return int(a[1]) > int(b[1]))
+	var fav := "—"
+	if not rows.is_empty() and int(rows[0][1]) > 0:
+		fav = "%s (%d kills)" % [game.profile_weapon_name(String(rows[0][0])), int(rows[0][1])]
+	var txt := "Time played:  %dh %02dm %02ds\nKills:  %d      Deaths:  %d      KDR:  %.2f\n(multiplayer players only — NPC bots don't count)\nFavorite weapon:  %s\n\nKills with weapon:" % [t / 3600, (t % 3600) / 60, t % 60, kills_n, deaths_n, kdr, fav]
+	if rows.is_empty():
+		txt += "\n  (no kills yet)"
+	for r in rows:
+		txt += "\n  %s — %d" % [game.profile_weapon_name(String(r[0])), int(r[1])]
+	profile_stats_label.text = txt
+	var sc := profile_stats_label.get_parent().get_parent()
+	if sc is ScrollContainer:
+		(sc as ScrollContainer).scroll_vertical = 0
+
+func _mp_save_fields() -> void:
+	if mp_name_edit:
+		game.settings["player_name"] = mp_name_edit.text.strip_edges()
+	if mp_ip_edit:
+		game.settings["join_ip"] = mp_ip_edit.text.strip_edges()
+	game.save_settings()
+
+func _mp_browse_updated(results: Array) -> void:
+	if mp_browse_box == null:
+		return
+	for child in mp_browse_box.get_children():
+		child.queue_free()
+	if results.is_empty():
+		_make_label("No online lobbies found — create one and share the code.", 19, mp_browse_box)
+	for r in results:
+		var info: Dictionary = r
+		var label := "%s  ·  %s  ·  %s  ·  %d/%d pilots  ·  code %s" % [
+			String(info.get("host_name", "Pilot")),
+			game.MAP_NAMES[clampi(int(info.get("map_id", 0)), 0, 3)],
+			game.GAMEMODE_NAMES[clampi(int(info.get("gamemode_id", 0)), 0, 3)],
+			int(info.get("players", 0)), int(info.get("max_players", 8)),
+			String(info.get("join_code", ""))]
+		if not bool(info.get("version_ok", true)):
+			label += "  (different version)"
+		var idx := int(info.get("index", 0))
+		var btn := _make_button("JOIN  " + label, mp_browse_box)
+		btn.custom_minimum_size = Vector2(980, 52)
+		btn.add_theme_font_size_override("font_size", 21)
+		btn.disabled = not bool(info.get("version_ok", true))
+		btn.pressed.connect(func() -> void:
+			_mp_save_fields()
+			game.mp_join_eos_browse(idx))
+	if current_panel == "multiplayer":
+		_refresh_focusables()
+
+func mp_status_changed(text: String) -> void:
+	if mp_status_label:
+		mp_status_label.text = text
+
+# Called by main.gd whenever lobby membership/settings change.
+func refresh_lobby() -> void:
+	if lobby_roster_label == null or game == null:
+		return
+	var is_host: bool = bool(game.get("mp_is_host"))
+	var map_id := clampi(int(game.settings.get("map", 0)), 0, 2)
+	var mode_id := clampi(int(game.settings.get("gamemode", 0)), 0, 3)
+	lobby_map_btn.text = "MAP:  " + game.MAP_NAMES[map_id] + "  >"
+	lobby_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[mode_id] + "  >"
+	lobby_map_btn.disabled = not is_host
+	lobby_mode_btn.disabled = not is_host
+	lobby_start_btn.visible = is_host
+	var info := "%s  ·  %s" % [game.MAP_NAMES[map_id], game.GAMEMODE_NAMES[mode_id]]
+	if String(game.get("mp_transport")) == "eos":
+		info += "\nOnline lobby — join code %s — share it with your pilots" % String(game.get("mp_join_code"))
+		if not is_host:
+			info += "\nHost picks the map and starts the match."
+	elif is_host:
+		var ips: Array = game.mp_local_ips()
+		info += "\nJoin IP: %s  (port %d) — share this with your pilots" % [", ".join(ips) if not ips.is_empty() else "(check Wi-Fi IP)", game.MP_PORT]
+	else:
+		info += "\nHost picks the map and starts the match."
+	lobby_info_label.text = info
+	var peers: Dictionary = game.get("mp_peers")
+	var ids: Array = peers.keys()
+	ids.sort()
+	var my_id: int = game.multiplayer.get_unique_id()
+	var lines: Array = []
+	for i in ids.size():
+		var pid := int(ids[i])
+		var e: Dictionary = peers[pid]
+		var line := "%d.  %s" % [i + 1, String(e.get("name", "Pilot"))]
+		line += "   ·   " + String(PILOT_INFO[clampi(int(e.get("skin", 0)), 0, 3)][0])
+		if mode_id > 0:
+			line += "   ·   " + ("BLUE" if int(e.get("team", 0)) == 0 else "RED")
+		if pid == 1:
+			line += "   (HOST)"
+		if pid == my_id:
+			line += "   (YOU)"
+		lines.append(line)
+	for i in range(ids.size(), game.MP_MAX_PLAYERS):
+		lines.append("%d.  —  waiting —" % (i + 1))
+	lobby_roster_label.text = "\n".join(lines)
+	lobby_wait_label.text = ("Waiting for pilots… press START MATCH when everyone is in.  (%d/%d)" % [ids.size(), game.MP_MAX_PLAYERS]) if is_host else ("Waiting for the host to start the match…  (%d/%d)" % [ids.size(), game.MP_MAX_PLAYERS])
+	if current_panel == "lobby":
+		_refresh_focusables()
+
+func show_panel(name: String) -> void:
+	visible = true
+	if radio_player:
+		if name == "pause":
+			if radio_player.playing:
+				radio_player.stop()
+		elif not radio_player.playing:
+			radio_player.play()
+	current_panel = name
+	if name == "main":
+		_reset_menu_animation()
+		if main_map_btn:
+			main_map_btn.text = "MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 2)] + "  >"
+		if main_mode_btn:
+			var gm := clampi(int(game.settings.get("gamemode", 0)), 0, 3)
+			main_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[gm] + "  >"
+			main_mode_desc.text = GAMEMODE_DESCRIPTIONS[gm]
+	for k in panels.keys():
+		panels[k].visible = k == name
+	if name == "settings":
+		_sync_settings()
+	if respawn_btn:
+		respawn_btn.visible = bool(game.get("awaiting_respawn"))
+	if name == "loadout":
+		lo_current_cat = ""
+		lo_attach_open = false
+		if lo_attach_view:
+			lo_attach_view.visible = false
+		lo_item_view.visible = false
+		lo_cat_view.visible = true
+		refresh_loadout()
+	if name == "controls":
+		refresh_controls()
+	if name == "profile":
+		_refresh_profile()
+	if name == "lobby":
+		refresh_lobby()
+	if name == "multiplayer":
+		var mp_scroll := panels[name].get_child(0) as ScrollContainer
+		if mp_scroll:
+			mp_scroll.scroll_vertical = 0
+		if mp_name_edit:
+			mp_name_edit.text = String(game.settings.get("player_name", "Pilot"))
+		if mp_ip_edit:
+			mp_ip_edit.text = String(game.settings.get("join_ip", ""))
+		if mp_status_label:
+			mp_status_label.text = String(game.get("mp_status"))
+	_refresh_focusables()
+
+func _refresh_focusables() -> void:
+	# Collect navigable (visible) controls, select first for controller
+	focusables.clear()
+	_collect_focusables(panels[current_panel])
+	sel = 0
+	_apply_selection()
+
+func _collect_focusables(n: Node) -> void:
+	if n is Control and not (n as Control).visible:
+		return
+	if (n is BaseButton and not (n as BaseButton).disabled) or n is HSlider:
+		(n as Control).focus_mode = Control.FOCUS_ALL
+		focusables.append(n)
+	for c in n.get_children():
+		_collect_focusables(c)
+
+func _apply_selection() -> void:
+	if focusables.is_empty():
+		return
+	sel = clampi(sel, 0, focusables.size() - 1)
+	var c: Control = focusables[sel]
+	c.grab_focus()
+	var p := c.get_parent()
+	while p:
+		if p is ScrollContainer:
+			(p as ScrollContainer).ensure_control_visible(c)
+			break
+		p = p.get_parent()
+
+func _move_sel(d: int) -> void:
+	if focusables.is_empty():
+		return
+	sel = wrapi(sel + d, 0, focusables.size())
+	_apply_selection()
+
+func _activate_selected() -> void:
+	if focusables.is_empty():
+		return
+	var c: Control = focusables[sel]
+	if c is CheckBox:
+		(c as CheckBox).button_pressed = not (c as CheckBox).button_pressed
+	elif c is OptionButton:
+		var o := c as OptionButton
+		o.select(wrapi(o.selected + 1, 0, o.item_count))
+		o.item_selected.emit(o.selected)
+	elif c is Button:
+		(c as Button).pressed.emit()
+
+func _adjust_selected(d: int) -> void:
+	if focusables.is_empty():
+		return
+	var c: Control = focusables[sel]
+	if c is HSlider:
+		var sl := c as HSlider
+		sl.value = clampf(sl.value + d * sl.step * 2.0, sl.min_value, sl.max_value)
+	elif c is OptionButton:
+		var o := c as OptionButton
+		o.select(wrapi(o.selected + d, 0, o.item_count))
+		o.item_selected.emit(o.selected)
+	else:
+		_move_sel(d)
+
+func show_death_loadout() -> void:
+	back_target = "main"
+	show_panel("loadout")
+
+func _go_back() -> void:
+	if bool(game.get("awaiting_respawn")) and current_panel == "loadout" and lo_current_cat == "" and not lo_attach_open:
+		game.finish_respawn()
+	elif current_panel == "loadout" and lo_attach_open:
+		_close_attachments()
+	elif current_panel == "loadout" and lo_current_cat != "":
+		_close_loadout_category()
+	elif current_panel == "lobby":
+		game.mp_leave_lobby()
+		show_panel("multiplayer")
+	elif current_panel in ["settings", "controls", "loadout", "multiplayer", "profile"]:
+		show_panel(back_target)
+	elif current_panel == "pause":
+		game.resume_game()
+
+func hide_menu() -> void:
+	visible = false
+	if radio_player and radio_player.playing:
+		radio_player.stop()
+
+func _menu_mat(c: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = 0.85
+	return m
+
+func _menu_box(parent: Node, size: Vector3, pos: Vector3, c: Color, rot := Vector3.ZERO) -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _menu_mat(c)
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+
+# Stage inside the SubViewport: environment, lights, camera, seat.
+# The pilot model itself is (re)built per skin in _build_menu_pilot.
+func _build_menu_stage() -> void:
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0, 0, 0, 0)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.55, 0.62, 0.72)
+	env.ambient_light_energy = 0.85
+	we.environment = env
+	menu_viewport.add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-38, -32, 0)
+	sun.light_energy = 1.25
+	sun.shadow_enabled = false  # shadow pass in SubViewport: risky on PowerVR, unneeded here
+	menu_viewport.add_child(sun)
+	var fill := OmniLight3D.new()
+	fill.position = Vector3(-1.6, 1.5, 2.2)
+	fill.light_color = Color(0.45, 0.8, 0.95)
+	fill.light_energy = 0.55
+	fill.omni_range = 7.0
+	menu_viewport.add_child(fill)
+	var cam := Camera3D.new()
+	cam.position = Vector3(0.24, 0.84, 2.72)
+	cam.fov = 37.0
+	menu_viewport.add_child(cam)
+	cam.look_at(Vector3(0.0, 0.66, 0.0), Vector3.UP)
+	menu_pilot_holder = Node3D.new()
+	menu_pilot_holder.rotation.y = deg_to_rad(6.0)
+	menu_viewport.add_child(menu_pilot_holder)
+
+func _build_menu_pilot(skin: int) -> void:
+	menu_skin_i = skin
+	for c in menu_pilot_holder.get_children():
+		c.queue_free()
+	var robot := skin == 2
+	# seat block he sits on (grey box, like the old menu render)
+	var seat := Node3D.new()
+	menu_pilot_holder.add_child(seat)
+	_menu_box(seat, Vector3(0.72, 0.46, 0.54) if robot else Vector3(0.80, 0.46, 0.60),
+		Vector3(0, 0.23, -0.10 if robot else -0.08), Color(0.29, 0.31, 0.33))
+	_menu_box(seat, Vector3(0.74, 0.022, 0.56) if robot else Vector3(0.82, 0.022, 0.62),
+		Vector3(0, 0.468, -0.10 if robot else -0.08), Color(0.20, 0.22, 0.24))
+	if skin == 1:  # coat tails draped over the seat sides
+		for sd in [1.0, -1.0]:
+			_menu_box(seat, Vector3(0.22, 0.42, 0.04), Vector3(sd * 0.24, 0.34, 0.24),
+				Color(0.85, 0.58, 0.13), Vector3(deg_to_rad(8), 0, deg_to_rad(sd * -6)))
+			_menu_box(seat, Vector3(0.04, 0.40, 0.34), Vector3(sd * 0.36, 0.36, 0.06),
+				Color(0.79, 0.56, 0.13), Vector3(0, 0, deg_to_rad(sd * -4)))
+	var pilot: Node3D = MENU_PILOT_SCENES[skin].instantiate()
+	menu_pilot_holder.add_child(pilot)
+	# GPU-skinned mesh is invisible (and crashes the menu) on Logan's
+	# PowerVR/GLES3 phone; rigid per-bone parts render safely and the
+	# procedural pose below still animates them via the skeleton.
+	PilotRigid.make_rigid(pilot, false)
+	var anim: AnimationPlayer = pilot.find_child("AnimationPlayer", true, false)
+	if anim:
+		anim.stop()
+		anim.active = false
+	menu_skel = pilot.find_child("Skeleton3D", true, false)
+	if skin == 0 and menu_skel and menu_skel.find_bone("Head") >= 0:
+		# Frontier Pilot only (Logan: Freelancer stays as-is): the
+		# model's own visor sits tucked under the helmet brow in the
+		# seated pose and reads as missing, so add an explicit glowing
+		# wrap-around visor band proud of the face, driven by Head.
+		var vattach := BoneAttachment3D.new()
+		vattach.name = "FrontierVisor"
+		vattach.bone_name = "Head"
+		menu_skel.add_child(vattach)
+		var vmat := StandardMaterial3D.new()
+		vmat.albedo_color = Color(0.25, 0.75, 0.85)
+		vmat.emission_enabled = true
+		vmat.emission = Color(0.30, 0.85, 0.95)
+		vmat.emission_energy_multiplier = 1.1
+		vmat.roughness = 0.25
+		# Head-local: head origin is at world y=1.67, z=0.06; the
+		# visor band sits at eye height on the face front (+Z).
+		var segs := [
+			[Vector3(0.175, 0.040, 0.022), Vector3(0, 0.128, 0.145), 0.0],
+			[Vector3(0.09, 0.038, 0.020), Vector3(-0.112, 0.126, 0.112), 38.0],
+			[Vector3(0.09, 0.038, 0.020), Vector3(0.112, 0.126, 0.112), -38.0]]
+		for seg in segs:
+			var vmi := MeshInstance3D.new()
+			var vbm := BoxMesh.new()
+			vbm.size = seg[0]
+			vbm.material = vmat
+			vmi.mesh = vbm
+			vmi.position = seg[1]
+			vmi.rotation_degrees = Vector3(-8, seg[2], 0)
+			vmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			vmi.extra_cull_margin = 1.0
+			vattach.add_child(vmi)
+	if skin == 3 and menu_skel:
+		# Mercenary arms: the fur mantle swallows the upper-arm
+		# triangles into the Chest part in rigid conversion, and the
+		# surviving forearm part is a torn slab -- together they read
+		# as disconnected grey blobs. Hide BOTH torn rigid arm parts
+		# and build segmented arms like the other skins wear: fur
+		# shoulder pad, tapered charcoal upper-arm armour with an
+		# orange band, elbow pad, tapered forearm armour, fur cuff
+		# at the wrist. (FP arms are procedural already.)
+		for n in menu_skel.get_children():
+			if n.name.begins_with("Rigid_UpperArm_") or n.name.begins_with("Rigid_Forearm_"):
+				for c in n.get_children():
+					if c is MeshInstance3D:
+						(c as MeshInstance3D).visible = false
+		var armour := StandardMaterial3D.new()
+		armour.albedo_color = Color(0.17, 0.18, 0.20)
+		armour.roughness = 0.8
+		var fur := StandardMaterial3D.new()
+		fur.albedo_color = Color(0.24, 0.22, 0.20)
+		fur.roughness = 1.0
+		var orange := StandardMaterial3D.new()
+		orange.albedo_color = Color(0.85, 0.45, 0.12)
+		orange.roughness = 0.85
+		for side in ["L", "R"]:
+			# [bone, next bone, radius shoulder-end, radius far-end]
+			for seg in [["UpperArm_" + side, "Forearm_" + side, 0.058, 0.046],
+					["Forearm_" + side, "Hand_" + side, 0.050, 0.040]]:
+				var bi := menu_skel.find_bone(seg[0])
+				var ni := menu_skel.find_bone(seg[1])
+				if bi < 0 or ni < 0:
+					continue
+				var attach := BoneAttachment3D.new()
+				attach.name = "MercArm_" + seg[0]
+				attach.bone_name = seg[0]
+				menu_skel.add_child(attach)
+				var end: Vector3 = menu_skel.get_bone_rest(ni).origin
+				var dir := end.normalized()
+				var basis := Basis(Quaternion(Vector3.UP, dir))
+				var seg_len := end.length()
+				var add_part := func(mesh: Mesh, pos: Vector3, scl := Vector3.ONE) -> void:
+					var mi := MeshInstance3D.new()
+					mi.mesh = mesh
+					mi.transform = Transform3D(basis.scaled(scl), pos)
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					mi.extra_cull_margin = 1.0
+					attach.add_child(mi)
+				# Angular tapered armour plate along the bone:
+				# 4-sided prism (rotated 45 deg), not a round tube
+				var sleeve := CylinderMesh.new()
+				sleeve.top_radius = seg[3] * 1.25
+				sleeve.bottom_radius = seg[2] * 1.25
+				sleeve.height = seg_len * 1.04
+				sleeve.radial_segments = 4
+				sleeve.material = armour
+				add_part.call(sleeve, end * 0.5, Vector3(1.15, 1.0, 0.85))
+				if seg[0].begins_with("UpperArm"):
+					# Angular fur shoulder pad merging into the mantle
+					var pad := BoxMesh.new()
+					pad.size = Vector3(0.19, 0.12, 0.19)
+					pad.material = fur
+					add_part.call(pad, end * 0.06, Vector3(1.0, 1.0, 1.0))
+					# Orange band + elbow pad
+					var band := CylinderMesh.new()
+					band.top_radius = 0.066
+					band.bottom_radius = 0.070
+					band.height = 0.035
+					band.radial_segments = 4
+					band.material = orange
+					add_part.call(band, end * 0.72)
+					var elbow_pad := BoxMesh.new()
+					elbow_pad.size = Vector3(0.11, 0.11, 0.11)
+					elbow_pad.material = armour
+					add_part.call(elbow_pad, end)
+				else:
+					# Fur cuff at the wrist, orange trim ring
+					var cuff := CylinderMesh.new()
+					cuff.top_radius = 0.073
+					cuff.bottom_radius = 0.066
+					cuff.height = 0.085
+					cuff.radial_segments = 4
+					cuff.material = fur
+					add_part.call(cuff, end * 0.88)
+					var trim := CylinderMesh.new()
+					trim.top_radius = 0.068
+					trim.bottom_radius = 0.068
+					trim.height = 0.022
+					trim.radial_segments = 4
+					trim.material = orange
+					add_part.call(trim, end * 0.74)
+	menu_gun_r = null
+	menu_gun_attach = {}
+	if menu_skel:
+		menu_skel.reset_bone_poses()
+		# a pistol in each hand, muzzles down between the knees
+		for side in ["Hand_L", "Hand_R"]:
+			if menu_skel.find_bone(side) < 0:
+				continue
+			var attach := BoneAttachment3D.new()
+			attach.name = "GunAttach_" + side
+			attach.bone_name = side
+			menu_skel.add_child(attach)
+			menu_gun_attach[side] = attach
+			var gun: Node3D = MENU_PISTOL_SCENE.instantiate()
+			attach.add_child(gun)
+			_add_menu_grip_fingers(gun, skin)
+			if side == "Hand_R":
+				menu_gun_r = gun
+	_apply_menu_pose(0.0)
+
+func _smooth01(a: float, b: float, x: float) -> float:
+	var u := clampf((x - a) / (b - a), 0.0, 1.0)
+	return u * u * (3.0 - 2.0 * u)
+
+func _pose_bone(bone_name: String, deg: Vector3) -> void:
+	var i := menu_skel.find_bone(bone_name)
+	if i >= 0:
+		var e := Vector3(deg_to_rad(deg.x), deg_to_rad(deg.y), deg_to_rad(deg.z))
+		menu_skel.set_bone_pose_rotation(i,
+			Quaternion(Basis.from_euler(e, EULER_ORDER_ZYX)))
+
+# Procedural fingers wrapped around the menu pistol's grip, in gun
+# local space (muzzle +Z, grip runs down -Y at z~-0.06). The pilot
+# models' hands are mitten blocks with no finger bones, so without
+# these the grip just pokes out beside the hand. Four fingers curl
+# across the front strap with fingertips on the far side, thumb
+# along the near side, palm heel behind the back strap. Mirroring
+# comes free: the two guns' bases are already mirrored.
+func _add_menu_grip_fingers(gun: Node3D, skin: int) -> void:
+	var glove_cols := [Color(0.80, 0.42, 0.14), Color(0.20, 0.18, 0.16),
+		Color(0.62, 0.66, 0.62), Color(0.30, 0.30, 0.31)]
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = glove_cols[clampi(skin, 0, 3)]
+	mat.roughness = 0.85
+	var wrap := Node3D.new()
+	wrap.name = "GripFingers"
+	gun.add_child(wrap)
+	var box := func(size: Vector3, pos: Vector3, rot: Vector3) -> void:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = size
+		bm.material = mat
+		mi.mesh = bm
+		mi.position = pos
+		mi.rotation_degrees = rot
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.extra_cull_margin = 1.0
+		wrap.add_child(mi)
+	# palm heel behind the back strap, merging into the hand block
+	box.call(Vector3(0.062, 0.125, 0.045), Vector3(0, -0.085, -0.112), Vector3(6, 0, 0))
+	# four fingers across the front strap, stacked down the grip
+	for i in 4:
+		var y := -0.038 - i * 0.027
+		box.call(Vector3(0.064, 0.024, 0.036), Vector3(0, y, -0.020), Vector3(-4, 0, 0))
+		# fingertip curling round the far side
+		box.call(Vector3(0.026, 0.021, 0.052), Vector3(-0.040, y, -0.045), Vector3(0, 18, 0))
+	# knuckle bridge up into the hand block so fingers connect
+	box.call(Vector3(0.066, 0.045, 0.075), Vector3(0, -0.022, -0.055), Vector3(0, 0, 0))
+	# thumb along the near side, angled up toward the slide
+	box.call(Vector3(0.022, 0.075, 0.028), Vector3(0.038, -0.050, -0.058), Vector3(14, 0, -8))
+
+# Seated pose, same joint angles as the old frame renderer, computed
+# fresh every frame from the cycle time so it flows at refresh rate.
+func _apply_menu_pose(t: float) -> void:
+	if menu_skel == null:
+		return
+	var robot := menu_skin_i == 2
+	# 0.00-0.35 idle, 0.35-0.55 slight raise, 0.55-0.70 inspect hold,
+	# 0.70-0.85 lower, 0.85-1.00 idle
+	var inspect := _smooth01(0.35, 0.55, t) * (1.0 - _smooth01(0.70, 0.85, t))
+	var look := sin(TAU * t) * (1.0 - inspect)
+	var breathe := sin(3.0 * TAU * t) * 0.8
+	var wide := 48.0 if robot else 44.0
+	var hips := menu_skel.find_bone("Hips")
+	if hips >= 0:
+		menu_skel.set_bone_pose_position(hips, menu_skel.get_bone_rest(hips).origin
+			+ Vector3(0, -0.50 if robot else -0.52, 0.02 if robot else -0.05))
+	# BO3 cover: leaning FORWARD over the knees, head up looking
+	# at the viewer (neck/head counter the torso lean).
+	_pose_bone("Hips", Vector3(10, 0, 0))
+	_pose_bone("Spine", Vector3(19 + breathe * 0.4 + inspect * 2, look * 2 - inspect * 2, 0))
+	_pose_bone("Chest", Vector3(17 + breathe * 0.6 + inspect * 3, look * 3 - inspect * 4, 0))
+	_pose_bone("Neck", Vector3(-22 + inspect * 6, look * 6 - inspect * 6, look - inspect))
+	_pose_bone("Head", Vector3(-18 + inspect * 16, look * 8 - inspect * 10, -inspect * 2))
+	_pose_bone("Thigh_L", Vector3(-96 if robot else -102, wide, 0))
+	_pose_bone("Shin_L", Vector3(88 if robot else 98, 0, 0))
+	_pose_bone("Foot_L", Vector3(8 if robot else 4, -20 if robot else -14, 0))
+	_pose_bone("Thigh_R", Vector3(-96 if robot else -102, -wide, 0))
+	_pose_bone("Shin_R", Vector3(88 if robot else 98, 0, 0))
+	_pose_bone("Foot_R", Vector3(8 if robot else 4, 20 if robot else 14, 0))
+	# BO3 cover arms: upper arms reach forward/down so the
+	# ELBOWS rest ON the knees, forearms HANG down inside the
+	# knees, pistols dangling between them. Natural human pose.
+	_pose_bone("UpperArm_L", Vector3(-48, -16, 52))
+	_pose_bone("Forearm_L", Vector3(8, -4, -56))
+	_pose_bone("Hand_L", Vector3.ZERO)
+	# slight raise only, wrist stays neutral/natural
+	_pose_bone("UpperArm_R", Vector3(-48 - inspect * 8, 16 - inspect * 3, -52 + inspect * 6))
+	_pose_bone("Forearm_R", Vector3(8 - inspect * 24, 4, 56 - inspect * 8))
+	_pose_bone("Hand_R", Vector3(inspect * -5, inspect * 4, 0))
+	# Pistols held by the grip, muzzles down between the knees.
+	# Align in world space from the hand bone's actual global pose:
+	# the old bone-local guess left the slide diagonal across the
+	# thigh with the grip floating beside the hand. Pistol local
+	# axes: muzzle +Z, slide top +Y, grip centre ~(0,-0.08,-0.06).
+	for side in ["Hand_L", "Hand_R"]:
+		var attach: Node = menu_gun_attach.get(side)
+		if attach == null or attach.get_child_count() == 0:
+			continue
+		var bi := menu_skel.find_bone(side)
+		if bi < 0:
+			continue
+		var gun := attach.get_child(0) as Node3D
+		var insp := inspect if side == "Hand_R" else 0.0
+		var sgn := 1.0 if side == "Hand_L" else -1.0
+		var hand_global: Transform3D = menu_skel.global_transform * menu_skel.get_bone_global_pose(bi)
+		# BO3 cover: grip in the hand resting on the knee, pistol
+		# hanging down along the INNER knee, muzzle down and
+		# angled slightly inward/toward the viewer, full SIDE
+		# profile visible (slide flat to camera, not edge-on).
+		# Tipping forward a touch while inspecting.
+		var muzzle := Vector3(sgn * -0.20, -1.0 + insp * 0.45, 0.24 + insp * 0.35).normalized()
+		var z_axis := muzzle
+		# Thickness axis (+X local) points at the viewer on the
+		# left hand and away on the right, so the two pistols are
+		# MIRRORED to match the circled-good left pistol: each
+		# grip angles outward and each slide sits on the inner
+		# side. (Same hint for both left the right pistol
+		# backwards.) Either way a slide flat faces the camera.
+		var x_hint := Vector3(sgn * 0.30, 0.05, sgn * 1.0)
+		var x_axis := (x_hint - z_axis * x_hint.dot(z_axis)).normalized()
+		var y_axis := z_axis.cross(x_axis).normalized()
+		var basis := Basis(x_axis, y_axis, z_axis).scaled(Vector3.ONE * 1.18)
+		var grip_local := Vector3(0, -0.08, -0.06)
+		# Hand bone origin is the wrist; the hand mesh centre sits
+		# ~5cm below it. Put the grip centre inside the palm so the
+		# hand block + finger wrap actually enclose the grip
+		# (previously the grip floated at the hand's top-front edge
+		# and he read as not holding the guns at all).
+		var grip_pos := hand_global.origin + Vector3(sgn * -0.034, -0.030, -0.002)
+		var desired := Transform3D(basis, grip_pos - basis * grip_local)
+		gun.transform = hand_global.affine_inverse() * desired
+
+# Restart the pilot animation from the idle pose. Called whenever the
+# character/skin changes so the new pilot never appears mid-inspection.
+func _reset_menu_animation() -> void:
+	menu_anim_t = 0.0
+	if game == null or menu_pilot_holder == null:
+		return
+	var skin := clampi(int(game.settings.get("loadout_pilot", 0)), 0, 3)
+	if skin != menu_skin_i:
+		_build_menu_pilot(skin)
+	else:
+		_apply_menu_pose(0.0)
+
+func _process(delta: float) -> void:
+	if radio_player and game:
+		var rv := clampf(float(game.settings.get("menu_radio_vol", 0.7)), 0.0, 1.0)
+		radio_player.volume_db = linear_to_db(maxf(rv * 0.45, 0.0001))
+		if visible and current_panel != "pause" and not radio_player.playing and rv > 0.0:
+			radio_player.play()
+	if menu_viewport:
+		var show_pilot := visible and current_panel == "main"
+		menu_viewport.render_target_update_mode = \
+			SubViewport.UPDATE_ALWAYS if show_pilot else SubViewport.UPDATE_DISABLED
+		if show_pilot and game:
+			menu_anim_t = fmod(menu_anim_t + delta, MENU_CYCLE)
+			_apply_menu_pose(menu_anim_t / MENU_CYCLE)
+	if visible and current_panel == "controls" and pad_debug_label and game:
+		pad_debug_label.text = game.pad_debug_text()
+	if not visible or awaiting_remap:
+		return
+	# Left-stick navigation with initial delay + repeat
+	var dev: int = game.pad_device_id() if game else 0
+	var y := Input.get_joy_axis(dev, JOY_AXIS_LEFT_Y)
+	var dir := 0
+	if y > 0.55:
+		dir = 1
+	elif y < -0.55:
+		dir = -1
+	if dir == 0:
+		stick_dir = 0
+		stick_t = 0.0
+	elif dir != stick_dir:
+		stick_dir = dir
+		stick_t = 0.38
+		_move_sel(dir)
+	else:
+		stick_t -= delta
+		if stick_t <= 0.0:
+			stick_t = 0.16
+			_move_sel(dir)
+
+func _input(event: InputEvent) -> void:
+	if not visible:
+		return
+	if awaiting_remap:
+		# main.gd captures the remap input; menu must not also act on it.
+		# Only finish awaiting once the pad has been released and pressed
+		# again (main.gd sets remap_armed), mirroring its capture rule.
+		if game and game.remap_action == "":
+			awaiting_remap = false
+			refresh_controls()
+			focusables.clear()
+			_collect_focusables(panels[current_panel])
+			_apply_selection()
+		return
+	if event is InputEventJoypadButton and event.pressed:
+		match event.button_index:
+			JOY_BUTTON_A:
+				_activate_selected()
+				get_viewport().set_input_as_handled()
+			JOY_BUTTON_Y:
+				if current_panel == "loadout" and not lo_attach_open:
+					_open_attachments(lo_current_cat if lo_current_cat in ["primary", "secondary"] else "primary")
+				get_viewport().set_input_as_handled()
+			JOY_BUTTON_B:
+				_go_back()
+				get_viewport().set_input_as_handled()
+			JOY_BUTTON_DPAD_DOWN:
+				_move_sel(1)
+				get_viewport().set_input_as_handled()
+			JOY_BUTTON_DPAD_UP:
+				_move_sel(-1)
+				get_viewport().set_input_as_handled()
+			JOY_BUTTON_DPAD_RIGHT:
+				_adjust_selected(1)
+				get_viewport().set_input_as_handled()
+			JOY_BUTTON_DPAD_LEFT:
+				_adjust_selected(-1)
+				get_viewport().set_input_as_handled()
+	elif event is InputEventJoypadMotion and event.axis in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y]:
+		# Stick nav is polled in _process; stop built-in ui_* focus moves
+		# from also firing and double-stepping the selection.
+		get_viewport().set_input_as_handled()

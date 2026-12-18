@@ -1,0 +1,69 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+config/name="Frontier Pilot"
+run/main_scene="res://main.tscn"
+config/icon="res://assets/icon.png"
+config/features=PackedStringArray("4.5", "GL Compatibility")
+
+[autoload]
+
+EOSGRuntime="*res://addons/epic-online-services-godot/runtime.gd"
+HPlatform="*res://addons/epic-online-services-godot/heos/hplatform.gd"
+HAuth="*res://addons/epic-online-services-godot/heos/hauth.gd"
+HAchievements="*res://addons/epic-online-services-godot/heos/hachievements.gd"
+HFriends="*res://addons/epic-online-services-godot/heos/hfriends.gd"
+HStats="*res://addons/epic-online-services-godot/heos/hstats.gd"
+HLeaderboards="*res://addons/epic-online-services-godot/heos/hleaderboards.gd"
+HLobbies="*res://addons/epic-online-services-godot/heos/hlobbies.gd"
+HP2P="*res://addons/epic-online-services-godot/heos/hp2p.gd"
+HSessions="*res://addons/epic-online-services-godot/heos/hsessions.gd"
+HPresence="*res://addons/epic-online-services-godot/heos/hpresence.gd"
+HStorage="*res://addons/epic-online-services-godot/heos/hstorage.gd"
+HMultiplayer="*res://addons/epic-online-services-godot/heos/hmultiplayer.gd"
+HEcom="*res://addons/epic-online-services-godot/heos/hecom.gd"
+HUI="*res://addons/epic-online-services-godot/heos/hui.gd"
+EosService="*res://scripts/eos_service.gd"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/epic-online-services-godot/plugin.cfg")
+
+[eosg]
+
+credentials/product_name="Frontier Pilot"
+credentials/product_version="0.1.0"
+credentials/product_id="168ab2253e4c422cb10ff13d46f3db0e"
+credentials/sandbox_id="774ea595a69140dc91ede658b2ab2e9f"
+credentials/deployment_id="adb360bef66f48afa198fb747e2dba5a"
+credentials/client_id="xyza7891F9KrUeFm9JuTvibUOKjB9omd"
+credentials/client_secret="PASTE_CLIENT_SECRET_HERE"
+credentials/encryption_key="a72d10ca5b068e8272ba3722d06ab03c567a25bce0d075bd7a62ecac3869832a"
+multiplayer/eos_socket_name="FrontierPilot"
+editor/registered_autoloads=PackedStringArray("EOSGRuntime", "HPlatform", "HAuth", "HAchievements", "HFriends", "HStats", "HLeaderboards", "HLobbies", "HP2P", "HSessions", "HPresence", "HStorage", "HMultiplayer", "HEcom", "HUI")
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation="landscape"
+
+[input_devices]
+pointing/emulate_touch_from_mouse=false
+pointing/emulate_mouse_from_touch=true
+
+[physics]
+common/physics_ticks_per_second=60
+common/max_physics_steps_per_frame=4
+3d/run_on_separate_thread=false
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+scaling_3d/scale=0.75
+anti_aliasing/quality/msaa_3d=0
+occlusion_culling/use_occlusion_culling=false
+textures/vram_compression/import_etc2_astc=true
+environment/defaults/default_clear_color=Color(0.45, 0.6, 0.75, 1)

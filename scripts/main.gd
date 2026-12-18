@@ -1,0 +1,4406 @@
+extends Node3D
+# Frontier Pilot prototype: greybox map inspired by Titanfall 2 "Rise",
+# low-poly boxes only, Compatibility renderer for low-end phones.
+
+# Titanfall 2 default controller layout (Xbox-style). Triggers are axes in
+# Godot, encoded as 100 + axis index.
+const TRIGGER := 100
+var DEFAULT_PAD_MAP := {
+	"fire": TRIGGER + JOY_AXIS_TRIGGER_RIGHT,      # RT
+	"ads": TRIGGER + JOY_AXIS_TRIGGER_LEFT,        # LT
+	"tactical": JOY_BUTTON_LEFT_SHOULDER,          # LB = Tactical
+	"ordnance": JOY_BUTTON_RIGHT_SHOULDER,         # RB = Lethal
+	"jump": JOY_BUTTON_A,
+	"crouch": JOY_BUTTON_B,
+	"reload": JOY_BUTTON_X,
+	"weapon_next": JOY_BUTTON_Y,
+	"sprint": JOY_BUTTON_LEFT_STICK,
+	"melee": JOY_BUTTON_RIGHT_STICK,
+	"interact": JOY_BUTTON_DPAD_UP,                # call / embark Titan
+	"special": JOY_BUTTON_DPAD_DOWN,  # Smart Pistol
+	"anti_titan": JOY_BUTTON_DPAD_LEFT,
+	"scoreboard": JOY_BUTTON_BACK,
+	"pause": JOY_BUTTON_START,
+}
+var pad_map := {}
+var remap_action := ""
+var remap_armed := false  # remap input only accepted after pad fully released once
+# Trigger handling (rewritten after two sticking reports). The previous
+# "lowest raw value seen = resting baseline" calibration was itself a latch:
+# if the axis ever reported -1 (uninitialised/spurious frame at startup)
+# while actually resting at 0, normalised rest became 0.5 -- above the press
+# threshold and never below release, so aim/fire stuck on forever.
+# Now: no baseline. Godot trigger axes are 0..1 for SDL-mapped pads; a pad
+# reporting -1..1 is only believed after the axis sits below -0.5 sustained
+# (0.4 s), which a spurious startup frame cannot fake. Pressed state is
+# recomputed from the CURRENT polled axis value on every query (purely
+# level-based, no edge latching), with hysteresis only choosing the
+# threshold. A second, button path runs in parallel: if the pad also sends
+# L2/R2 as (non-standard) joypad buttons, the button is correlated with the
+# trigger axis that rose with it and then becomes authoritative for that
+# trigger, so a stuck/stale axis value can never hold fire/ADS on.
+var _trig_state := {}      # axis -> bool (last computed pressed, for hysteresis)
+var _trig_neg_range := {}  # axis -> bool (axis proven to rest at -1)
+var _trig_neg_time := {}   # axis -> float (sustained time below -0.5)
+var _trig_btn := {}        # axis -> int (correlated L2/R2 button index, if any)
+var _trig_prev := {}       # axis -> float (normalized value last frame)
+var _trig_suppress := {}   # axis -> bool (fast-drop release: ignore partial hold)
+var _btn_event_state := {} # button index -> bool (from InputEventJoypadButton)
+var _pad_last_used_ms := -100000  # last frame any pad button/axis was active
+var _pad_mode_was := false
+var _trig_low_time := {}   # axis -> sustained time below release (watchdog)
+var _trig_settle_time := {} # axis -> time settled in hysteresis band
+var _trig_peak := {}       # axis -> highest value since press (fast-drop)
+var _last_btn_event := "none"
+var _last_axis_event := "none"
+# Logan's debug screenshots (EasySMX X05 as Xbox One Controller): rest 0.00,
+# full pull 1.00, but LT sat at +0.50 while RT was pulled -- triggers return
+# slowly / rest partially after a pull. With press 0.35 / release 0.20, a
+# trigger settling anywhere in 0.20..0.35 after release stayed "pressed"
+# forever (hysteresis), sticking ADS/fire in gameplay even though the
+# Controls readout looked correct at rest. Press/release are now higher and
+# closer together, plus a fast-drop release (below) so letting go always
+# registers even if the trigger only returns partway.
+# Half-pull fix (Logan: pull halfway + release sometimes sticks): a ~0.5
+# pull sat inside the old 0.50/0.35 hysteresis band. Now press is 0.60 so a
+# half pull never engages at all, release is 0.45 (narrow band), and the
+# watchdogs below force-release any sustained non-rising value below the
+# press threshold within ~0.08 s, plus fast-drop on any sharp fall from peak.
+# Deliberate full pull (1.0) still engages instantly.
+const TRIG_PRESS := 0.60
+const TRIG_RELEASE := 0.45
+var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true,
+	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1}
+var state := "menu"  # menu / playing / paused
+var kills := 0
+var wave := 1
+# --- Gamemodes: 0 Attrition (waves) / 1 TDM / 2 CTF / 3 Hardpoint ---
+# SP: player = BLUE vs red bots. MP: human teams (host BLUE, joiners
+# alternate), host-authoritative objectives/scores, bots off.
+const GAMEMODE_NAMES := ["ATTRITION", "TEAM DEATHMATCH", "CAPTURE THE FLAG", "HARDPOINT"]
+var mode_score := [0, 0]  # [blue, red]
+var mode_timer := 0.0
+var mode_over_t := 0.0
+var mode_root: Node3D
+var mode_label: Label
+var mode_bases := [Vector3.ZERO, Vector3.ZERO]
+var flag_nodes := [null, null]
+var flag_home := [Vector3.ZERO, Vector3.ZERO]
+var flag_pos := [Vector3.ZERO, Vector3.ZERO]
+var flag_state := ["home", "home"]  # home / carried / dropped
+var flag_carrier := ["", ""]  # "" / "player" / "bot<idx>" / "peer<id>"
+var flag_return_t := [0.0, 0.0]
+var hp_node: Node3D
+var hp_points: Array = []
+var hp_index := 0
+var hp_rotate_t := 60.0
+var hp_tick_t := 0.0
+var _mode_rpc_t := 0.0
+var _profile_save_t := 0.0
+var awaiting_respawn := false  # death loadout menu open
+var _mp_pending_respawn := Vector3.INF
+var enemies: Array = []  # enemy pilot AI state dicts
+var _enemy_shot_snd_t := 0.0
+var _enemy_cull_t := 0.0
+const PilotRigid = preload("res://scripts/pilot_rigid.gd")
+const ENEMY_PILOT_SCENE := preload("res://assets/models/pilot_enemy_red_animated.glb")
+const ENEMY_RIFLE_SCENE := preload("res://assets/models/weapon_assault_rifle.glb")
+var needs_reset := false
+# SFX: CC0 recordings (see CREDITS.md), Logan-supplied pistol samples,
+# plus synthesized titan/explosion/dry/hit/kill.
+const SFX := {
+	"ar": preload("res://assets/audio/ar.wav"),
+	"smg": preload("res://assets/audio/smg.wav"),
+	"gl": preload("res://assets/audio/gl_fire.wav"),
+	"pistol": preload("res://assets/audio/pistol_fire.wav"),
+	"lmg": preload("res://assets/audio/lmg.wav"),
+	"lmg_reload": preload("res://assets/audio/lmg_reload.wav"),
+	"revolver": preload("res://assets/audio/revolver.wav"),
+	"revolver_reload": preload("res://assets/audio/revolver_reload.wav"),
+	"shotgun": preload("res://assets/audio/shotgun.wav"),
+	"shotgun_pump": preload("res://assets/audio/shotgun_pump.wav"),
+	"shotgun_shell": preload("res://assets/audio/shotgun_shell.wav"),
+	"titan": preload("res://assets/audio/titan.wav"),
+	"explosion": preload("res://assets/audio/explosion.wav"),
+	"reload": preload("res://assets/audio/reload.wav"),
+	"ar_reload": preload("res://assets/audio/ar_reload.wav"),
+	"smg_mag_out": preload("res://assets/audio/smg_mag_out.wav"),
+	"smg_mag_in": preload("res://assets/audio/smg_mag_in.wav"),
+	"smg_rack": preload("res://assets/audio/smg_rack.wav"),
+	"gl_insert": preload("res://assets/audio/gl_insert.wav"),
+	"gl_charge": preload("res://assets/audio/gl_charge.wav"),
+	"pistol_mag": preload("res://assets/audio/pistol_mag.wav"),
+	"pistol_mag_out": preload("res://assets/audio/smg_mag_out.wav"),  # recorded mag-release, quiet
+	"pistol_rack": preload("res://assets/audio/pistol_rack.wav"),
+	"dry": preload("res://assets/audio/dry.wav"),
+	"hit": preload("res://assets/audio/hit.wav"),
+	"kill": preload("res://assets/audio/kill.wav"),
+	"smart_lock": preload("res://assets/audio/smart_lock.wav"),
+	"smart_fire": preload("res://assets/audio/smart_fire.wav"),
+	"axe_throw": preload("res://assets/audio/axe_throw.wav"),
+	"hmg": preload("res://assets/audio/hmg.wav"),
+	"sniper": preload("res://assets/audio/sniper.wav"),
+	"sniper_mag_out": preload("res://assets/audio/sniper_mag_out.wav"),
+	"sniper_mag_in": preload("res://assets/audio/sniper_mag_in.wav"),
+	"sniper_chamber": preload("res://assets/audio/sniper_chamber.wav"),
+	"charge_up": preload("res://assets/audio/charge_up.wav"),
+	"charge_beam": preload("res://assets/audio/charge_beam.wav"),
+	"rpg_launch": preload("res://assets/audio/rpg_launch.wav"),
+	"agl_fire": preload("res://assets/audio/agl_fire.wav"),
+}
+const SFX_DB := {"ar": -6.0, "smg": -2.0, "gl": -6.0, "pistol": -5.0, "lmg": -7.0, "lmg_reload": -5.0, "revolver": -5.0, "revolver_reload": -2.0, "shotgun": -4.0, "shotgun_pump": -4.0, "shotgun_shell": 2.0,
+	"titan": -3.0, "explosion": -4.0, "reload": -10.0, "ar_reload": -2.0,
+	"smg_mag_out": -2.0, "smg_mag_in": -2.0, "smg_rack": -2.0,
+	"gl_insert": 2.0, "gl_charge": -4.0, "pistol_mag": -6.0, "pistol_mag_out": -9.0,
+	"pistol_rack": -6.0, "dry": -8.0,
+	"hit": -14.0, "kill": -12.0, "smart_lock": -10.0, "smart_fire": -6.0, "axe_throw": -6.0, "hmg": -2.0, "sniper": -1.0, "sniper_mag_out": -3.0, "sniper_mag_in": -3.0, "sniper_chamber": -4.0}
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _sfx_idx := 0
+var menu_cam: Camera3D
+# Maps: 0 Greybox / 1 Verticality / 2 Homestead / 3 Dev range
+const MAP_NAMES := ["GREYBOX", "VERTICALITY", "HOMESTEAD", "DEV RANGE"]
+var map_root: Node3D
+var built_map := -1
+var dev_mode := false
+var ziplines: Array = []  # [[Vector3 a, Vector3 b], ...] rideable
+var player_spawn := Vector3(-78, 2, 0)
+var player_yaw := -PI / 2.0
+var enemy_spawns: Array = []
+var cover_points: Array = []
+var menu_angle := 0.0
+var player_node: Node3D
+var titan_node: Node3D
+var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
+
+# --- Multiplayer (ENet host/join by IP, LAN + direct IP) ---
+const MP_PORT := 24565
+const MP_MAX_PLAYERS := 8
+const MP_PILOT_SCENES := [
+	preload("res://assets/models/pilot_olive_animated.glb"),
+	preload("res://assets/models/pilot_coat_animated.glb"),
+	preload("res://assets/models/pilot_robot_animated.glb"),
+	preload("res://assets/models/pilot_fur_animated.glb")]
+var mp_active := false
+var mp_is_host := false
+var mp_started := false  # in the match (vs connecting / waiting in lobby)
+var mp_in_lobby := false  # host created / joiner entered the pre-match lobby
+var _mp_join_ip := ""
+var mp_transport := ""  # "" / "lan" (ENet IP) / "eos" (online lobby)
+var mp_join_code := ""  # EOS lobby join code, host + joiners
+var mp_peers := {}  # peer_id -> {name, skin, weapon, hp, alive, kills, deaths, node, label, anim, anim_state, target_pos, target_yaw, seen}
+var mp_status := ""
+var mp_status_label: Label
+var mp_feed_label: Label
+var mp_feed_t := 0.0
+var _mp_send_t := 0.0
+var _mp_regen_sync_t := 0.0
+var _mp_respawn_t := 0.0
+var _mp_dead := false
+var _mp_test := ""  # "host" / "join" from --mp-*-test user args
+var _mp_test_t := 0.0
+var _mp_test_stage := 0
+
+const ACTION_LABELS := {
+	"fire": "Fire", "ads": "Aim / ADS", "tactical": "Tactical (LB)",
+	"ordnance": "Lethal / throw — hold, release (RB)", "jump": "Jump / double jump",
+	"crouch": "Crouch / slide", "reload": "Reload / use (hold: embark)",
+	"weapon_next": "Switch weapon", "sprint": "Sprint", "melee": "Melee",
+	"interact": "Interact", "special": "Special ability",
+	"anti_titan": "Special / Anti-Titan", "scoreboard": "Scoreboard", "pause": "Pause",
+}
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	add_to_group("game")
+	pad_map = DEFAULT_PAD_MAP.duplicate()
+	_load_settings()
+	settings["loadout_special"] = clampi(int(settings.get("loadout_special", 0)), 0, 2)  # 0 Smart Pistol, 1 M2 HMG, 2 shield (legacy Boost/Phase -> 0)
+	settings["loadout_passive"] = clampi(int(settings.get("loadout_passive", 0)), 0, 2)
+	_build_environment()
+	map_root = Node3D.new()
+	map_root.name = "MapRoot"
+	add_child(map_root)
+	_build_map()
+	_spawn_dummies()
+	var player := CharacterBody3D.new()
+	player.name = "Player"
+	player.set_script(load("res://scripts/player.gd"))
+	player.position = player_spawn
+	player.rotation.y = player_yaw
+	player.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(player)
+	player_node = player
+	# Titans disabled for now (Logan): titan.gd/assets kept in the
+	# project, but no Titan is spawned/called/embarked in gameplay.
+	titan_node = null
+	var hud := CanvasLayer.new()
+	hud.name = "HUD"
+	hud.set_script(load("res://scripts/hud.gd"))
+	hud.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(hud)
+	menu_cam = Camera3D.new()
+	menu_cam.fov = 60.0
+	add_child(menu_cam)
+	menu_cam.current = true
+	var menu := CanvasLayer.new()
+	menu.name = "Menu"
+	menu.set_script(load("res://scripts/menu.gd"))
+	add_child(menu)
+	for i in 12:
+		var ap := AudioStreamPlayer.new()
+		ap.bus = "Master"
+		add_child(ap)
+		_sfx_pool.append(ap)
+	_build_mp_overlay()
+	multiplayer.peer_connected.connect(_mp_peer_connected)
+	multiplayer.peer_disconnected.connect(_mp_peer_disconnected)
+	multiplayer.connected_to_server.connect(_mp_connected_to_server)
+	multiplayer.connection_failed.connect(_mp_connection_failed)
+	multiplayer.server_disconnected.connect(_mp_server_disconnected)
+	EosService.status_changed.connect(mp_set_status)
+	EosService.lobby_lost.connect(_mp_eos_lobby_lost)
+	apply_settings()
+	get_tree().paused = true
+	for a in OS.get_cmdline_user_args():
+		if a == "--mp-host-test":
+			_mp_test = "host"
+		elif a == "--mp-join-test":
+			_mp_test = "join"
+	if _mp_test != "":
+		_mp_test_t = 0.5
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _physics_process(delta: float) -> void:
+	if _mp_test != "":
+		_mp_test_tick(delta)
+	if mp_active:
+		_mp_tick(delta)
+	if state == "playing":
+		settings["profile_time"] = float(settings.get("profile_time", 0.0)) + delta
+		_profile_save_t -= delta
+		if _profile_save_t <= 0.0:
+			_profile_save_t = 15.0
+			save_settings()
+		_mode_tick(delta)
+		if player_node and player_node.position.y < -20.0:
+			player_node.position = player_spawn
+			player_node.velocity = Vector3.ZERO
+		if not mp_active and (dev_mode or int(settings.get("difficulty", 1)) < 3):
+			_update_enemies(delta)
+			# Distance-cull enemy visuals/animation (body + AI keep
+			# running; only the ~20 rigid parts per pilot stop
+			# drawing beyond fog range).
+			_enemy_cull_t -= delta
+			if _enemy_cull_t <= 0.0 and player_node:
+				_enemy_cull_t = 0.5
+				for e in enemies:
+					var d: Node3D = e["body"]
+					var near: bool = d.global_position.distance_to(player_node.global_position) < 90.0
+					(e["visual"] as Node3D).visible = near and not bool(e["dead"])
+					if e["anim"]:
+						(e["anim"] as AnimationPlayer).active = near
+
+func _process(delta: float) -> void:
+	for i in range(smoke_zones.size() - 1, -1, -1):
+		smoke_zones[i]["t"] = float(smoke_zones[i]["t"]) - delta
+		if float(smoke_zones[i]["t"]) <= 0.0:
+			smoke_zones.remove_at(i)
+	_update_triggers(delta)
+	if remap_action != "" and not remap_armed and _pad_fully_released():
+		remap_armed = true
+	if state == "menu" and menu_cam:
+		menu_angle += delta * 0.045
+		menu_cam.position = Vector3(cos(menu_angle) * 58.0, 30.0, sin(menu_angle) * 58.0)
+		menu_cam.look_at(Vector3(0, 4, 0), Vector3.UP)
+
+func start_game(dev := false) -> void:
+	dev_mode = dev
+	var want_map := 3 if dev else clampi(int(settings.get("map", 0)), 0, 2)
+	if want_map != built_map:
+		_build_map()
+		needs_reset = true
+	if needs_reset:
+		_reset_run()
+	elif player_node:
+		player_node.apply_loadout()  # start with picked primary + secondary
+	needs_reset = false
+	_set_enemies_visible(not mp_active and (dev_mode or int(settings.get("difficulty", 1)) < 3))
+	_setup_gamemode()
+	state = "playing"
+	clear_input_state()
+	get_tree().paused = false
+	get_tree().call_group("menu", "hide_menu")
+	if player_node and player_node.cam:
+		player_node.cam.current = true
+	if not DisplayServer.is_touchscreen_available():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func resume_game() -> void:
+	state = "playing"
+	clear_input_state()
+	if not mp_active:
+		get_tree().paused = false
+	get_tree().call_group("menu", "hide_menu")
+	if not DisplayServer.is_touchscreen_available():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func pause_game() -> void:
+	if state != "playing":
+		return
+	state = "paused"
+	clear_input_state()
+	if not mp_active:
+		get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().call_group("menu", "show_panel", "pause")
+
+func quit_to_menu() -> void:
+	awaiting_respawn = false
+	_mp_pending_respawn = Vector3.INF
+	save_settings()  # persist profile time/stats
+	if mp_active:
+		mp_disconnect()
+	dev_mode = false
+	state = "menu"
+	clear_input_state()
+	needs_reset = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	menu_cam.current = true
+	get_tree().call_group("menu", "show_panel", "main")
+
+func _reset_run() -> void:
+	kills = 0
+	wave = 1
+	for i in enemies.size():
+		if i < enemy_spawns.size():
+			enemies[i]["dev_pos"] = enemy_spawns[i]
+		_respawn_enemy(enemies[i], true)
+	if player_node:
+		player_node.position = player_spawn
+		player_node.velocity = Vector3.ZERO
+		player_node.yaw = player_yaw
+		player_node.pitch = 0.0
+		player_node.embarked = false
+		player_node.visible = true
+		for i in player_node.weapons.size():
+			player_node.ammo[i] = player_node._mag_cap(i)
+			player_node.reserve[i] = player_node.weapons[i]["reserve"]
+		player_node.apply_loadout()
+	if titan_node:
+		# Back to absent: Titan only returns when the pilot calls it.
+		titan_node.position = Vector3(-72, 1, 14)
+		titan_node.velocity = Vector3.ZERO
+		titan_node.embarked = false
+		titan_node.dropping = false
+		titan_node._set_deployed(false)
+
+func apply_settings() -> void:
+	var scales := [0.5, 0.75, 1.0]
+	var q := clampi(int(settings["quality"]), 0, 2)
+	get_viewport().scaling_3d_scale = scales[q]
+	if _sun:
+		# Shadow map is the priciest pass on low-end GPUs: shorter
+		# shadow distance on Low/Balanced, full on High.
+		_sun.directional_shadow_max_distance = [55.0, 85.0, 120.0][q]
+		_sun.shadow_enabled = true
+	get_tree().call_group("hud", "apply_button_settings")
+
+# Touch-button position edit mode (from Settings): menu hides, HUD
+# buttons become draggable over the paused game; Done returns.
+func show_menu_map(map_id: int) -> void:
+	if state != "menu" or (mp_active and not mp_in_lobby):
+		return
+	settings["map"] = clampi(map_id, 0, 2)
+	dev_mode = false
+	if built_map != int(settings["map"]):
+		_build_map()
+		needs_reset = true
+
+func _set_enemies_visible(v: bool) -> void:
+	for e in enemies:
+		var d: Node3D = e["body"]
+		d.visible = v
+		d.set_physics_process(v)
+		# Hidden NPCs must not block bullets / smart locks in MP.
+		d.collision_layer = 1 if v else 0
+		d.collision_mask = 1 if v else 0
+
+func edit_touch_buttons() -> void:
+	get_tree().call_group("menu", "hide_menu")
+	get_tree().call_group("hud", "begin_button_edit")
+
+func _load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://settings.cfg") == OK:
+		for k in pad_map.keys():
+			pad_map[k] = int(cfg.get_value("pad", k, pad_map[k]))
+		for k in settings.keys():
+			settings[k] = cfg.get_value("settings", k, settings[k])
+		# Weapon index migration v1: Triad (12) and EPG-1 (17) removed,
+		# later weapons shifted down. Old saves pointing at removed guns
+		# fall back to AR / Pistol; shifted picks keep the same gun.
+		if int(cfg.get_value("settings", "weapon_index_v", 0)) < 1:
+			var prim_map := {12: 0, 13: 12, 18: 16}
+			var sec_map := {14: 13, 15: 14, 16: 15, 17: 3}
+			settings["loadout_primary"] = prim_map.get(int(settings["loadout_primary"]), int(settings["loadout_primary"]))
+			settings["loadout_secondary"] = sec_map.get(int(settings["loadout_secondary"]), int(settings["loadout_secondary"]))
+			for prefix in ["sight_", "supp_", "mag_"]:
+				for old_i in [13, 14, 15, 16, 18]:
+					if cfg.has_section_key("settings", prefix + str(old_i)):
+						var new_i: int = {13: 12, 14: 13, 15: 14, 16: 15, 18: 16}[old_i]
+						settings[prefix + str(new_i)] = cfg.get_value("settings", prefix + str(old_i))
+		# Migration v2: Charge Rifle (13), RPG-7 (14) and Auto GL
+		# (15) moved from second slot to PRIMARY. A save carrying one
+		# in the second slot keeps that gun as its primary and gets
+		# the Pistol as secondary.
+		if int(cfg.get_value("settings", "weapon_index_v", 0)) < 2:
+			if int(settings["loadout_secondary"]) in [13, 14, 15]:
+				settings["loadout_primary"] = int(settings["loadout_secondary"])
+				settings["loadout_secondary"] = 3
+		settings["weapon_index_v"] = 2
+		# Profile migration: kills/deaths/KDR (and kills with
+		# weapon) count actual multiplayer players only, not NPC
+		# bots (Logan). Old totals mixed bot stats in and can't be
+		# separated, so reset them once; time played is kept.
+		if int(cfg.get_value("settings", "profile_pvp_v", 0)) < 1:
+			settings["profile_kills"] = 0
+			settings["profile_deaths"] = 0
+			settings["weapon_kills"] = {}
+		settings["profile_pvp_v"] = 1
+
+func _save_all() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	for k in pad_map.keys():
+		cfg.set_value("pad", k, pad_map[k])
+	for k in settings.keys():
+		cfg.set_value("settings", k, settings[k])
+	cfg.save("user://settings.cfg")
+
+func save_pad_map() -> void:
+	_save_all()
+
+func save_settings() -> void:
+	_save_all()
+
+func reset_pad_map() -> void:
+	pad_map = DEFAULT_PAD_MAP.duplicate()
+	_save_all()
+
+func pad_device_id() -> int:
+	var pads := Input.get_connected_joypads()
+	return pads[0] if pads.size() > 0 else 0
+
+# Controller mode: pad connected AND used in the last 6 s. While in pad
+# mode, on-screen FIRE/ADS are ignored entirely -- Logan holds the phone
+# with the pad, and palm/finger contact on the huge FIRE button (hold, not
+# toggle) re-latched touch fire AFTER the clear-on-trigger-edge, with no
+# further RT edge to clear it. That is why FIRE kept sticking while ADS
+# (toggle, smaller buttons) mostly cleared.
+func pad_mode() -> bool:
+	return not Input.get_connected_joypads().is_empty() \
+		and Time.get_ticks_msec() - _pad_last_used_ms < 6000
+
+func _normalized_trigger(axis: int) -> float:
+	var raw := Input.get_joy_axis(pad_device_id(), axis)
+	if bool(_trig_neg_range.get(axis, false)):
+		return clampf((raw + 1.0) * 0.5, 0.0, 1.0)
+	return clampf(raw, 0.0, 1.0)
+
+# Pure level test from the current polled value. Release ALWAYS clears:
+# below TRIG_RELEASE the result is false no matter what happened before.
+func _trigger_pressed(axis: int) -> bool:
+	var v := _normalized_trigger(axis)
+	if _trig_btn.has(axis):
+		# Button path must ALSO see the axis up: correlation only happened
+		# while the axis was pulled, so a stale/missed button release can
+		# never hold the trigger on once the axis returns.
+		var b: int = int(_trig_btn[axis])
+		var btn := Input.is_joy_button_pressed(pad_device_id(), b) \
+			or bool(_btn_event_state.get(b, false))
+		var btn_now := btn and v >= TRIG_RELEASE \
+			and not bool(_trig_suppress.get(axis, false))
+		_trig_state[axis] = btn_now
+		return btn_now
+	if bool(_trig_suppress.get(axis, false)):
+		# Fast-drop release latched off: stays off until the trigger either
+		# returns near rest (re-arm) or is pulled decisively again.
+		if v < TRIG_RELEASE or v > TRIG_PRESS + 0.10:
+			_trig_suppress[axis] = false
+		else:
+			_trig_state[axis] = false
+			return false
+	var was := bool(_trig_state.get(axis, false))
+	var now := v > TRIG_PRESS or (was and v >= TRIG_RELEASE)
+	_trig_state[axis] = now
+	return now
+
+func _update_triggers(delta: float) -> void:
+	# Track pad activity for controller mode.
+	if not Input.get_connected_joypads().is_empty():
+		var dev := pad_device_id()
+		var active := false
+		for b in range(16):
+			if Input.is_joy_button_pressed(dev, b):
+				active = true
+				break
+		if not active:
+			for a in range(6):
+				if absf(Input.get_joy_axis(dev, a)) > 0.30:
+					active = true
+					break
+		if active:
+			_pad_last_used_ms = Time.get_ticks_msec()
+	var pm := pad_mode()
+	if pm and not _pad_mode_was:
+		get_tree().call_group("hud", "clear_touch_key", "fire")
+		get_tree().call_group("hud", "clear_touch_key", "ads")
+	_pad_mode_was = pm
+	for b in _btn_event_state.keys():
+		if bool(_btn_event_state[b]) \
+				and not Input.is_joy_button_pressed(pad_device_id(), int(b)):
+			_btn_event_state[b] = false
+	for axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT]:
+		var raw := Input.get_joy_axis(pad_device_id(), axis)
+		if raw < -0.5 and not bool(_trig_neg_range.get(axis, false)):
+			var t: float = float(_trig_neg_time.get(axis, 0.0)) + delta
+			_trig_neg_time[axis] = t
+			if t > 0.4:
+				_trig_neg_range[axis] = true
+		else:
+			_trig_neg_time[axis] = 0.0
+		var v := _normalized_trigger(axis)
+		var prev_v := float(_trig_prev.get(axis, v))
+		var was_pressed := bool(_trig_state.get(axis, false))
+		# Track peak since press for cumulative fast-drop detection.
+		if was_pressed:
+			_trig_peak[axis] = maxf(float(_trig_peak.get(axis, v)), v)
+		else:
+			_trig_peak[axis] = v
+		var peak := float(_trig_peak.get(axis, v))
+		# Fast-drop release: any sharp fall, or a cumulative fall from peak,
+		# = finger let go, even if it settles partway (~0.5 half-pull).
+		# Suppress the partial hold so ADS/fire exit immediately; re-arm
+		# needs near-rest or a decisive re-pull past press+0.10.
+		if was_pressed and v < 0.75 and (prev_v - v > 0.08 or peak - v > 0.15):
+			_trig_suppress[axis] = true
+		_trig_prev[axis] = v
+		# Keep hysteresis state fresh even outside gameplay; the value is
+		# recomputed from the live axis, never latched.
+		var now_pressed := _trigger_pressed(axis)
+		if pm and was_pressed != now_pressed:
+			# Controller press AND release both clear the matching touch
+			# state: touch ADS is a TOGGLE or'd into gameplay ADS, and the
+			# big on-screen ADS/FIRE buttons can be palm-tapped while using
+			# a pad. Without this, LT release left touch-ADS holding aim on
+			# forever -- the downstream latch behind the sticking reports.
+			var key := "ads" if axis == JOY_AXIS_TRIGGER_LEFT else "fire"
+			get_tree().call_group("hud", "clear_touch_key", key)
+		# Watchdogs (run every frame, not just on edges):
+		var wkey := "ads" if axis == JOY_AXIS_TRIGGER_LEFT else "fire"
+		if v < TRIG_RELEASE:
+			_trig_settle_time[axis] = 0.0
+			var lt: float = float(_trig_low_time.get(axis, 0.0)) + delta
+			_trig_low_time[axis] = lt
+			if lt > 0.10:
+				# Trigger physically released: nothing may hold fire/ADS.
+				# Only in pad mode -- with no controller in use this watchdog
+				# was clearing touch ADS/fire every frame, so the on-screen
+				# ADS toggle could never engage at all.
+				_trig_state[axis] = false
+				if pm:
+					get_tree().call_group("hud", "clear_touch_key", wkey)
+		elif v < TRIG_PRESS and was_pressed and v <= prev_v + 0.005:
+			# Below press threshold and not rising (e.g. half-pull released
+			# and settling ~0.5): not a deliberate hold. Force off fast.
+			_trig_low_time[axis] = 0.0
+			var st: float = float(_trig_settle_time.get(axis, 0.0)) + delta
+			_trig_settle_time[axis] = st
+			if st > 0.08:
+				_trig_suppress[axis] = true
+				_trig_state[axis] = false
+				if pm:
+					get_tree().call_group("hud", "clear_touch_key", wkey)
+		else:
+			_trig_low_time[axis] = 0.0
+			_trig_settle_time[axis] = 0.0
+
+# Correlate a non-standard button (pad sending L2/R2 as buttons) with the
+# trigger axis that is currently pulled, so the button path can take over.
+func _correlate_trigger_button(button_index: int) -> void:
+	if button_index in _trig_btn.values():
+		return
+	var lt := _normalized_trigger(JOY_AXIS_TRIGGER_LEFT)
+	var rt := _normalized_trigger(JOY_AXIS_TRIGGER_RIGHT)
+	if lt > TRIG_PRESS and lt >= rt and not _trig_btn.has(JOY_AXIS_TRIGGER_LEFT):
+		_trig_btn[JOY_AXIS_TRIGGER_LEFT] = button_index
+	elif rt > TRIG_PRESS and not _trig_btn.has(JOY_AXIS_TRIGGER_RIGHT):
+		_trig_btn[JOY_AXIS_TRIGGER_RIGHT] = button_index
+
+func pad_debug_text() -> String:
+	var dev := pad_device_id()
+	var pads := Input.get_connected_joypads()
+	var lines: Array[String] = []
+	if pads.is_empty():
+		lines.append("PAD DEBUG: no controller connected")
+	else:
+		lines.append("PAD DEBUG: %s" % Input.get_joy_name(dev))
+		lines.append("GUID %s  device %d" % [Input.get_joy_guid(dev), dev])
+	var axis_names := ["LX", "LY", "RX", "RY", "LT(4)", "RT(5)"]
+	var parts: Array[String] = []
+	for a in range(6):
+		parts.append("%s %+.2f" % [axis_names[a], Input.get_joy_axis(dev, a)])
+	lines.append("Axes: " + "  ".join(parts))
+	lines.append("LT norm %.2f pressed %s neg-range %s btn %s" % [
+		_normalized_trigger(JOY_AXIS_TRIGGER_LEFT),
+		str(_trigger_pressed(JOY_AXIS_TRIGGER_LEFT)),
+		str(bool(_trig_neg_range.get(JOY_AXIS_TRIGGER_LEFT, false))),
+		str(_trig_btn.get(JOY_AXIS_TRIGGER_LEFT, "-"))])
+	lines.append("RT norm %.2f pressed %s neg-range %s btn %s" % [
+		_normalized_trigger(JOY_AXIS_TRIGGER_RIGHT),
+		str(_trigger_pressed(JOY_AXIS_TRIGGER_RIGHT)),
+		str(bool(_trig_neg_range.get(JOY_AXIS_TRIGGER_RIGHT, false))),
+		str(_trig_btn.get(JOY_AXIS_TRIGGER_RIGHT, "-"))])
+	var pressed: Array[String] = []
+	for b in range(22):
+		if Input.is_joy_button_pressed(dev, b) or bool(_btn_event_state.get(b, false)):
+			pressed.append(str(b))
+	lines.append("Buttons down: " + (", ".join(pressed) if not pressed.is_empty() else "none"))
+	var hud := get_tree().get_first_node_in_group("hud")
+	if hud:
+		lines.append("Touch state: ads %s fire %s sprint %s" % [
+			str(bool(hud.touch_state.get("ads", false))),
+			str(bool(hud.touch_state.get("fire", false))),
+			str(bool(hud.touch_state.get("sprint", false)))])
+	lines.append("Mouse: L %s R %s mode %d" % [
+		str(Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)),
+		str(Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)),
+		Input.mouse_mode])
+	lines.append("Pad mode (touch FIRE/ADS ignored): %s" % str(pad_mode()))
+	lines.append("Last button event: %s" % _last_btn_event)
+	lines.append("Last trigger axis event: %s" % _last_axis_event)
+	lines.append("Pull LT/RT and watch LT(4)/RT(5): rest vs pulled values tell us the fix.")
+	return "\n".join(lines)
+
+func _pad_fully_released() -> bool:
+	for b in range(16):
+		if Input.is_joy_button_pressed(pad_device_id(), b):
+			return false
+	return _normalized_trigger(JOY_AXIS_TRIGGER_LEFT) < TRIG_RELEASE \
+		and _normalized_trigger(JOY_AXIS_TRIGGER_RIGHT) < TRIG_RELEASE
+
+# Drop every latched held-state (triggers, touch buttons/toggles, edge flags)
+# so nothing can stick across menu/pause transitions or a missed release.
+func clear_input_state() -> void:
+	for axis in _trig_state.keys():
+		_trig_state[axis] = false
+		_trig_suppress[axis] = false
+		_trig_peak[axis] = 0.0
+		_trig_settle_time[axis] = 0.0
+		_trig_low_time[axis] = 0.0
+	for b in _btn_event_state.keys():
+		_btn_event_state[b] = false
+	get_tree().call_group("hud", "clear_touch_state")
+	if player_node:
+		player_node.prev_fire = false
+		player_node.prev_jump = false
+		player_node.prev_crouch = false
+		player_node.slide_recent = 0.0
+		player_node.sliding = 0.0
+		player_node.slide_cooldown = 0.0
+		player_node.slide_boost_timer = 0.0
+		player_node.slide_input_consumed = false
+		player_node.slide_hop_armed = false
+		player_node.crouch_held = false
+		player_node.ads = false
+		player_node.interact_hold = 0.0
+
+func pad_pressed(action: String) -> bool:
+	if not pad_map.has(action):
+		return false
+	var code: int = int(pad_map[action])
+	if code >= TRIGGER:
+		return _trigger_pressed(code - TRIGGER)
+	return Input.is_joy_button_pressed(pad_device_id(), code) \
+		or bool(_btn_event_state.get(code, false))
+
+func pad_button_name(code: int) -> String:
+	if code >= TRIGGER:
+		return "LT" if code - TRIGGER == JOY_AXIS_TRIGGER_LEFT else "RT"
+	var names := {
+		JOY_BUTTON_A: "A", JOY_BUTTON_B: "B", JOY_BUTTON_X: "X", JOY_BUTTON_Y: "Y",
+		JOY_BUTTON_BACK: "Back", JOY_BUTTON_START: "Start",
+		JOY_BUTTON_LEFT_STICK: "LS click", JOY_BUTTON_RIGHT_STICK: "RS click",
+		JOY_BUTTON_LEFT_SHOULDER: "LB", JOY_BUTTON_RIGHT_SHOULDER: "RB",
+		JOY_BUTTON_DPAD_UP: "D-pad Up", JOY_BUTTON_DPAD_DOWN: "D-pad Down",
+		JOY_BUTTON_DPAD_LEFT: "D-pad Left", JOY_BUTTON_DPAD_RIGHT: "D-pad Right",
+	}
+	return names.get(code, "Button %d" % code)
+
+func action_label(action: String) -> String:
+	return ACTION_LABELS.get(action, action)
+
+# Analog sticks: radial deadzone + response curve (finer aim near center)
+func _curve(v: Vector2, deadzone: float, exponent: float) -> Vector2:
+	var len := v.length()
+	if len < deadzone:
+		return Vector2.ZERO
+	var scaled := clampf((len - deadzone) / (1.0 - deadzone), 0.0, 1.0)
+	return v.normalized() * pow(scaled, exponent)
+
+func pad_move_vector() -> Vector2:
+	return _curve(Vector2(Input.get_joy_axis(pad_device_id(), JOY_AXIS_LEFT_X),
+		Input.get_joy_axis(pad_device_id(), JOY_AXIS_LEFT_Y)), 0.15, 1.15)
+
+func pad_look_vector() -> Vector2:
+	return _curve(Vector2(Input.get_joy_axis(pad_device_id(), JOY_AXIS_RIGHT_X),
+		Input.get_joy_axis(pad_device_id(), JOY_AXIS_RIGHT_Y)), 0.14, 1.6)
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventJoypadButton:
+		_btn_event_state[event.button_index] = event.pressed
+		_last_btn_event = "button %d %s" % [event.button_index, "down" if event.pressed else "up"]
+		if event.pressed:
+			# Standard buttons are already assigned; anything else may be
+			# L2/R2 sent as buttons -- correlate it with a pulled trigger.
+			var assigned: Array = pad_map.values()
+			if event.button_index not in assigned and event.button_index > JOY_BUTTON_DPAD_RIGHT:
+				_correlate_trigger_button(event.button_index)
+	elif event is InputEventJoypadMotion and event.axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT]:
+		_last_axis_event = "axis %d = %+.2f" % [event.axis, event.axis_value]
+		if event.axis_value > TRIG_PRESS:
+			for b in _btn_event_state.keys():
+				if bool(_btn_event_state[b]) and int(b) > JOY_BUTTON_DPAD_RIGHT:
+					_correlate_trigger_button(int(b))
+	if remap_action != "":
+		if not remap_armed:
+			return
+		if event is InputEventJoypadButton and event.pressed:
+			pad_map[remap_action] = event.button_index
+			remap_action = ""
+			remap_armed = false
+			_save_all()
+			get_tree().call_group("hud", "refresh_settings")
+			return
+		if event is InputEventJoypadMotion and event.axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT] and _normalized_trigger(event.axis) > 0.6:
+			pad_map[remap_action] = TRIGGER + event.axis
+			remap_action = ""
+			remap_armed = false
+			_save_all()
+			get_tree().call_group("hud", "refresh_settings")
+			return
+	var pause_pressed: bool = (event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE) \
+		or (event is InputEventJoypadButton and event.pressed and int(pad_map.get("pause", JOY_BUTTON_START)) == event.button_index)
+	if pause_pressed:
+		if state == "playing":
+			pause_game()
+		elif state == "paused":
+			resume_game()
+		return
+	if state == "playing":
+		var score: bool = (event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB) \
+			or (event is InputEventJoypadButton and event.pressed and int(pad_map.get("scoreboard", JOY_BUTTON_BACK)) == event.button_index)
+		if score:
+			get_tree().call_group("hud", "toggle_scoreboard", kills)
+
+var _mat_cache := {}
+var _tex_cache := {}
+var nav_extra_points: Array = []
+var _sun: DirectionalLight3D
+var _env: Environment
+
+# --- Procedural map textures (Logan: add textures to the maps) ---
+# Generated in code (no downloads / no asset bloat): 256px tileable
+# patterns, mostly greyscale so the existing per-part albedo colour
+# still tints them. World-triplanar UVs mean the pattern keeps a
+# constant world scale on every face instead of stretching over a
+# whole 180 m ground plane or tower wall.
+func _hash2(x: int, y: int, seed: int) -> float:
+	var n := x * 374761393 + y * 668265263 + seed * 974634211
+	n = (n ^ (n >> 13)) * 1274126177
+	return float(absi(n) % 1024) / 1023.0
+
+func _vnoise(x: float, y: float, seed: int) -> float:
+	var xi := int(floor(x))
+	var yi := int(floor(y))
+	var xf := x - float(xi)
+	var yf := y - float(yi)
+	var u := xf * xf * (3.0 - 2.0 * xf)
+	var v := yf * yf * (3.0 - 2.0 * yf)
+	var a := _hash2(xi & 255, yi & 255, seed)
+	var b := _hash2((xi + 1) & 255, yi & 255, seed)
+	var c := _hash2(xi & 255, (yi + 1) & 255, seed)
+	var d := _hash2((xi + 1) & 255, (yi + 1) & 255, seed)
+	return lerpf(lerpf(a, b, u), lerpf(c, d, u), v)
+
+func _proc_tex(kind: String) -> Texture2D:
+	if _tex_cache.has(kind):
+		return _tex_cache[kind]
+	# 128px + precomputed noise grid: generation must stay fast on a
+	# phone at first map load (a 256px per-pixel-noise version took
+	# far too long in GDScript).
+	var s := 128
+	var img := Image.create(s, s, false, Image.FORMAT_RGB8)
+	var seed := kind.hash() % 97
+	var grid: Array = []
+	for gy in 9:
+		var row: Array = []
+		for gx in 9:
+			row.append(_hash2(gx & 7, gy & 7, seed))
+		grid.append(row)
+	var rng := seed * 7919 + 13
+	for y in s:
+		var gyf := float(y) / 16.0
+		var gy := int(gyf)
+		var fy := gyf - float(gy)
+		for x in s:
+			rng = (rng * 1103515245 + 12345) & 0x7fffffff
+			var grain := float(rng % 1024) / 1023.0
+			var gxf := float(x) / 16.0
+			var gx := int(gxf)
+			var fx := gxf - float(gx)
+			var blotch := lerpf(
+				lerpf(grid[gy][gx], grid[gy][gx + 1], fx),
+				lerpf(grid[gy + 1][gx], grid[gy + 1][gx + 1], fx), fy)
+			var v := 0.84 + blotch * 0.15 + (grain - 0.5) * 0.10
+			var col := Color(v, v, v)
+			match kind:
+				"concrete":
+					if x % 32 < 1 or y % 32 < 1:
+						v *= 0.62
+					if (x % 32 == 4 or x % 32 == 28) and (y % 32 == 4 or y % 32 == 28):
+						v *= 0.55
+					col = Color(v, v, v * 1.01)
+				"metal":
+					v *= 0.88 + 0.12 * sin(float(x) / 16.0 * TAU)
+					if y % 64 < 1:
+						v *= 0.6
+					col = Color(v * 0.98, v, v * 1.03)
+				"wood", "barn":
+					var along := y if kind == "wood" else x
+					var across := x if kind == "wood" else y
+					v *= 0.9 + 0.1 * sin(float(across) * 1.1 + blotch * 7.0)
+					if along % 21 < 1:
+						v *= 0.5
+					col = Color(v, v * 0.96, v * 0.9)
+				"siding":
+					if y % 13 < 2:
+						v *= 0.62
+					col = Color(v, v, v * 0.99)
+				"shingle":
+					var row_i := y / 16
+					var off := 16 if row_i % 2 == 0 else 0
+					if y % 16 < 2 or (x + off) % 32 < 1:
+						v *= 0.55
+					col = Color(v, v * 0.98, v * 0.96)
+				"grass":
+					v = 0.74 + blotch * 0.28 + grain * 0.14
+					col = Color(v * 0.82, v, v * 0.72)
+				"dirt":
+					v = 0.78 + blotch * 0.24 + (grain - 0.5) * 0.16
+					if grain > 0.965:
+						v *= 1.25
+					col = Color(v, v * 0.93, v * 0.82)
+				"asphalt":
+					v = 0.8 + blotch * 0.16 + (grain - 0.5) * 0.18
+					col = Color(v, v, v * 1.02)
+				"floor":
+					var tile := (x / 32 + y / 32) % 2
+					v *= 0.86 if tile == 0 else 1.02
+					if x % 32 < 1 or y % 32 < 1:
+						v *= 0.55
+					col = Color(v, v * 0.99, v * 0.96)
+				"crate":
+					if x < 9 or x > s - 10 or y < 9 or y > s - 10:
+						v *= 0.68
+					elif absi(x - y) < 7 or absi(x + y - s) < 7:
+						v *= 0.78
+					col = Color(v, v * 0.95, v * 0.88)
+				"straw":
+					v = 0.82 + 0.18 * sin(float(y) * 3.4 + blotch * 9.0)
+					col = Color(v, v * 0.94, v * 0.74)
+				"foliage":
+					v = 0.72 + blotch * 0.38 + (grain - 0.5) * 0.14
+					col = Color(v * 0.8, v, v * 0.76)
+			img.set_pixel(x, y, col)
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[kind] = tex
+	return tex
+
+func _tex_kind(name: String, color: Color, size: Vector3) -> String:
+	if maxf(size.x, maxf(size.y, size.z)) < 1.4:
+		return ""
+	var n := name.to_lower()
+	if n.contains("roof"):
+		return "shingle"
+	if n.contains("ground"):
+		if color.g > color.r + 0.07:
+			return "grass"
+		return "dirt" if color.r > color.b + 0.06 else "asphalt"
+	if n.contains("dirtroad") or n.contains("road"):
+		return "dirt"
+	if n.contains("barn") or n.contains("coop"):
+		return "barn"
+	if n.contains("farmhouse"):
+		return "siding"
+	if n.contains("silo") or n.contains("pipe") or n.contains("bridge") or n.contains("ledge") \
+			or n.contains("platform") or n.contains("backstop") or n.contains("bollard"):
+		return "metal"
+	if n.contains("hay"):
+		return "straw"
+	if n.contains("crate"):
+		return "crate"
+	if n.contains("floor"):
+		return "floor"
+	if n.contains("fence") or n.contains("porch") or n.contains("shed") or n.contains("stall") \
+			or n.contains("shelf") or n.contains("bench") or n.contains("table") or n.contains("door"):
+		return "wood"
+	if n.contains("wall") or n.contains("perimeter") or n.contains("tower") or n.contains("bldg") \
+			or n.contains("storage") or n.contains("cage") or n.contains("cover") or n.contains("stairs") \
+			or n.contains("hut") or n.contains("house"):
+		return "concrete"
+	if color.g > color.r + 0.1 and color.g > color.b + 0.1:
+		return "grass"
+	if color.r > color.g + 0.08 and color.g > color.b:
+		return "wood"
+	if absf(color.r - color.g) < 0.06 and absf(color.g - color.b) < 0.08:
+		return "concrete"
+	return ""
+
+func _mat(c: Color, kind := "") -> StandardMaterial3D:
+	# Cached/shared: map detail adds many same-colour parts, and a
+	# fresh material per part costs draw state on low-end phones.
+	var key := kind + "|" + c.to_html()
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = 0.9
+	if c.a < 0.99:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if kind != "":
+		m.albedo_texture = _proc_tex(kind)
+		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		m.uv1_triplanar = true
+		m.uv1_world_triplanar = true
+		var sc := 0.22
+		match kind:
+			"grass", "dirt", "asphalt": sc = 0.16
+			"wood", "barn", "siding", "shingle", "crate", "straw": sc = 0.3
+			"floor": sc = 0.25
+		m.uv1_scale = Vector3(sc, sc, sc)
+	_mat_cache[key] = m
+	return m
+
+func _glow_mat(c: Color) -> StandardMaterial3D:
+	var key := "glow|" + c.to_html()
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.emission_enabled = true
+	m.emission = c
+	m.emission_energy_multiplier = 1.6
+	_mat_cache[key] = m
+	return m
+
+func _box(parent: Node, pos: Vector3, size: Vector3, color: Color, name := "Box") -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = name
+	body.position = pos
+	var mesh := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _mat(color, _tex_kind(name, color, size))
+	mesh.mesh = bm
+	body.add_child(mesh)
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	col.shape = shape
+	body.add_child(col)
+	parent.add_child(body)
+	return body
+
+# --- Enterable buildings (Logan: go in all the buildings) ---
+# A building is a hollow shell: four walls built from segments around
+# real door/window openings (no fake dark doorway boxes), a flush
+# roof, interior floor, ceiling lights, and nav/cover points inside
+# and at each door so enemy pathing can route in and out.
+func _wall(cx: float, cz: float, length: float, height: float, thick: float,
+		axis_x: bool, color: Color, name: String, openings: Array, base_y := 0.0) -> void:
+	openings.sort_custom(func(a, b): return float(a[0]) < float(b[0]))
+	var cursor := -length * 0.5
+	var spans: Array = []
+	for op in openings:
+		var off := float(op[0])
+		var w := float(op[1])
+		var y0 := float(op[2])
+		var y1 := float(op[3])
+		var left := off - w * 0.5
+		var right := off + w * 0.5
+		if left > cursor + 0.05:
+			spans.append([cursor, left, 0.0, height])
+		if y0 > 0.05:
+			spans.append([left, right, 0.0, y0])
+		if y1 < height - 0.05:
+			spans.append([left, right, y1, height])
+		cursor = maxf(cursor, right)
+		# Frame + glass/door trim around the opening
+		var is_door: bool = y0 <= 0.05
+		var frame_c := Color(0.2, 0.21, 0.24)
+		var fh := y1 - y0
+		for sgn in [-1.0, 1.0]:
+			var fo: float = off + sgn * (w * 0.5 + 0.09)
+			var fp: Vector3 = Vector3(cx + fo, base_y + y0 + fh * 0.5, cz) if axis_x \
+				else Vector3(cx, base_y + y0 + fh * 0.5, cz + fo)
+			var fs: Vector3 = Vector3(0.18, fh, thick + 0.14) if axis_x else Vector3(thick + 0.14, fh, 0.18)
+			_detail(fp, fs, frame_c)
+		var hp: Vector3 = Vector3(cx + off, base_y + y1 + 0.09, cz) if axis_x \
+			else Vector3(cx, base_y + y1 + 0.09, cz + off)
+		var hs: Vector3 = Vector3(w + 0.36, 0.18, thick + 0.14) if axis_x else Vector3(thick + 0.14, 0.18, w + 0.36)
+		_detail(hp, hs, frame_c)
+		if not is_door:
+			# Glass pane: visual only, so you can see/shoot/jump through
+			var gp: Vector3 = Vector3(cx + off, base_y + y0 + fh * 0.5, cz) if axis_x \
+				else Vector3(cx, base_y + y0 + fh * 0.5, cz + off)
+			var gs: Vector3 = Vector3(w, fh, 0.06) if axis_x else Vector3(0.06, fh, w)
+			_detail(gp, gs, Color(0.55, 0.75, 0.85, 0.55))
+			var mp := gp
+			var ms := Vector3(0.1, fh, 0.1) if axis_x else Vector3(0.1, fh, 0.1)
+			_detail(mp, ms, frame_c)
+	if cursor < length * 0.5 - 0.05:
+		spans.append([cursor, length * 0.5, 0.0, height])
+	for sp in spans:
+		var seg_len := float(sp[1]) - float(sp[0])
+		var seg_h := float(sp[3]) - float(sp[2])
+		if seg_len < 0.05 or seg_h < 0.05:
+			continue
+		var mid := (float(sp[0]) + float(sp[1])) * 0.5
+		var cy := base_y + (float(sp[2]) + float(sp[3])) * 0.5
+		if axis_x:
+			_box(map_root, Vector3(cx + mid, cy, cz), Vector3(seg_len, seg_h, thick), color, name)
+		else:
+			_box(map_root, Vector3(cx, cy, cz + mid), Vector3(thick, seg_h, seg_len), color, name)
+
+# doors: array of "N"/"S"/"E"/"W" or [side, offset, width, height]
+func _building(cx: float, cz: float, w: float, h: float, d: float, color: Color,
+		name: String, doors: Array, roof_color := Color(0.4, 0.4, 0.42),
+		with_roof := true, windows := true, base_y := 0.0) -> void:
+	var thick := 0.45
+	var door_specs := {}
+	for dr in doors:
+		if dr is String:
+			door_specs[dr] = [0.0, 3.0, minf(3.2, h - 0.7)]
+		else:
+			door_specs[dr[0]] = [float(dr[1]), float(dr[2]), float(dr[3])]
+	# side -> [wall centre x, z, length, axis_x, outward normal]
+	var sides := {
+		"N": [cx, cz - d * 0.5 + thick * 0.5, w, true, Vector3(0, 0, -1)],
+		"S": [cx, cz + d * 0.5 - thick * 0.5, w, true, Vector3(0, 0, 1)],
+		"W": [cx - w * 0.5 + thick * 0.5, cz, d, false, Vector3(-1, 0, 0)],
+		"E": [cx + w * 0.5 - thick * 0.5, cz, d, false, Vector3(1, 0, 0)],
+	}
+	for side in sides:
+		var sd: Array = sides[side]
+		var length := float(sd[2])
+		var openings: Array = []
+		if door_specs.has(side):
+			var ds: Array = door_specs[side]
+			openings.append([ds[0], ds[1], 0.0, ds[2]])
+			var nrm: Vector3 = sd[4]
+			var door_pos := Vector3(cx, 1, cz) + nrm * ((d if side in ["N", "S"] else w) * 0.5)
+			if side in ["N", "S"]:
+				door_pos.x += float(ds[0])
+			else:
+				door_pos.z += float(ds[0])
+			nav_extra_points.append(door_pos + nrm * 2.2)
+			nav_extra_points.append(door_pos - nrm * 2.2)
+			cover_points.append(door_pos - nrm * 3.2 + Vector3(0, 0, 0))
+		if windows and h >= 3.6:
+			var wy0 := 1.7 if h >= 4.5 else 1.45
+			var wy1 := 3.3 if h >= 4.5 else 2.65
+			var offs: Array = [-length * 0.3, length * 0.3] if length >= 11.0 else [length * 0.26]
+			for off in offs:
+				var blocked := false
+				for op in openings:
+					if absf(float(off) - float(op[0])) < (float(op[1]) + 2.4) * 0.5 + 0.5:
+						blocked = true
+				if not blocked and absf(float(off)) + 1.4 < length * 0.5:
+					openings.append([off, 2.3, wy0, wy1])
+		_wall(float(sd[0]), float(sd[1]), length, h, thick, bool(sd[3]), color, name, openings, base_y)
+	# Interior floor + ceiling lights
+	_detail(Vector3(cx, base_y + 0.05, cz), Vector3(w - 0.7, 0.1, d - 0.7),
+		color.darkened(0.45), 0.0, "floor")
+	if h <= 13.0:
+		var lx := int(maxf(1.0, w / 9.0))
+		var lz := int(maxf(1.0, d / 9.0))
+		for i in lx:
+			for j in lz:
+				var px := cx + (float(i) + 0.5) / float(lx) * w - w * 0.5
+				var pz := cz + (float(j) + 0.5) / float(lz) * d - d * 0.5
+				_glow_box(Vector3(px, base_y + h - 0.22, pz), Vector3(1.6, 0.14, 0.5),
+					Color(1.0, 0.92, 0.75))
+	if with_roof:
+		_box(map_root, Vector3(cx, base_y + h + 0.3, cz), Vector3(w, 0.6, d), roof_color, name + "Roof")
+	nav_extra_points.append(Vector3(cx, base_y + 1, cz))
+	cover_points.append(Vector3(cx - w * 0.5 + 1.6, base_y + 1, cz - d * 0.5 + 1.6))
+	cover_points.append(Vector3(cx + w * 0.5 - 1.6, base_y + 1, cz + d * 0.5 - 1.6))
+
+func _glow_box(pos: Vector3, size: Vector3, color: Color) -> void:
+	var mesh := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _glow_mat(color)
+	mesh.mesh = bm
+	mesh.position = pos
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	map_root.add_child(mesh)
+
+# Roof slab with a hatch opening (interior zipline/stairs exit)
+func _roof_hatch(cx: float, cz: float, w: float, d: float, y: float, thick: float,
+		color: Color, name: String, hx: float, hz: float, hs := 3.2) -> void:
+	var x0 := cx - w * 0.5
+	var x1 := cx + w * 0.5
+	var z0 := cz - d * 0.5
+	var z1 := cz + d * 0.5
+	var hx0 := hx - hs * 0.5
+	var hx1 := hx + hs * 0.5
+	var hz0 := hz - hs * 0.5
+	var hz1 := hz + hs * 0.5
+	# West/east full-depth slabs + north/south slabs between them
+	if hx0 > x0:
+		_box(map_root, Vector3((x0 + hx0) * 0.5, y, cz), Vector3(hx0 - x0, thick, d), color, name)
+	if hx1 < x1:
+		_box(map_root, Vector3((hx1 + x1) * 0.5, y, cz), Vector3(x1 - hx1, thick, d), color, name)
+	if hz0 > z0:
+		_box(map_root, Vector3(hx, y, (z0 + hz0) * 0.5), Vector3(hs, thick, hz0 - z0), color, name)
+	if hz1 < z1:
+		_box(map_root, Vector3(hx, y, (hz1 + z1) * 0.5), Vector3(hs, thick, z1 - hz1), color, name)
+	# Hatch rim trim
+	_detail(Vector3(hx, y + thick * 0.5 + 0.06, hz0), Vector3(hs + 0.3, 0.14, 0.3), Color(0.95, 0.55, 0.15))
+	_detail(Vector3(hx, y + thick * 0.5 + 0.06, hz1), Vector3(hs + 0.3, 0.14, 0.3), Color(0.95, 0.55, 0.15))
+
+# Interior dressing per building style; props hug the walls so door
+# paths and the centre stay clear for movement/nav.
+func _interior_props(cx: float, cz: float, w: float, d: float, style: String) -> void:
+	var crate_c := Color(0.72, 0.5, 0.28)
+	var metal_c := Color(0.42, 0.46, 0.5)
+	var wood_c := Color(0.52, 0.38, 0.24)
+	var ix := w * 0.5 - 1.7
+	var iz := d * 0.5 - 1.7
+	match style:
+		"console":
+			for sgn in [-1.0, 1.0]:
+				_box(map_root, Vector3(cx + sgn * ix, 0.65, cz - iz * 0.4), Vector3(1.6, 1.3, 4.6), metal_c, "Console")
+				_glow_box(Vector3(cx + sgn * (ix - 0.85), 1.75, cz - iz * 0.4), Vector3(0.12, 1.1, 3.8),
+					Color(0.3, 0.85, 0.9))
+				_box(map_root, Vector3(cx + sgn * ix, 1.0, cz + iz * 0.55), Vector3(1.4, 2.0, 2.6), metal_c, "Locker")
+			_box(map_root, Vector3(cx - ix * 0.5, 0.8, cz + iz), Vector3(3.4, 1.6, 1.6), crate_c, "Crate")
+			_box(map_root, Vector3(cx - ix * 0.5, 2.2, cz + iz), Vector3(2.4, 1.2, 1.4), crate_c, "Crate")
+			_barrels(Vector3(cx + ix * 0.55, 0, cz + iz))
+		"storage":
+			for i in 3:
+				var px := cx - ix + float(i) * ix
+				_box(map_root, Vector3(px, 1.1, cz - iz), Vector3(3.2, 2.2, 1.5), wood_c, "Shelf")
+				_detail(Vector3(px, 1.55, cz - iz + 0.85), Vector3(2.8, 0.7, 0.3), Color(0.65, 0.4, 0.2))
+				_detail(Vector3(px, 0.75, cz - iz + 0.85), Vector3(2.8, 0.7, 0.3), Color(0.3, 0.5, 0.55))
+			_box(map_root, Vector3(cx + ix, 0.9, cz + iz * 0.4), Vector3(1.8, 1.8, 3.6), crate_c, "Crate")
+			_box(map_root, Vector3(cx - ix, 0.9, cz + iz * 0.4), Vector3(1.8, 1.8, 3.6), crate_c, "Crate")
+			_barrels(Vector3(cx - 1.2, 0, cz + iz))
+		"lobby":
+			for i in 3:
+				_box(map_root, Vector3(cx - ix, 1.05, cz - iz + float(i) * 1.7), Vector3(1.1, 2.1, 1.5), metal_c, "Locker")
+			_box(map_root, Vector3(cx + ix * 0.6, 0.55, cz + iz), Vector3(3.6, 1.1, 1.5), wood_c, "Bench")
+			_box(map_root, Vector3(cx + ix, 0.8, cz - iz), Vector3(1.7, 1.6, 1.7), crate_c, "Crate")
+			_glow_box(Vector3(cx, 2.9, cz - d * 0.5 + 0.55), Vector3(3.2, 0.5, 0.12), Color(0.95, 0.55, 0.15))
+		"barn":
+			for i in 3:
+				var px := cx - w * 0.32 + float(i) * w * 0.32
+				_box(map_root, Vector3(px, 1.1, cz - iz - 0.6), Vector3(0.35, 2.2, 4.6), wood_c, "Stall")
+				_detail(Vector3(px + w * 0.16, 0.35, cz - iz - 0.6), Vector3(w * 0.28, 0.7, 4.2),
+					Color(0.82, 0.68, 0.32), 0.0, "straw")
+			_cyl(Vector3(cx + ix - 1.0, 1.5, cz + iz - 1.2), 1.6, 3.0, Color(0.82, 0.68, 0.32), "HayBale")
+			_cyl(Vector3(cx - ix + 1.0, 1.5, cz + iz - 1.2), 1.6, 3.0, Color(0.82, 0.68, 0.32), "HayBale")
+			_box(map_root, Vector3(cx + ix, 0.8, cz), Vector3(1.7, 1.6, 4.2), crate_c, "Crate")
+		"house":
+			_box(map_root, Vector3(cx - ix * 0.7, 0.55, cz - iz * 0.5), Vector3(4.2, 1.1, 1.8), Color(0.45, 0.3, 0.35), "Sofa")
+			_box(map_root, Vector3(cx - ix * 0.7, 1.25, cz - iz * 0.5 - 0.75), Vector3(4.2, 0.9, 0.4), Color(0.4, 0.27, 0.32), "SofaBack")
+			_box(map_root, Vector3(cx + ix * 0.65, 0.5, cz + iz * 0.6), Vector3(3.4, 1.0, 2.2), wood_c, "Table")
+			for sgn in [-1.0, 1.0]:
+				_box(map_root, Vector3(cx + ix * 0.65 + sgn * 2.2, 0.5, cz + iz * 0.6), Vector3(0.9, 1.0, 0.9), wood_c, "Chair")
+			_box(map_root, Vector3(cx + ix, 1.1, cz - iz), Vector3(1.5, 2.2, 3.4), wood_c, "Shelf")
+			_glow_box(Vector3(cx - ix * 0.7, 1.5, cz - d * 0.5 + 0.55), Vector3(3.4, 1.9, 0.12), Color(0.35, 0.7, 0.85))
+		"shed":
+			_box(map_root, Vector3(cx, 0.55, cz - iz), Vector3(w * 0.62, 1.1, 1.6), wood_c, "Bench")
+			_detail(Vector3(cx, 1.7, cz - d * 0.5 + 0.55), Vector3(w * 0.55, 1.2, 0.15), Color(0.5, 0.36, 0.22))
+			for i in 4:
+				_detail(Vector3(cx - w * 0.22 + float(i) * w * 0.15, 1.7, cz - d * 0.5 + 0.7),
+					Vector3(0.16, 1.0, 0.16), metal_c)
+			_box(map_root, Vector3(cx - ix, 0.9, cz + iz * 0.4), Vector3(1.8, 1.8, 3.2), crate_c, "Crate")
+			_barrels(Vector3(cx + ix - 1.4, 0, cz + iz))
+		"coop":
+			for i in 3:
+				var px := cx - ix + float(i) * ix
+				_box(map_root, Vector3(px, 0.7, cz - iz), Vector3(2.4, 1.4, 1.4), wood_c, "NestBox")
+				_detail(Vector3(px, 0.45, cz - iz + 0.8), Vector3(1.8, 0.5, 0.3), Color(0.82, 0.68, 0.32), 0.0, "straw")
+			for py in [1.2, 2.0]:
+				_detail(Vector3(cx, py, cz + iz * 0.5), Vector3(w * 0.7, 0.16, 0.16), wood_c)
+			_detail(Vector3(cx, 0.3, cz + iz * 0.5), Vector3(w * 0.7, 0.6, 2.2),
+				Color(0.82, 0.68, 0.32), 0.0, "straw")
+		_:
+			_box(map_root, Vector3(cx - ix, 0.8, cz - iz), Vector3(1.7, 1.6, 1.7), crate_c, "Crate")
+			_box(map_root, Vector3(cx + ix, 0.8, cz + iz), Vector3(1.7, 1.6, 1.7), crate_c, "Crate")
+			_barrels(Vector3(cx + ix - 1.2, 0, cz - iz))
+
+
+# Invisible border walls: tall collision-only boxes aligned with each map's
+# visible perimeter, so wall-runs / grapples / ziplines / jumps from the
+# tallest structures (silo, towers) can never carry the player (or enemies)
+# over the edge and off the map. No mesh is created, so nothing renders.
+# x_wall/z_wall = centre distance of the visible perimeter walls;
+# x_len/z_len = their lengths. Height spans y -5..115, well above every
+# reachable point on every map.
+func _add_invisible_borders(x_wall: float, z_wall: float, x_len: float, z_len: float) -> void:
+	var height := 120.0
+	var cy := 55.0
+	for sgn in [-1.0, 1.0]:
+		for spec in [
+			[Vector3(sgn * x_wall, cy, 0), Vector3(2, height, x_len)],
+			[Vector3(0, cy, sgn * z_wall), Vector3(z_len, height, 2)],
+		]:
+			var body := StaticBody3D.new()
+			body.name = "InvisibleBorder"
+			body.position = spec[0]
+			var col := CollisionShape3D.new()
+			var shape := BoxShape3D.new()
+			shape.size = spec[1]
+			col.shape = shape
+			body.add_child(col)
+			map_root.add_child(body)
+
+func _build_environment() -> void:
+	_sun = DirectionalLight3D.new()
+	_sun.rotation_degrees = Vector3(-50, -30, 0)
+	_sun.shadow_enabled = true
+	_sun.directional_shadow_max_distance = 85.0
+	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	add_child(_sun)
+	var we := WorldEnvironment.new()
+	_env = Environment.new()
+	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	_env.ambient_light_color = Color(0.7, 0.75, 0.8)
+	_env.ambient_light_energy = 0.65
+	_env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	_env.fog_enabled = true
+	_env.fog_density = 0.0035
+	we.environment = _env
+	add_child(we)
+	_apply_sky(0)
+
+# Per-map skyboxes (Logan): procedural sky + sun disc, matched fog /
+# ambient / sun angle per map, plus low-poly clouds and a distant
+# mountain ring outside the borders for depth. Clouds/mountains live
+# in map_root so they rebuild with the map.
+func _apply_sky(map_id: int) -> void:
+	if _env == null:
+		return
+	# [top, horizon, ground, fog, sun colour, sun rotation]
+	var skies := [
+		[Color(0.32, 0.52, 0.72), Color(0.85, 0.72, 0.55), Color(0.42, 0.36, 0.28), Color(0.78, 0.7, 0.58), Color(1.0, 0.9, 0.78), Vector3(-48, -35, 0)],
+		[Color(0.16, 0.42, 0.78), Color(0.72, 0.84, 0.95), Color(0.3, 0.34, 0.4), Color(0.68, 0.8, 0.92), Color(1.0, 0.97, 0.9), Vector3(-58, 25, 0)],
+		[Color(0.3, 0.5, 0.78), Color(0.98, 0.76, 0.5), Color(0.36, 0.42, 0.26), Color(0.9, 0.76, 0.6), Color(1.0, 0.82, 0.6), Vector3(-34, -115, 0)],
+		[Color(0.12, 0.3, 0.42), Color(0.55, 0.72, 0.78), Color(0.24, 0.27, 0.3), Color(0.5, 0.66, 0.72), Color(0.95, 0.9, 0.82), Vector3(-52, 60, 0)],
+	]
+	var sk: Array = skies[clampi(map_id, 0, 3)]
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = sk[0]
+	sky_mat.sky_horizon_color = sk[1]
+	sky_mat.sky_curve = 0.12
+	sky_mat.sky_energy_multiplier = 1.15
+	sky_mat.ground_bottom_color = sk[2]
+	sky_mat.ground_horizon_color = sk[1]
+	sky_mat.ground_curve = 0.08
+	sky_mat.sun_angle_max = 18.0
+	sky_mat.sun_curve = 0.06
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	_env.background_mode = Environment.BG_SKY
+	_env.sky = sky
+	_env.fog_light_color = sk[3]
+	_env.ambient_light_color = (sk[1] as Color).lerp(Color.WHITE, 0.45)
+	if _sun:
+		_sun.light_color = sk[4]
+		_sun.rotation_degrees = sk[5]
+
+func _sky_props(radius: float, mountain_c: Color) -> void:
+	# Distant mountain ring + drifting-look cloud puffs (visual only)
+	for i in 14:
+		var ang := float(i) / 14.0 * TAU + 0.22
+		var dist := radius + 55.0 + _hash2(i, 3, 5) * 45.0
+		var mh := 22.0 + _hash2(i, 7, 5) * 30.0
+		var pos := Vector3(cos(ang) * dist, mh * 0.32, sin(ang) * dist)
+		var mesh := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 1.5
+		cm.bottom_radius = 34.0 + _hash2(i, 9, 5) * 26.0
+		cm.height = mh
+		cm.radial_segments = 7
+		cm.material = _mat(mountain_c, "foliage")
+		mesh.mesh = cm
+		mesh.position = pos
+		mesh.rotation.y = ang
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mesh.extra_cull_margin = 80.0
+		map_root.add_child(mesh)
+	for i in 10:
+		var ang2 := float(i) / 10.0 * TAU + 0.6
+		var dist2 := radius * (0.55 + _hash2(i, 13, 5) * 0.7)
+		var base := Vector3(cos(ang2) * dist2, 62.0 + _hash2(i, 17, 5) * 26.0, sin(ang2) * dist2)
+		for j in 3:
+			var mesh2 := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 6.0 + _hash2(i, j, 5) * 5.0
+			sm.height = sm.radius * 0.72
+			sm.radial_segments = 10
+			sm.rings = 5
+			sm.material = _mat(Color(0.97, 0.98, 1.0, 0.92))
+			mesh2.mesh = sm
+			mesh2.position = base + Vector3(float(j - 1) * 7.0, _hash2(j, i, 5) * 1.6, _hash2(i, j + 4, 5) * 4.0)
+			mesh2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mesh2.extra_cull_margin = 80.0
+			map_root.add_child(mesh2)
+
+func _build_map_rise() -> void:
+	# Original greybox matching Rise's researched layout (reference descriptions
+	# only, no game assets): a long, narrow abandoned reservoir. Two OPEN basins
+	# at the far ends (spawns, hardpoint cage buildings), joined by two long
+	# narrow parallel Titan corridors (north/south) separated by a central spine
+	# of low control buildings (Water Pump / Irrigation / Storage / Pressure /
+	# Central Control). Bridges cross OVER each corridor; a sky bridge runs
+	# along the spine. No tall buildings: small ground rooms, low ceilings.
+	# Towering sheer perimeter walls with a top wall-run ledge; lookout
+	# towers at each end; big open pipes behind each spawn.
+	# (No ziplines on this map — Logan, 2026-12-18.)
+	var ground := Color(0.5, 0.44, 0.33)
+	var concrete := Color(0.58, 0.57, 0.55)
+	var dark := Color(0.32, 0.33, 0.36)
+	var accent := Color(0.72, 0.42, 0.18)
+	var roof := Color(0.44, 0.41, 0.38)
+	var wall_c := Color(0.52, 0.48, 0.41)
+	var pipe_c := Color(0.4, 0.44, 0.47)
+	# Footprint 176 x 64: much longer than wide, like the reservoir
+	_box(map_root, Vector3(0, -0.5, 0), Vector3(180, 1, 68), ground, "Ground")
+	# Towering sheer walls (16 high) + top ledge route around the rim
+	_box(map_root, Vector3(0, 8, -33), Vector3(180, 16, 2), wall_c, "WallN")
+	_box(map_root, Vector3(0, 8, 33), Vector3(180, 16, 2), wall_c, "WallS")
+	_box(map_root, Vector3(-89, 8, 0), Vector3(2, 16, 68), wall_c, "WallW")
+	_box(map_root, Vector3(89, 8, 0), Vector3(2, 16, 68), wall_c, "WallE")
+	_add_invisible_borders(89, 33, 68, 180)
+	_box(map_root, Vector3(0, 12.5, -30.8), Vector3(176, 1, 2.6), roof, "TopLedgeN")
+	_box(map_root, Vector3(0, 12.5, 30.8), Vector3(176, 1, 2.6), roof, "TopLedgeS")
+	# Corridor outer walls: long sheer wall-run faces lining each Titan corridor
+	# (corridors run x -58..58 at z = +/-19, about 13 wide: Titan-narrow)
+	for sz in [-1, 1]:
+		_box(map_root, Vector3(0, 4, sz * 26.5), Vector3(118, 8, 2), wall_c, "CorridorOuterWall")
+	# --- Central spine of low control buildings (z -9..9) ---
+	# Five named-style blocks with pilot gaps between them; roofs at y=6 form
+	# the elevated pilot route. Storage (center) is lower/open with bollards.
+	var spine_x := [-46, -23, 23, 46]
+	for bx in spine_x:
+		# Enterable control buildings: real doors on both corridor
+		# faces, windows, console interior, roof hatch to the
+		# elevated route (stairs/bridges reach the roofs).
+		_building(bx, 0, 18, 6, 18, concrete, "ControlBldg", ["N", "S"], roof, false)
+		_roof_hatch(bx, 0, 18, 18, 6.4, 0.8, roof, "ControlRoof", bx + 5, 5)
+		_box(map_root, Vector3(bx - 4, 7.6, -4), Vector3(5, 1.6, 5), accent, "RoofUnit")
+		_interior_props(bx, 0, 18, 18, "console")
+	# Storage center: enterable, wide doors, shelved interior
+	_building(0, 0, 16, 4.6, 14, concrete, "Storage",
+		[["N", 0, 4.5, 3.4], ["S", 0, 4.5, 3.4]], roof, false)
+	_roof_hatch(0, 0, 16, 14, 5.0, 0.8, roof, "StorageRoof", 4.5, 3.5)
+	_interior_props(0, 0, 16, 14, "storage")
+	for bx in [-6, -3, 0, 3, 6]:
+		for sz in [-1, 1]:
+			_box(map_root, Vector3(bx, 0.6, sz * 10.5), Vector3(0.8, 1.2, 0.8), accent, "Bollard")
+	# Spine gaps between buildings get low pipework cover (pilot ambush spots)
+	for gx in [-34.5, -11.5, 11.5, 34.5]:
+		_box(map_root, Vector3(gx, 1.1, -3), Vector3(4, 2.2, 3), pipe_c, "Pipework")
+		_box(map_root, Vector3(gx, 1.1, 3.5), Vector3(3, 2.2, 2.4), pipe_c, "Pipework2")
+		_box(map_root, Vector3(gx, 2.6, 0), Vector3(2.2, 0.8, 8), pipe_c, "PipeRun")
+	# --- Bridges over each corridor (main fight area) at x = -34, 0, 34 ---
+	for bx in [-34, 0, 34]:
+		for sz in [-1, 1]:
+			_box(map_root, Vector3(bx, 6.2, sz * 19), Vector3(5, 0.8, 17), roof, "CorridorBridge")
+			_box(map_root, Vector3(bx - 2.2, 7.1, sz * 19), Vector3(0.5, 1, 17), dark, "BridgeRail")
+			_box(map_root, Vector3(bx + 2.2, 7.1, sz * 19), Vector3(0.5, 1, 17), dark, "BridgeRail2")
+	# --- Sky bridge: elevated walkway along the spine roofs, end to end ---
+	_box(map_root, Vector3(0, 8.6, 0), Vector3(104, 0.7, 3.6), roof, "SkyBridge")
+	for bx in [-46, -23, 0, 23, 46]:
+		_box(map_root, Vector3(bx, 7.5, 0), Vector3(2, 1.6, 2), dark, "SkyBridgePost")
+	# Stairs from corridor floor to spine roofs beside each control building
+	for bx in spine_x:
+		for sz in [-1, 1]:
+			for i in 6:
+				_box(map_root, Vector3(bx + 10.5 + i * 1.5, 0.5 + i * 0.95, sz * 12), Vector3(1.7, 1 + i * 1.9, 4), concrete, "RoofSteps")
+	# --- Open end basins (x beyond +/-58): spawns + hardpoint cage buildings ---
+	for sx in [-1, 1]:
+		# Cage building (hardpoints A/C): small room, Titan can't enter, openings
+		var cx: float = sx * 72.0
+		# Cage building: fully enterable hardpoint room, doors on the
+		# centre-facing side plus both corridor sides
+		_building(cx, 0, 14, 4.2, 12, concrete, "CageBldg",
+			[["W" if sx > 0 else "E", 3.6, 3.0, 3.2], "N", "S"], roof, true)
+		_interior_props(cx, 0, 14, 12, "storage")
+		# Basin sheds: enterable, door toward the corridor, roof hatch
+		_building(sx * 66, -22, 12, 4, 9, concrete, "BasinShed", ["S", "E" if sx < 0 else "W"], roof, false)
+		_roof_hatch(sx * 66, -22, 12, 9, 4.3, 0.6, roof, "BasinShedRoof", sx * 66 + 3, -20)
+		_interior_props(sx * 66, -22, 12, 9, "shed")
+		_building(sx * 66, 22, 12, 4, 9, concrete, "BasinShed", ["N", "E" if sx < 0 else "W"], roof, false)
+		_roof_hatch(sx * 66, 22, 12, 9, 4.3, 0.6, roof, "BasinShedRoof", sx * 66 + 3, 20)
+		_interior_props(sx * 66, 22, 12, 9, "shed")
+		_box(map_root, Vector3(sx * 60, 1.2, -12), Vector3(3, 2.4, 6), accent, "BasinCover")
+		_box(map_root, Vector3(sx * 60, 1.2, 12), Vector3(3, 2.4, 6), accent, "BasinCover2")
+		# Big open pipes behind spawn (elevated overview spots)
+		for pz in [-14, 0, 14]:
+			_box(map_root, Vector3(sx * 84, 7, pz), Vector3(8, 0.8, 5), pipe_c, "SpawnPipeFloor")
+			_box(map_root, Vector3(sx * 84, 9.5, pz - 2.5), Vector3(8, 4.2, 0.7), pipe_c, "SpawnPipeSide")
+			_box(map_root, Vector3(sx * 84, 9.5, pz + 2.5), Vector3(8, 4.2, 0.7), pipe_c, "SpawnPipeSide2")
+			_box(map_root, Vector3(sx * 84, 11.8, pz), Vector3(8, 0.8, 5.7), pipe_c, "SpawnPipeTop")
+		# Lookout tower in basin: hollow, door at the base, platform
+		# hatch on top (no zipline on Greybox)
+		_building(sx * 62, 0, 3.8, 12, 3.8, dark, "ZipTower",
+			[["S", 0, 1.7, 3.0], ["N", 0, 1.7, 3.0]], roof, false, false)
+		_roof_hatch(sx * 62, 0, 7, 7, 12.4, 0.8, roof, "ZipPlatform", sx * 62, 0, 3.0)
+		# Steps up basin shed roofs
+		for sz in [-1, 1]:
+			for i in 3:
+				_box(map_root, Vector3(sx * (58.5 - i * 1.6), 0.5 + i * 0.9, sz * 22), Vector3(1.8, 1 + i * 1.8, 4), concrete, "ShedSteps")
+	# Corridor Titan cover: sparse blocks down each long lane (long sightlines)
+	for cx in [-50, -17, 17, 50]:
+		for sz in [-1, 1]:
+			_box(map_root, Vector3(cx, 1.6, sz * 19), Vector3(5, 3.2, 3.5), accent, "CorridorCover")
+	# Wall-run kick walls inside corridors: short angled-feel blocks to bounce
+	# between spine and outer wall without touching ground
+	for cx in [-40, -6, 6, 40]:
+		for sz in [-1, 1]:
+			_box(map_root, Vector3(cx, 3.4, sz * 22.5), Vector3(10, 4.4, 1.2), dark, "KickWall")
+	# Crates
+	var crates := [Vector3(-72, 1, -16), Vector3(72, 1, 16), Vector3(-28, 1, 19), Vector3(28, 1, -19),
+		Vector3(-62, 1, 8), Vector3(62, 1, -8), Vector3(0, 5.8, 0), Vector3(-46, 7.8, 4)]
+	for c in crates:
+		_box(map_root, c, Vector3(2.4, 2, 2.4), accent, "Crate")
+	_detail_greybox()
+	_sky_props(95.0, Color(0.45, 0.42, 0.4))
+
+
+# --- Map dispatch / helpers ---
+func _build_map() -> void:
+	var want := 3 if dev_mode else clampi(int(settings.get("map", 0)), 0, 2)
+	built_map = want
+	ziplines.clear()
+	nav_extra_points.clear()
+	nav_built = false
+	nav_nodes.clear()
+	nav_edges.clear()
+	for c in map_root.get_children():
+		map_root.remove_child(c)
+		c.queue_free()
+	match want:
+		1: _build_map_vertical()
+		2: _build_map_homestead()
+		3: _build_map_dev()
+		_:
+			player_spawn = Vector3(-78, 2, 0)
+			player_yaw = -PI / 2.0
+			enemy_spawns = RISE_SPAWNS.duplicate()
+			cover_points = []
+			_build_map_rise()
+	_apply_sky(want)
+	_optimize_map()
+
+# --- Performance: merge the static map into chunked meshes ---
+# A detailed map is 600-1400 individual MeshInstance3D + 250-600
+# StaticBody3D nodes: that many draw calls / scene-tree nodes is
+# what makes low-end phones chug, not triangle count. After
+# building, (1) capture minimap footprints, (2) merge every static
+# mesh into one ArrayMesh per (36 m spatial chunk x material x
+# shadow flag) so frustum culling still drops off-screen chunks,
+# (3) move all collision shapes onto ONE StaticBody3D. Visuals,
+# textures (world-triplanar), collision and nav are unchanged.
+func _optimize_map() -> void:
+	_capture_minimap_rects()
+	var meshes: Array = []
+	var stack: Array = [map_root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
+			meshes.append(n)
+		for c in n.get_children():
+			stack.append(c)
+	var groups := {}  # key -> {tool, mat, shadow}
+	for mi_v in meshes:
+		var mi := mi_v as MeshInstance3D
+		var aabb: AABB = mi.global_transform * mi.get_aabb()
+		var centre := aabb.get_center()
+		var big := maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) > 42.0
+		# Tiny trim never needs to cast into the shadow map.
+		var shadow: bool = mi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF \
+			and maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) >= 0.6
+		# Shadow casters merge per 48 m chunk (frustum + shadow
+		# culling); non-shadow detail merges per material only --
+		# it is vertex-cheap and chunking it just multiplies draws.
+		var chunk := "big" if big else ("%d,%d" % [int(floor(centre.x / 48.0)), int(floor(centre.z / 48.0))] if shadow else "detail")
+		for surf in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_surface_override_material(surf)
+			if mat == null:
+				mat = mi.mesh.surface_get_material(surf)
+			var key := chunk + "|" + str(mat.get_instance_id() if mat else 0) + "|" + str(shadow)
+			if not groups.has(key):
+				var tool := SurfaceTool.new()
+				tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+				if mat:
+					tool.set_material(mat)
+				groups[key] = {"tool": tool, "shadow": shadow}
+			(groups[key]["tool"] as SurfaceTool).append_from(mi.mesh, surf, mi.global_transform)
+	for mi_v in meshes:
+		(mi_v as Node).queue_free()
+	var merged_root := Node3D.new()
+	merged_root.name = "MergedMap"
+	map_root.add_child(merged_root)
+	for key in groups.keys():
+		var tool: SurfaceTool = groups[key]["tool"]
+		var committed := tool.commit()
+		if committed == null:
+			continue
+		var out := MeshInstance3D.new()
+		out.mesh = committed
+		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if groups[key]["shadow"] \
+			else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		merged_root.add_child(out)
+	# One collision body for the whole map.
+	var bodies: Array = []
+	stack = [map_root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is StaticBody3D:
+			bodies.append(n)
+		for c in n.get_children():
+			stack.append(c)
+	if not bodies.is_empty():
+		var col_body := StaticBody3D.new()
+		col_body.name = "MapCollision"
+		map_root.add_child(col_body)
+		for b_v in bodies:
+			var b := b_v as StaticBody3D
+			for c in b.get_children():
+				if c is CollisionShape3D:
+					var gt: Transform3D = (c as Node3D).global_transform
+					b.remove_child(c)
+					col_body.add_child(c)
+					(c as Node3D).transform = gt
+			b.queue_free()
+
+func _capture_minimap_rects() -> void:
+	minimap_rects = []
+	for n in map_root.get_children():
+		if not (n is StaticBody3D) or n.get_child_count() == 0:
+			continue
+		if n.name in ["Ground", "Perimeter", "InvisibleBorder", "DirtRoad", "DirtRoad2"]:
+			continue
+		var mi := n.get_child(0) as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var pos: Vector3 = (n as Node3D).position
+		if pos.y > 26.0:
+			continue
+		var col := Color(0.62, 0.66, 0.7, 0.95)
+		if mi.mesh is BoxMesh:
+			var sz: Vector3 = (mi.mesh as BoxMesh).size
+			if sz.y < 0.7 or (minf(sz.x, sz.z) < 1.6 and maxf(sz.x, sz.z) < 3.0):
+				continue
+			var mat := (mi.mesh as BoxMesh).material as StandardMaterial3D
+			if mat:
+				col = mat.albedo_color.lightened(0.12)
+				col.a = 0.95
+			minimap_rects.append([Rect2(pos.x - sz.x * 0.5, pos.z - sz.z * 0.5, sz.x, sz.z), col])
+		elif mi.mesh is CylinderMesh:
+			var r: float = (mi.mesh as CylinderMesh).bottom_radius
+			if r < 1.0:
+				continue
+			minimap_rects.append([Rect2(pos.x - r, pos.z - r, r * 2, r * 2), col])
+
+func _cyl(pos: Vector3, radius: float, height: float, color: Color, name := "Cyl") -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = name
+	body.position = pos
+	var mesh := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = radius
+	cm.bottom_radius = radius
+	cm.height = height
+	cm.radial_segments = 18
+	cm.material = _mat(color, _tex_kind(name, color, Vector3(radius * 2, height, radius * 2)))
+	mesh.mesh = cm
+	body.add_child(mesh)
+	var col := CollisionShape3D.new()
+	var shape := CylinderShape3D.new()
+	shape.radius = radius
+	shape.height = height
+	col.shape = shape
+	body.add_child(col)
+	map_root.add_child(body)
+	return body
+
+func _cone(pos: Vector3, radius: float, height: float, color: Color) -> void:
+	var mesh := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.2
+	cm.bottom_radius = radius
+	cm.height = height
+	cm.radial_segments = 18
+	cm.material = _mat(color, "foliage" if color.g > color.r + 0.08 else "shingle")
+	mesh.mesh = cm
+	mesh.position = pos
+	map_root.add_child(mesh)
+
+func _beam(a: Vector3, b: Vector3, thick: float, color: Color) -> void:
+	var mesh := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(thick, thick, a.distance_to(b))
+	bm.material = _mat(color)
+	mesh.mesh = bm
+	mesh.position = (a + b) * 0.5
+	map_root.add_child(mesh)
+	var up := Vector3.RIGHT if absf((b - a).normalized().y) > 0.95 else Vector3.UP
+	mesh.look_at(b, up)
+
+func _visual_box(pos: Vector3, size: Vector3, color: Color) -> void:
+	var mesh := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _mat(color)
+	mesh.mesh = bm
+	mesh.position = pos
+	map_root.add_child(mesh)
+
+func _zipline(a: Vector3, b: Vector3, bidirectional := false) -> void:
+	_beam(a, b, 0.07, Color(0.15, 0.16, 0.18))
+	# Anchors are visual only: a solid cube at the line end sits
+	# right where the rider's head arrives and deflects them off.
+	_visual_box(a + Vector3(0, -0.5, 0), Vector3(0.5, 1.0, 0.5), Color(0.95, 0.55, 0.15))
+	_visual_box(b + Vector3(0, -0.5, 0), Vector3(0.5, 1.0, 0.5), Color(0.95, 0.55, 0.15))
+	ziplines.append([a, b, bidirectional])
+
+func _stairs(base: Vector3, dir: Vector3, steps: int, width: float, color: Color) -> void:
+	for i in steps:
+		var p := base + dir * (float(i) * 1.5) + Vector3(0, 0.45 + float(i) * 0.9, 0)
+		var sz := Vector3(width, 0.9 + float(i) * 1.8, 1.7) if absf(dir.z) > 0.5 else Vector3(1.7, 0.9 + float(i) * 1.8, width)
+		_box(map_root, p, sz, color, "Stairs")
+
+# Verticality: towers of staggered heights, wall-run walls, bridges,
+# rideable ziplines (jump near a line to grab, jump again to drop).
+func _build_map_vertical() -> void:
+	player_spawn = Vector3(-52, 2, 52)
+	player_yaw = -PI / 4.0
+	enemy_spawns = [Vector3(48, 1, -48), Vector3(-48, 1, -48), Vector3(48, 1, 48), Vector3(0, 1, -52),
+		Vector3(-52, 1, 0), Vector3(52, 1, 0), Vector3(24, 1, 24), Vector3(-24, 1, -24)]
+	cover_points = []
+	var ground := Color(0.42, 0.46, 0.5)
+	var concrete := Color(0.58, 0.57, 0.55)
+	var dark := Color(0.3, 0.32, 0.36)
+	var accent := Color(0.95, 0.55, 0.15)
+	var roof := Color(0.4, 0.42, 0.46)
+	_box(map_root, Vector3(0, -0.5, 0), Vector3(124, 1, 124), ground, "Ground")
+	for s in [-1, 1]:
+		_box(map_root, Vector3(0, 10, s * 61), Vector3(124, 20, 2), dark, "Perimeter")
+		_box(map_root, Vector3(s * 61, 10, 0), Vector3(2, 20, 124), dark, "Perimeter")
+	_add_invisible_borders(61, 61, 124, 124)
+	# Towers: [x, z, height, footprint]
+	var towers := [[-40, -40, 26, 14], [40, -40, 20, 14], [-40, 40, 20, 14], [40, 40, 26, 14],
+		[0, 0, 32, 16], [-40, 0, 14, 12], [40, 0, 14, 12], [0, -40, 16, 12], [0, 40, 16, 12]]
+	for tw in towers:
+		var h := float(tw[2])
+		var half0 := float(tw[3]) * 0.5
+		# Enterable tower: hollow atrium, doors on the centre-facing
+		# sides, lobby dressing, interior zipline from the lobby up
+		# through a roof hatch. Roof flush with walls (no overhangs).
+		var door_x := "W" if float(tw[0]) > 0 else "E"
+		var door_z := "N" if float(tw[1]) > 0 else "S"
+		if float(tw[0]) == 0.0 and float(tw[1]) == 0.0:
+			door_x = "E"
+			door_z = "S"
+		_building(float(tw[0]), float(tw[1]), float(tw[3]), h, float(tw[3]),
+			concrete, "Tower", [door_x, door_z], roof, false)
+		_roof_hatch(float(tw[0]), float(tw[1]), float(tw[3]), float(tw[3]),
+			h + 0.4, 0.8, roof, "TowerRoof",
+			float(tw[0]) + half0 - 2.6, float(tw[1]) + half0 - 2.6)
+		_box(map_root, Vector3(tw[0], h + 1.6, tw[1]), Vector3(3, 1.6, 3), accent, "RoofUnit")
+		_interior_props(float(tw[0]), float(tw[1]), float(tw[3]), float(tw[3]), "lobby")
+		# Interior light strips up the atrium + balcony ledges
+		for ly in range(7, int(h) - 2, 7):
+			_glow_box(Vector3(float(tw[0]) - half0 + 0.55, float(ly), float(tw[1])),
+				Vector3(0.14, 2.6, 0.5), Color(0.45, 0.85, 0.95))
+			_box(map_root, Vector3(float(tw[0]) - half0 + 1.6, float(ly) - 2.6, float(tw[1]) - half0 * 0.4),
+				Vector3(3.0, 0.4, float(tw[3]) * 0.42), roof, "Balcony")
+		_zipline(Vector3(float(tw[0]) - half0 + 2.6, 2.4, float(tw[1]) - half0 + 2.6),
+			Vector3(float(tw[0]) + half0 - 2.6, h + 3.2, float(tw[1]) + half0 - 2.6), true)
+		# Zipline from the floor up to the roof of every building,
+		# anchored on a ground post out from the outward face, ending
+		# at a post on the roof edge. Bidirectional: grab at the
+		# bottom to ride up, grab at the top to ride back down.
+		var dir2 := Vector2(signf(float(tw[0])), signf(float(tw[1])))
+		if dir2 == Vector2.ZERO:
+			dir2 = Vector2(1, -1)
+		dir2 = dir2.normalized()
+		var half := float(tw[3]) * 0.5
+		var ground_d := half + clampf(h * 0.55, 10.0, 18.0)
+		var gpos := Vector3(tw[0] + dir2.x * ground_d, 2.4, tw[1] + dir2.y * ground_d)
+		# Top anchor hangs out past the roof edge on a short arm, so a
+		# rider coming up clears the wall/roof corner instead of
+		# snagging on it, then pops up and lands on the roof.
+		var tpos := Vector3(tw[0] + dir2.x * (half + 2.5), h + 3.4, tw[1] + dir2.y * (half + 2.5))
+		var post_top := Vector3(tw[0] + dir2.x * (half - 0.6), h + 3.4, tw[1] + dir2.y * (half - 0.6))
+		# Posts offset sideways so they are not in the rider's path.
+		var perp := Vector3(-dir2.y, 0, dir2.x)
+		_box(map_root, Vector3(gpos.x, 1.2, gpos.z) + perp * 0.9, Vector3(0.5, 2.4, 0.5), dark, "ZipPost")
+		_box(map_root, Vector3(post_top.x, h + 2.1, post_top.z) + perp * 1.2, Vector3(0.5, 2.6, 0.5), dark, "ZipPost")
+		_beam(post_top + perp * 1.2, tpos, 0.18, dark)
+		_zipline(gpos, tpos, true)
+	# Bridges between tower roofs
+	_box(map_root, Vector3(-20, 20.4, -40), Vector3(28, 0.7, 4), roof, "Bridge")
+	_box(map_root, Vector3(20, 20.4, 40), Vector3(28, 0.7, 4), roof, "Bridge")
+	_box(map_root, Vector3(0, 16.4, -20), Vector3(4, 0.7, 28), roof, "Bridge")
+	_box(map_root, Vector3(0, 16.4, 20), Vector3(4, 0.7, 28), roof, "Bridge")
+	# Long parallel wall-run walls at ground level
+	for s in [-1, 1]:
+		_box(map_root, Vector3(s * 20, 4, -14), Vector3(1.2, 8, 44), dark, "WallRunWall")
+		_box(map_root, Vector3(s * 20, 4, 20), Vector3(1.2, 8, 32), dark, "WallRunWall")
+		_box(map_root, Vector3(-14, 4, s * 20), Vector3(32, 8, 1.2), dark, "WallRunWall")
+		_box(map_root, Vector3(20, 4, s * 20), Vector3(32, 8, 1.2), dark, "WallRunWall")
+	# Ground cover blocks
+	for p in [Vector3(-24, 1.5, 24), Vector3(24, 1.5, -24), Vector3(-24, 1.5, -8), Vector3(24, 1.5, 8), Vector3(8, 1.5, 32), Vector3(-8, 1.5, -32)]:
+		_box(map_root, p, Vector3(5, 3, 3), accent, "Cover")
+		cover_points.append(p + Vector3(3.6, -0.5, 0))
+		cover_points.append(p + Vector3(-3.6, -0.5, 0))
+		cover_points.append(p + Vector3(0, -0.5, 2.8))
+		cover_points.append(p + Vector3(0, -0.5, -2.8))
+	_stairs(Vector3(-52, 0, 0), Vector3(1, 0, 0), 8, 5, concrete)
+	_stairs(Vector3(52, 0, 0), Vector3(-1, 0, 0), 8, 5, concrete)
+	# Ziplines tower-to-tower and centre-out
+	_zipline(Vector3(0, 33.5, 0), Vector3(-40, 27.5, -40))
+	_zipline(Vector3(0, 33.5, 0), Vector3(40, 27.5, 40))
+	_zipline(Vector3(-40, 27.5, -40), Vector3(40, 21.5, -40))
+	_zipline(Vector3(40, 27.5, 40), Vector3(-40, 21.5, 40))
+	_zipline(Vector3(0, 33.5, 0), Vector3(0, 17.5, -40))
+	_zipline(Vector3(0, 33.5, 0), Vector3(0, 17.5, 40))
+	_detail_vertical()
+	_sky_props(70.0, Color(0.36, 0.44, 0.55))
+
+# Hollow silo: ring of tangent wall segments, base door on the south
+# face, top opening on the south face onto the platform ring.
+func _silo(cx: float, cz: float, color: Color, roof: Color) -> void:
+	var radius := 6.0
+	var segs := 16
+	for band in [[0.0, 34.0], [34.0, 38.0]]:
+		var y0 := float(band[0])
+		var y1 := float(band[1])
+		for i in segs:
+			var ang := float(i) / float(segs) * TAU
+			var dir := Vector3(sin(ang), 0, cos(ang))
+			# South segment (dir +Z, i=0): door gap low, exit gap high
+			if i == 0:
+				if y0 == 0.0:
+					# Lintel over the door + door frame
+					_box(map_root, Vector3(cx, (3.4 + y1) * 0.5, cz + radius),
+						Vector3(2.6, y1 - 3.4, 0.5), color, "Silo")
+					_detail(Vector3(cx - 1.45, 1.7, cz + radius), Vector3(0.3, 3.4, 0.7), Color(0.2, 0.21, 0.24))
+					_detail(Vector3(cx + 1.45, 1.7, cz + radius), Vector3(0.3, 3.4, 0.7), Color(0.2, 0.21, 0.24))
+					_detail(Vector3(cx, 3.55, cz + radius), Vector3(3.2, 0.3, 0.7), Color(0.2, 0.21, 0.24))
+				continue
+			var seg_w := 2.0 * PI * radius / float(segs) + 0.25
+			var body := _box(map_root, Vector3(cx, (y0 + y1) * 0.5, cz) + dir * radius,
+				Vector3(seg_w, y1 - y0, 0.5), color, "Silo")
+			body.rotation.y = ang
+	_cone(Vector3(cx, 41, cz), 6.6, 6.0, roof)
+	_cyl(Vector3(cx, 38.4, cz), 7.4, 0.8, roof, "SiloPlatform")
+	for i in 6:
+		_box(map_root, Vector3(cx + (7.2 if i % 2 == 0 else -7.2), 5.0 + float(i) * 6.0, cz),
+			Vector3(2.6, 0.6, 5), roof, "SiloLedge")
+	_detail(Vector3(cx, 0.05, cz), Vector3(11, 0.1, 11), color.darkened(0.45), 0.0, "floor")
+	# Grain piles + crates inside, zipline up and out the top opening
+	_cone(Vector3(cx - 2.5, 1.1, cz - 2.5), 2.6, 2.2, Color(0.82, 0.68, 0.32))
+	_cone(Vector3(cx + 2.8, 0.9, cz - 1.5), 2.1, 1.8, Color(0.78, 0.62, 0.3))
+	_box(map_root, Vector3(cx - 3.6, 0.8, cz + 2.6), Vector3(1.7, 1.6, 1.7),
+		Color(0.72, 0.5, 0.28), "Crate")
+	_zipline(Vector3(cx, 2.4, cz + 2.0), Vector3(cx, 37.6, cz + 8.6), true)
+	nav_extra_points.append(Vector3(cx, 1, cz))
+	nav_extra_points.append(Vector3(cx, 1, cz + radius + 2.4))
+	nav_extra_points.append(Vector3(cx, 1, cz + radius - 2.4))
+
+# Homestead: large open farm, tall silo, barn, farmhouse, fences, hay.
+func _build_map_homestead() -> void:
+	player_spawn = Vector3(-78, 2, 54)
+	player_yaw = -PI / 2.0
+	enemy_spawns = [Vector3(70, 1, -50), Vector3(40, 1, 40), Vector3(-40, 1, -44), Vector3(72, 1, 30),
+		Vector3(0, 1, -56), Vector3(-64, 1, -20), Vector3(24, 1, -24), Vector3(-16, 1, 28)]
+	cover_points = []
+	var grass := Color(0.36, 0.52, 0.28)
+	var dirt := Color(0.55, 0.44, 0.3)
+	var barn_c := Color(0.62, 0.24, 0.18)
+	var wood := Color(0.52, 0.38, 0.24)
+	var roof := Color(0.36, 0.34, 0.36)
+	var white := Color(0.85, 0.83, 0.78)
+	var silo_c := Color(0.72, 0.74, 0.76)
+	_box(map_root, Vector3(0, -0.5, 0), Vector3(180, 1, 140), grass, "Ground")
+	_box(map_root, Vector3(0, 0.02, 0), Vector3(180, 0.08, 9), dirt, "DirtRoad")
+	_box(map_root, Vector3(-30, 0.02, 0), Vector3(9, 0.08, 140), dirt, "DirtRoad2")
+	for s in [-1, 1]:
+		_box(map_root, Vector3(0, 3, s * 69), Vector3(180, 6, 2), wood, "Perimeter")
+		_box(map_root, Vector3(s * 89, 3, 0), Vector3(2, 6, 140), wood, "Perimeter")
+	_add_invisible_borders(89, 69, 140, 180)
+	# Tall silo: hollow ring of wall segments with a base door, an
+	# interior zipline to a top opening onto the platform, cone cap
+	_silo(34, -34, silo_c, roof)
+	_zipline(Vector3(34, 39.5, -34), Vector3(-18, 13.5, -18))
+	# Barn: enterable, big south doors, loft floor + interior stairs.
+	# Roof slabs flush with the walls: no overhang (Logan).
+	_building(-18, -34, 30, 10, 20, barn_c, "Barn",
+		[["S", 0, 9, 6.5], "N", "E", "W"], roof, false)
+	# Roof attached to the walls (wall top y=10): eave slabs sit ON
+	# the walls (bottom y=10), raised centre slab sits on them
+	# (bottom y=11) -- gambrel step, no floating gap (Logan).
+	_box(map_root, Vector3(-18, 10.5, -39), Vector3(30, 1, 10), roof, "BarnRoof")
+	_box(map_root, Vector3(-18, 10.5, -29), Vector3(30, 1, 10), roof, "BarnRoof")
+	_box(map_root, Vector3(-18, 11.5, -34), Vector3(30, 1, 8), roof, "BarnRoofTop")
+	for gx in [-32.7, -3.3]:
+		_box(map_root, Vector3(gx, 10.5, -34), Vector3(0.6, 1.0, 20), barn_c, "BarnGable")
+		_box(map_root, Vector3(gx, 11.5, -34), Vector3(0.6, 1.0, 8), barn_c, "BarnGable")
+	# Loft floor over the north half + stairs up inside the west wall
+	_box(map_root, Vector3(-18, 6.1, -39), Vector3(29, 0.5, 9.5), wood, "BarnLoft")
+	_stairs(Vector3(-30, 0, -27), Vector3(0, 0, -1), 7, 3.5, wood)
+	_detail(Vector3(-18, 7.0, -34.2), Vector3(29, 0.16, 0.16), wood)
+	_interior_props(-18, -34, 30, 20, "barn")
+	_cyl(Vector3(-26, 7.6, -40), 1.6, 3.0, Color(0.82, 0.68, 0.32), "HayBale")
+	_cyl(Vector3(-10, 7.6, -40), 1.6, 3.0, Color(0.82, 0.68, 0.32), "HayBale")
+	_stairs(Vector3(-38, 0, -34), Vector3(1, 0, 0), 10, 5, wood)
+	# Farmhouse: enterable, rooms downstairs, upper floor + stairs
+	_building(-52, 30, 22, 8, 16, white, "Farmhouse", ["S", "N"], roof, false)
+	_box(map_root, Vector3(-52, 9.2, 26), Vector3(24, 1, 10), roof, "HouseRoof")
+	_box(map_root, Vector3(-52, 9.2, 34), Vector3(24, 1, 10), roof, "HouseRoof")
+	_box(map_root, Vector3(-52, 10.6, 30), Vector3(24, 1, 6), roof, "HouseRoofTop")
+	for gx in [-62.7, -41.3]:
+		_box(map_root, Vector3(gx, 9.0, 30), Vector3(0.6, 2.2, 10), white, "HouseGable")
+	# Interior partition with a doorway gap + upper floor (stairwell
+	# opening over the east strip) + stairs
+	_wall(-47, 30, 15, 4.2, 0.35, false, white.darkened(0.12), "HouseWall",
+		[[2.5, 2.2, 0.0, 3.0]], 0.0)
+	_box(map_root, Vector3(-55.5, 4.35, 30), Vector3(15, 0.5, 15.2), wood, "HouseFloor")
+	_stairs(Vector3(-44, 0, 36), Vector3(0, 0, -1), 5, 3.2, wood)
+	_box(map_root, Vector3(-58, 5.1, 26), Vector3(4.4, 1.0, 2.4), Color(0.55, 0.45, 0.6), "Bed")
+	_box(map_root, Vector3(-58, 5.1, 34), Vector3(4.4, 1.0, 2.4), Color(0.4, 0.55, 0.5), "Bed")
+	_box(map_root, Vector3(-50, 5.2, 30), Vector3(2.2, 1.2, 3.4), wood, "Shelf")
+	_interior_props(-52, 30, 22, 16, "house")
+	_box(map_root, Vector3(-52, 2.6, 40), Vector3(20, 0.7, 5), wood, "Porch")
+	_box(map_root, Vector3(-52, 5.6, 40.5), Vector3(21, 0.5, 6), roof, "PorchRoof")
+	for px in [-60, -44]:
+		_box(map_root, Vector3(px, 1.3, 42), Vector3(0.6, 2.6, 0.6), wood, "PorchPost")
+		_box(map_root, Vector3(px, 4.2, 42), Vector3(0.6, 2.6, 0.6), wood, "PorchPost")
+	# Shed + coop: enterable, flush roofs, dressed interiors
+	_building(58, 34, 16, 5, 12, wood, "Shed", ["S", "W"], roof, true)
+	_interior_props(58, 34, 16, 12, "shed")
+	_building(64, -8, 12, 4.5, 9, barn_c, "Coop", ["S", "E"], roof, true)
+	_interior_props(64, -8, 12, 9, "coop")
+	for lx in [-3.0, 3.0]:
+		for lz in [-3.0, 3.0]:
+			_box(map_root, Vector3(-64 + lx, 9, -44 + lz), Vector3(0.7, 18, 0.7), wood, "WindmillLeg")
+	_box(map_root, Vector3(-64, 18.4, -44), Vector3(9, 0.8, 9), roof, "WindmillPlatform")
+	_zipline(Vector3(-64, 19.5, -44), Vector3(-18, 13.5, -34))
+	# Fences (wall-run / cover lines) with gaps
+	for fx in [-60, -36, 12, 36, 60]:
+		_box(map_root, Vector3(fx, 1.1, 14), Vector3(18, 2.2, 0.5), wood, "Fence")
+		_box(map_root, Vector3(fx, 1.1, -14), Vector3(18, 2.2, 0.5), wood, "Fence")
+	for fz in [-44, -22, 22, 44]:
+		_box(map_root, Vector3(8, 1.1, fz), Vector3(0.5, 2.2, 16), wood, "Fence")
+	# Hay bales + crates + tractor-ish block
+	for p in [Vector3(-8, 1.6, 34), Vector3(18, 1.6, 44), Vector3(48, 1.6, 8), Vector3(-44, 1.6, -12),
+			Vector3(6, 1.6, -40), Vector3(70, 1.6, -34), Vector3(-70, 1.6, 8), Vector3(28, 1.6, 22)]:
+		_cyl(p, 1.7, 3.2, Color(0.82, 0.68, 0.32), "HayBale")
+		cover_points.append(p + Vector3(2.8, -0.6, 0))
+		cover_points.append(p + Vector3(-2.8, -0.6, 0))
+		cover_points.append(p + Vector3(0, -0.6, 2.8))
+		cover_points.append(p + Vector3(0, -0.6, -2.8))
+	_box(map_root, Vector3(44, 1.4, 52), Vector3(7, 2.8, 3.4), Color(0.25, 0.5, 0.25), "Tractor")
+	_box(map_root, Vector3(42, 3.6, 52), Vector3(3, 2.2, 3), Color(0.2, 0.22, 0.24), "TractorCab")
+	for p in [Vector3(-18, 1, -20), Vector3(34, 1, -24), Vector3(-52, 1, 20), Vector3(58, 1, 26)]:
+		cover_points.append(p)
+	_detail_homestead()
+	_sky_props(100.0, Color(0.4, 0.5, 0.42))
+
+# --- Map detail pass (Logan: more detailed maps, keep performance) ---
+# All detail is visual-only (no collision bodies), materials are
+# cached/shared via _mat, and node counts stay modest (~150/map),
+# so nav, movement and frame cost are basically unchanged.
+func _detail(pos: Vector3, size: Vector3, color: Color, rot_y := 0.0, kind := "") -> void:
+	var mesh := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	if kind == "" and maxf(size.x, maxf(size.y, size.z)) >= 5.0 and color.a > 0.9:
+		kind = _tex_kind("detail", color, size)
+	bm.material = _mat(color, kind)
+	mesh.mesh = bm
+	mesh.position = pos
+	mesh.rotation.y = rot_y
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mesh.extra_cull_margin = 1.0
+	map_root.add_child(mesh)
+
+func _detail_rot(pos: Vector3, size: Vector3, color: Color, rot: Vector3) -> void:
+	var mesh := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _mat(color)
+	mesh.mesh = bm
+	mesh.position = pos
+	mesh.rotation = rot
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mesh.extra_cull_margin = 1.0
+	map_root.add_child(mesh)
+
+func _detail_cyl(pos: Vector3, radius: float, height: float, color: Color) -> void:
+	var mesh := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = radius
+	cm.bottom_radius = radius
+	cm.height = height
+	cm.radial_segments = 12
+	cm.material = _mat(color)
+	mesh.mesh = cm
+	mesh.position = pos
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mesh.extra_cull_margin = 1.0
+	map_root.add_child(mesh)
+
+func _sign(text: String, pos: Vector3, rot_y: float, color: Color, font := 96) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.font_size = font
+	l.pixel_size = 0.012
+	l.modulate = color
+	l.outline_size = 8
+	l.outline_modulate = Color(0.08, 0.09, 0.1)
+	l.position = pos
+	l.rotation.y = rot_y
+	l.no_depth_test = false
+	map_root.add_child(l)
+
+func _lamp(pos: Vector3, height := 5.0) -> void:
+	_detail(pos + Vector3(0, height * 0.5, 0), Vector3(0.22, height, 0.22), Color(0.22, 0.24, 0.27))
+	_detail(pos + Vector3(0, height + 0.15, 0), Vector3(0.7, 0.3, 0.7), Color(1.0, 0.85, 0.45))
+
+func _tree(pos: Vector3, s := 1.0) -> void:
+	_detail_cyl(pos + Vector3(0, 1.1 * s, 0), 0.28 * s, 2.2 * s, Color(0.4, 0.3, 0.2))
+	_cone(pos + Vector3(0, 3.6 * s, 0), 1.9 * s, 3.6 * s, Color(0.22, 0.42, 0.24))
+	_cone(pos + Vector3(0, 5.4 * s, 0), 1.3 * s, 2.6 * s, Color(0.27, 0.5, 0.28))
+
+func _barrels(base: Vector3) -> void:
+	var cols := [Color(0.2, 0.4, 0.65), Color(0.7, 0.35, 0.15), Color(0.35, 0.38, 0.4)]
+	for i in 3:
+		_detail_cyl(base + Vector3(float(i) * 1.05, 0.55, float(i % 2) * 0.7), 0.45, 1.1, cols[i])
+
+func _detail_greybox() -> void:
+	var glass := Color(0.16, 0.3, 0.38)
+	var stripe := Color(0.9, 0.5, 0.16)
+	var pale := Color(0.82, 0.8, 0.74)
+	# Corridor centre dashes + edge lines
+	for i in range(-5, 6):
+		for sz in [-1, 1]:
+			_detail(Vector3(float(i) * 10.0, 0.06, sz * 19), Vector3(5.5, 0.1, 0.55),
+				stripe if i % 2 == 0 else pale)
+	for sz in [-1, 1]:
+		_detail(Vector3(0, 0.05, sz * 13.2), Vector3(118, 0.09, 0.4), pale)
+		_detail(Vector3(0, 13.9, sz * 31.9), Vector3(176, 0.7, 0.2), stripe)
+		for i in range(-5, 6):
+			_detail(Vector3(float(i) * 16.0, 8, sz * 31.9), Vector3(0.7, 16, 0.2), Color(0.42, 0.39, 0.34))
+	# Spine buildings: window strips, accent band, roof vents/antennas, signs
+	var names := ["PUMP", "IRRIGATION", "PRESSURE", "CONTROL"]
+	var spine_x := [-46, -23, 23, 46]
+	for bi in spine_x.size():
+		var bx: float = spine_x[bi]
+		for sz in [-1, 1]:
+			_detail(Vector3(bx, 4.4, sz * 9.06), Vector3(13, 1.5, 0.15), glass)
+			_detail(Vector3(bx, 5.65, sz * 9.06), Vector3(18, 0.4, 0.15), stripe)
+			_sign(names[bi], Vector3(bx, 3.85, sz * 9.25), 0.0 if sz > 0 else PI, pale, 80)
+		_detail_cyl(Vector3(bx + 5, 7.3, 4), 0.9, 1.4, Color(0.45, 0.48, 0.5))
+		_detail(Vector3(bx - 7, 9.2, -6), Vector3(0.16, 4.4, 0.16), Color(0.25, 0.27, 0.3))
+		_detail(Vector3(bx - 7, 11.5, -6), Vector3(0.4, 0.4, 0.4), Color(0.9, 0.2, 0.15))
+	for sz in [-1, 1]:
+		_sign("STORAGE", Vector3(0, 4.05, sz * 7.25), 0.0 if sz > 0 else PI, pale, 72)
+		_detail(Vector3(0, 4.75, sz * 7.56), Vector3(17, 0.35, 0.15), stripe)
+	# Containers + barrels + lamps in basins/corridors
+	for sx in [-1, 1]:
+		for sz in [-1, 1]:
+			var cc := Color(0.15, 0.45, 0.5) if sz > 0 else Color(0.65, 0.32, 0.16)
+			_box(map_root, Vector3(sx * 59, 1.3, sz * 27.5), Vector3(7, 2.6, 2.8), cc, "Container")
+			for r in range(-2, 3):
+				_detail(Vector3(sx * 59 + float(r) * 1.3, 1.3, sz * 27.5 + sz * 1.45), Vector3(0.28, 2.6, 0.12),
+					cc.darkened(0.25))
+			_barrels(Vector3(sx * 58, 0, sz * 8))
+	for lx in [-45, -15, 15, 45]:
+		for sz in [-1, 1]:
+			_lamp(Vector3(lx, 0, sz * 24.6), 5.5)
+	# Bridge hazard stripes
+	for bx in [-34, 0, 34]:
+		for sz in [-1, 1]:
+			_detail(Vector3(bx, 6.65, sz * 19), Vector3(5.2, 0.12, 1.1), stripe)
+
+func _detail_vertical() -> void:
+	var glass := Color(0.2, 0.42, 0.55)
+	var lit := Color(1.0, 0.8, 0.45)
+	var stripe := Color(0.95, 0.55, 0.15)
+	var towers := [[-40, -40, 26, 14], [40, -40, 20, 14], [-40, 40, 20, 14], [40, 40, 26, 14],
+		[0, 0, 32, 16], [-40, 0, 14, 12], [40, 0, 14, 12], [0, -40, 16, 12], [0, 40, 16, 12]]
+	for ti in towers.size():
+		var tw: Array = towers[ti]
+		var h := float(tw[2])
+		var half := float(tw[3]) * 0.5
+		# Window strips on two faces, some lit
+		var floor_i := 0
+		var fy := 5.0
+		while fy < h - 1.5:
+			var wc := lit if (floor_i + ti) % 3 == 0 else glass
+			_detail(Vector3(tw[0], fy, tw[1] + half + 0.06), Vector3(float(tw[3]) * 0.62, 1.3, 0.14), wc)
+			_detail(Vector3(tw[0] + half + 0.06, fy, tw[1]), Vector3(0.14, 1.3, float(tw[3]) * 0.62),
+				glass if (floor_i + ti) % 3 == 0 else wc)
+			fy += 6.0
+			floor_i += 1
+		# Corner accent + roof trim + antenna on taller towers
+		_detail(Vector3(tw[0] + half - 0.3, h * 0.5, tw[1] + half + 0.05), Vector3(0.6, h, 0.14), stripe)
+		_detail(Vector3(tw[0], h + 0.85, tw[1] + half - 0.25), Vector3(float(tw[3]), 0.18, 0.5), stripe)
+		if h >= 20.0:
+			_detail(Vector3(tw[0] - half + 1.5, h + 3.4, tw[1] - half + 1.5), Vector3(0.18, 5.2, 0.18), Color(0.25, 0.27, 0.3))
+			_detail(Vector3(tw[0] - half + 1.5, h + 6.1, tw[1] - half + 1.5), Vector3(0.45, 0.45, 0.45), Color(0.9, 0.2, 0.15))
+	# Plaza roads + centre dashes
+	_detail(Vector3(0, 0.04, 0), Vector3(124, 0.08, 9), Color(0.32, 0.34, 0.38))
+	_detail(Vector3(0, 0.05, 0), Vector3(9, 0.08, 124), Color(0.32, 0.34, 0.38))
+	for i in range(-5, 6):
+		if i == 0:
+			continue
+		_detail(Vector3(float(i) * 11.0, 0.1, 0), Vector3(5, 0.08, 0.5), Color(0.9, 0.85, 0.7))
+		_detail(Vector3(0, 0.1, float(i) * 11.0), Vector3(0.5, 0.08, 5), Color(0.9, 0.85, 0.7))
+	# Lamps, trees, planters around the plaza
+	for p in [Vector3(-14, 0, -14), Vector3(14, 0, -14), Vector3(-14, 0, 14), Vector3(14, 0, 14),
+			Vector3(-52, 0, 0), Vector3(52, 0, 0), Vector3(0, 0, -52), Vector3(0, 0, 52)]:
+		_lamp(p, 6.0)
+	for p in [Vector3(-26, 0, -26), Vector3(26, 0, -26), Vector3(-26, 0, 26), Vector3(26, 0, 26),
+			Vector3(-52, 0, -20), Vector3(52, 0, 20), Vector3(-20, 0, 52), Vector3(20, 0, -52)]:
+		_detail(p + Vector3(0, 0.5, 0), Vector3(3.4, 1.0, 3.4), Color(0.45, 0.42, 0.4))
+		_tree(p + Vector3(0, 0.8, 0), 0.9)
+	# Wall-run wall accent tops
+	for s in [-1, 1]:
+		_detail(Vector3(s * 20, 8.15, -14), Vector3(1.5, 0.3, 44), stripe)
+		_detail(Vector3(s * 20, 8.15, 20), Vector3(1.5, 0.3, 32), stripe)
+		_detail(Vector3(-14, 8.15, s * 20), Vector3(32, 0.3, 1.5), stripe)
+		_detail(Vector3(20, 8.15, s * 20), Vector3(32, 0.3, 1.5), stripe)
+
+func _detail_homestead() -> void:
+	var white := Color(0.9, 0.88, 0.82)
+	var warm := Color(1.0, 0.82, 0.5)
+	# Crop field strips (south-east) + ploughed field (north-east)
+	for i in 7:
+		_detail(Vector3(52, 0.07, 18 + float(i) * 6.5), Vector3(58, 0.12, 3.6),
+			Color(0.45, 0.62, 0.25) if i % 2 == 0 else Color(0.55, 0.45, 0.28),
+			0.0, "grass" if i % 2 == 0 else "dirt")
+	for i in 5:
+		_detail(Vector3(56, 0.07, -58 + float(i) * 5.5), Vector3(52, 0.12, 3.0), Color(0.5, 0.4, 0.26), 0.0, "dirt")
+	# Trees around edges and near buildings
+	for p in [Vector3(-78, 0, -56), Vector3(-58, 0, -58), Vector3(76, 0, 56), Vector3(58, 0, 58),
+			Vector3(-80, 0, 44), Vector3(80, 0, -52), Vector3(-36, 0, 52), Vector3(16, 0, -58),
+			Vector3(-72, 0, -8), Vector3(78, 0, 18)]:
+		_tree(p, 1.25)
+	for p in [Vector3(-40, 0, 18), Vector3(24, 0, 34), Vector3(-8, 0, -52), Vector3(66, 0, -44)]:
+		_cone(p + Vector3(0, 1.0, 0), 1.5, 2.0, Color(0.3, 0.52, 0.28))
+	# Silo bands + ladder rails
+	for by in [8.0, 16.0, 24.0, 32.0]:
+		_detail_cyl(Vector3(34, by, -34), 6.12, 0.5, Color(0.55, 0.58, 0.62))
+	_detail(Vector3(27.6, 19, -35.2), Vector3(0.18, 38, 0.18), Color(0.3, 0.32, 0.35))
+	_detail(Vector3(27.6, 19, -32.8), Vector3(0.18, 38, 0.18), Color(0.3, 0.32, 0.35))
+	_sign("HOMESTEAD", Vector3(34, 30, -27.7), 0.0, white, 110)
+	# Barn trim: white frame around the big doorway, loft windows
+	_detail(Vector3(-18, 6.85, -23.95), Vector3(10.2, 0.55, 0.2), white)
+	for wx in [-23.1, -12.9]:
+		_detail(Vector3(wx, 3.25, -23.95), Vector3(0.55, 6.5, 0.2), white)
+	for wx in [-28, -8]:
+		_detail(Vector3(wx, 8.2, -23.95), Vector3(2.6, 2.2, 0.2), warm)
+	_sign("BARN", Vector3(-18, 8.6, -23.8), 0.0, white, 96)
+	# Farmhouse windows, chimney, porch lamp
+	for wx in [-58, -52, -46]:
+		_detail(Vector3(wx, 6.2, 38.05), Vector3(2.4, 2.4, 0.2), warm)
+	_detail(Vector3(-46, 11.6, 30), Vector3(2.2, 3.2, 2.2), Color(0.55, 0.32, 0.26))
+	_lamp(Vector3(-52, 0, 46), 4.0)
+	# Windmill blades
+	for i in 4:
+		var ang := float(i) * PI * 0.5 + 0.4
+		_detail_rot(Vector3(-64 + cos(ang) * 3.4, 20.5 + sin(ang) * 3.4, -39.5),
+			Vector3(1.1, 6.4, 0.15), Color(0.75, 0.77, 0.8), Vector3(0, 0, ang + PI * 0.5))
+	_detail_cyl(Vector3(-64, 20.5, -39.5), 0.7, 0.6, Color(0.4, 0.42, 0.45))
+	# Power poles along the dirt road, barrels/crates by the barn, trough
+	for px in [-70, -35, 0, 35, 70]:
+		_detail(Vector3(px, 4.5, 7.5), Vector3(0.4, 9, 0.4), Color(0.42, 0.33, 0.24))
+		_detail(Vector3(px, 8.6, 7.5), Vector3(3.6, 0.3, 0.3), Color(0.42, 0.33, 0.24))
+	_barrels(Vector3(-34, 0, -20))
+	_detail(Vector3(-2, 0.7, -20), Vector3(5, 1.4, 2), Color(0.35, 0.5, 0.6))
+	_detail(Vector3(-2, 1.45, -20), Vector3(4.6, 0.15, 1.6), Color(0.4, 0.65, 0.8))
+	for i in range(-4, 5):
+		_detail(Vector3(float(i) * 18.0, 0.1, 0), Vector3(7, 0.08, 0.6), Color(0.85, 0.8, 0.7))
+
+func _detail_dev() -> void:
+	var stripe := Color(0.95, 0.55, 0.15)
+	var pale := Color(0.85, 0.87, 0.9)
+	# Lane lines under each target + distance signs
+	for i in 8:
+		var x := -17.5 + float(i) * 5.0
+		_detail(Vector3(x, 0.05, 4), Vector3(0.35, 0.09, 52), Color(0.55, 0.58, 0.62))
+		_detail(Vector3(x, 3.4, -17.1), Vector3(3.2, 4.4, 0.2), Color(0.75, 0.78, 0.82))
+		_detail(Vector3(x, 3.4, -16.95), Vector3(1.7, 2.4, 0.15), Color(0.8, 0.25, 0.2))
+	for i in 6:
+		var z := 20.0 - float(i) * 8.0
+		_sign(str(8 + i * 8) + "m", Vector3(-27, 2.6, z), PI * 0.5, pale, 72)
+	_sign("DEV RANGE", Vector3(0, 8.2, -17.2), 0.0, stripe, 120)
+	# Side wall panel stripes + overhead light bars
+	for s in [-1, 1]:
+		for i in range(-4, 5):
+			_detail(Vector3(s * 32.9, 5, float(i) * 9.0), Vector3(0.2, 10, 0.7), Color(0.36, 0.39, 0.44))
+		_detail(Vector3(s * 32.9, 8.6, 0), Vector3(0.2, 0.6, 80), stripe)
+	for i in 5:
+		var z := 24.0 - float(i) * 14.0
+		_detail(Vector3(0, 11.5, z), Vector3(40, 0.35, 1.2), Color(0.3, 0.32, 0.36))
+		_detail(Vector3(0, 11.25, z), Vector3(38, 0.18, 0.8), Color(1.0, 0.92, 0.75))
+	_barrels(Vector3(-29, 0, 30))
+	_barrels(Vector3(27, 0, 30))
+	_detail(Vector3(-29, 1.1, 18), Vector3(3, 2.2, 3), Color(0.6, 0.45, 0.25))
+	_detail(Vector3(29, 1.1, 18), Vector3(3, 2.2, 3), Color(0.6, 0.45, 0.25))
+
+# Dev range: flat lane, row of stationary enemy targets.
+func _build_map_dev() -> void:
+	player_spawn = Vector3(0, 2, 26)
+	player_yaw = 0.0
+	enemy_spawns = []
+	for i in 8:
+		enemy_spawns.append(Vector3(-17.5 + float(i) * 5.0, 1, -12))
+	cover_points = []
+	var ground := Color(0.4, 0.42, 0.45)
+	var dark := Color(0.28, 0.3, 0.34)
+	var accent := Color(0.95, 0.55, 0.15)
+	_box(map_root, Vector3(0, -0.5, 0), Vector3(70, 1, 80), ground, "Ground")
+	for s in [-1, 1]:
+		_box(map_root, Vector3(0, 5, s * 39), Vector3(70, 10, 2), dark, "Perimeter")
+		_box(map_root, Vector3(s * 34, 5, 0), Vector3(2, 10, 80), dark, "Perimeter")
+	_add_invisible_borders(34, 39, 80, 70)
+	# Distance markers down the lane
+	for i in 6:
+		var z := 20.0 - float(i) * 8.0
+		_box(map_root, Vector3(0, 0.06, z), Vector3(44, 0.1, 0.6), accent, "RangeLine")
+		_box(map_root, Vector3(-24, 1, z), Vector3(1, 2, 1), dark, "RangePost")
+		_box(map_root, Vector3(24, 1, z), Vector3(1, 2, 1), dark, "RangePost")
+	_box(map_root, Vector3(0, 3, -18), Vector3(48, 6, 1.5), dark, "Backstop")
+	# Enterable range hut on the west side
+	_building(-26, 24, 10, 4.5, 8, Color(0.5, 0.52, 0.55), "RangeHut",
+		["E", "S"], Color(0.36, 0.38, 0.42), true)
+	_interior_props(-26, 24, 10, 8, "shed")
+	_sign("RANGE HUT", Vector3(-20.8, 3.6, 24), PI * 0.5, accent, 72)
+	_detail_dev()
+	_sky_props(55.0, Color(0.32, 0.4, 0.46))
+
+# --- Enemy pilots (replace static dummies; still in group "dummy"
+# so aim assist / Smart Pistol / damage routes keep working) ---
+# Low-poly procedural pilot: helmet+visor, torso rig, arms holding a
+# rifle, animated legs. AI: seek player, keep 11-19 m, strafe with
+# direction changes, dash to cover when hurt/under fire, burst fire
+# with reaction time + accuracy falloff. Waves scale HP/accuracy.
+const RISE_SPAWNS := [Vector3(-30, 1, 19), Vector3(30, 1, -19), Vector3(-58, 1, -14),
+	Vector3(58, 1, 14), Vector3(-14, 1, -19), Vector3(14, 1, 19), Vector3(0, 1, -19), Vector3(44, 1, -19)]
+
+func _enemy_part(parent: Node, size: Vector3, pos: Vector3, color: Color, rot := Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _mat(color)
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+func _spawn_dummies() -> void:
+	for i in enemy_spawns.size():
+		var d := CharacterBody3D.new()
+		d.name = "EnemyPilot"
+		d.position = enemy_spawns[i]
+		d.set_meta("hp", 100.0)
+		d.add_to_group("dummy")
+		d.floor_snap_length = 0.4
+		var col := CollisionShape3D.new()
+		var shape := CapsuleShape3D.new()
+		shape.radius = 0.38
+		shape.height = 1.8
+		col.shape = shape
+		d.add_child(col)
+		var body := Node3D.new()
+		body.name = "Body"
+		d.add_child(body)
+		# Animated pilot model (red clothing variant of Logan's pilot).
+		# Model origin is at the feet, faces -Z, ~1.93 m tall: scale to
+		# the 1.8 m capsule and drop so feet sit at capsule bottom.
+		# Head/visor lands above +0.52, keeping the headshot zone valid.
+		var pilot: Node3D = ENEMY_PILOT_SCENE.instantiate()
+		pilot.name = "PilotModel"
+		pilot.scale = Vector3.ONE * 0.93
+		pilot.position = Vector3(0, -0.90, 0)
+		body.add_child(pilot)
+		# GPU-skinned mesh is invisible on Logan's PowerVR/GLES3 phone;
+		# rigid per-bone parts render like the (working) gun GLBs.
+		PilotRigid.make_rigid(pilot, true)
+		var anim: AnimationPlayer = pilot.find_child("AnimationPlayer", true, false)
+		if anim:
+			for a_name in anim.get_animation_list():
+				anim.get_animation(a_name).loop_mode = Animation.LOOP_LINEAR
+			anim.play("idle")
+			anim.seek(randf() * 0.8, true)
+		# Rifle in the right hand via bone attachment
+		var skel: Skeleton3D = pilot.find_child("Skeleton3D", true, false)
+		if skel and skel.find_bone("Hand_R") >= 0:
+			var attach := BoneAttachment3D.new()
+			attach.bone_name = "Hand_R"
+			skel.add_child(attach)
+			var rifle: Node3D = ENEMY_RIFLE_SCENE.instantiate()
+			rifle.scale = Vector3.ONE * 0.9
+			rifle.rotation = Vector3(0, PI, 0)
+			attach.add_child(rifle)
+		add_child(d)
+		enemies.append({"idx": i, "body": d, "visual": body, "anim": anim, "anim_state": "idle", "dead": false, "dead_t": 0.0,
+			"strafe_dir": 1.0 if i % 2 == 0 else -1.0, "strafe_t": randf_range(0.8, 2.2),
+			"react_t": 0.0, "burst": 0, "shot_t": randf_range(0.5, 1.5), "cover_t": 0.0,
+			"cover_pos": Vector3.ZERO, "hurt_t": 0.0, "anim_t": randf() * 6.0, "los_t": randf() * 0.2,
+			"los": false, "stuck_t": 0.0, "last_pos": d.position, "mode": "", "mode_t": 0.0,
+			"mode_cd": randf_range(2.0, 6.0), "mode_dir": Vector3.ZERO, "wall_side": 1.0, "wall_y": 0.0,
+			"wall_normal": Vector3.ZERO, "wall_point": Vector3.ZERO,
+			"path": [], "path_i": 0, "repath_t": randf() * 0.5, "goal": Vector3.ZERO,
+			"last_known": d.position, "last_seen_t": 99.0, "state": "advance", "state_t": randf_range(3.0, 7.0),
+			"reposition_t": 0.0, "search_goal": Vector3.ZERO, "pref_range": randf_range(11.0, 19.0),
+			"aggression": randf(), "flank_side": 1.0 if i % 2 == 0 else -1.0,
+			"peek_t": 0.0, "peek_out": false, "peek_side": 1.0, "progress_t": 0.0,
+			"progress_pos": d.position, "stuck_level": 0, "sidestep_t": 0.0,
+			"sidestep_dir": Vector3.ZERO, "hop": false, "seen_ever": false, "reposition_goal": Vector3.ZERO, "cover_cd": 0.0, "dev_pos": d.position})
+
+func _respawn_enemy(e: Dictionary, anywhere := false) -> void:
+	var d: CharacterBody3D = e["body"]
+	if dev_mode:
+		d.position = e.get("dev_pos", Vector3(0, 1, 0))
+		d.velocity = Vector3.ZERO
+		d.rotation = Vector3(0, PI, 0)
+		d.visible = true
+		d.set_meta("hp", 100.0)
+		e["dead"] = false
+		e["burst"] = 0
+		(e["visual"] as Node3D).rotation = Vector3.ZERO
+		(e["visual"] as Node3D).position = Vector3.ZERO
+		e["anim_state"] = ""
+		e["mode"] = ""
+		return
+	var best: Vector3 = enemy_spawns[0]
+	var best_dist := -1.0
+	for sp in enemy_spawns:
+		var dist: float = sp.distance_to(player_node.global_position) if player_node else 99.0
+		if anywhere:
+			dist += randf() * 30.0
+		if dist > best_dist:
+			best_dist = dist
+			best = sp
+	d.position = best + Vector3(randf_range(-2, 2), 0.2, randf_range(-2, 2))
+	d.velocity = Vector3.ZERO
+	d.rotation = Vector3.ZERO
+	d.visible = true
+	d.set_meta("hp", 100.0 + float(mini(wave - 1, 6)) * 12.0)
+	e["dead"] = false
+	e["burst"] = 0
+	e["react_t"] = 0.0
+	e["cover_t"] = 0.0
+	(e["visual"] as Node3D).rotation = Vector3.ZERO
+	(e["visual"] as Node3D).position = Vector3.ZERO
+	e["anim_state"] = ""
+	e["mode"] = ""
+	e["mode_t"] = 0.0
+	e["mode_cd"] = randf_range(2.0, 6.0)
+	e["path"] = []
+	e["repath_t"] = 0.0
+	e["last_seen_t"] = 99.0
+	e["seen_ever"] = false
+	e["stuck_level"] = 0
+	e["sidestep_t"] = 0.0
+
+# Difficulty: 0 Easy / 1 Normal (default) / 2 Hard. Normal is
+# deliberately less accurate than the old fixed tuning.
+func difficulty_params() -> Dictionary:
+	match clampi(int(settings.get("difficulty", 1)), 0, 3):
+		0: return {"acc": 0.28, "react": 0.95, "dmg_lo": 2.5, "dmg_hi": 4.5, "pause": 1.5}
+		2: return {"acc": 0.58, "react": 0.45, "dmg_lo": 5.0, "dmg_hi": 8.0, "pause": 0.75}
+		_: return {"acc": 0.42, "react": 0.75, "dmg_lo": 3.5, "dmg_hi": 6.0, "pause": 1.15}
+
+var smoke_zones: Array = []  # {pos, radius, t} smoke clouds blocking LOS
+
+func add_smoke(pos: Vector3, radius: float, dur: float) -> void:
+	smoke_zones.append({"pos": pos, "radius": radius, "t": dur})
+
+func _enemy_los(from: Vector3, to: Vector3, exclude: Array) -> bool:
+	for z in smoke_zones:
+		# Segment-sphere: closest point on the sight line to cloud centre
+		var ab := to - from
+		var tt := clampf((z["pos"] - from).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
+		if from.lerp(to, tt).distance_to(z["pos"]) < float(z["radius"]):
+			return false
+	var q := PhysicsRayQueryParameters3D.create(from, to)
+	q.exclude = exclude
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	return hit.is_empty() or hit.collider == player_node
+
+
+# --- Enemy navigation: waypoint graph over the greybox lanes ---
+# Nodes sit in the two corridors, the spine gaps, and the end basins;
+# edges exist only where a two-height ray sweep is clear, so paths
+# route around buildings/cover instead of grinding into them.
+var nav_nodes: Array = []
+var nav_edges: Array = []
+var nav_built := false
+
+func _nav_exclude() -> Array:
+	var ex: Array = []
+	if player_node:
+		ex.append(player_node.get_rid())
+	for e in enemies:
+		ex.append((e["body"] as CharacterBody3D).get_rid())
+	return ex
+
+func _segment_clear(a: Vector3, b: Vector3, exclude: Array) -> bool:
+	var space := get_world_3d().direct_space_state
+	for h in [0.55, 1.35]:
+		var q := PhysicsRayQueryParameters3D.create(
+			Vector3(a.x, h, a.z), Vector3(b.x, h, b.z))
+		q.exclude = exclude
+		if not space.intersect_ray(q).is_empty():
+			return false
+	return true
+
+func _build_nav() -> void:
+	nav_built = true
+	nav_nodes.clear()
+	if built_map == 1:
+		for x in [-48.0, -32.0, -16.0, 0.0, 16.0, 32.0, 48.0]:
+			for z in [-48.0, -32.0, -16.0, 0.0, 16.0, 32.0, 48.0]:
+				nav_nodes.append(Vector3(x, 1, z))
+	elif built_map == 2:
+		for x in [-72.0, -54.0, -36.0, -18.0, 0.0, 18.0, 36.0, 54.0, 72.0]:
+			for z in [-54.0, -36.0, -18.0, 0.0, 18.0, 36.0, 54.0]:
+				nav_nodes.append(Vector3(x, 1, z))
+	elif built_map == 3:
+		for x in [-18.0, 0.0, 18.0]:
+			for z in [-18.0, 0.0, 18.0]:
+				nav_nodes.append(Vector3(x, 1, z))
+	else:
+		_build_nav_rise_nodes()
+	for np in nav_extra_points:
+		nav_nodes.append(np)
+	var ex0 := _nav_exclude()
+	nav_edges.resize(nav_nodes.size())
+	for i in nav_nodes.size():
+		nav_edges[i] = []
+	for i in nav_nodes.size():
+		for j in range(i + 1, nav_nodes.size()):
+			var a: Vector3 = nav_nodes[i]
+			var b: Vector3 = nav_nodes[j]
+			if a.distance_to(b) <= 27.0 and _segment_clear(a, b, ex0):
+				nav_edges[i].append(j)
+				nav_edges[j].append(i)
+	return
+
+func _build_nav_rise_nodes() -> void:
+	var xs := [-69.0, -58.0, -46.0, -34.0, -23.0, -11.0, 0.0, 11.0, 23.0, 34.0, 46.0, 58.0, 69.0]
+	for x in xs:
+		for sz in [-19.0, 19.0]:
+			nav_nodes.append(Vector3(x, 1, sz))
+	for x in [-57.0, -34.5, -11.5, 11.5, 34.5, 57.0]:
+		nav_nodes.append(Vector3(x, 1, 0))
+	for x in [-46.0, -23.0, 0.0, 23.0, 46.0]:
+		for sz in [-12.0, 12.0]:
+			nav_nodes.append(Vector3(x, 1, sz))
+	for sx in [-1.0, 1.0]:
+		for z in [-19.0, -10.0, 0.0, 10.0, 19.0]:
+			nav_nodes.append(Vector3(sx * 76.0, 1, z))
+		for z in [-19.0, 0.0, 19.0]:
+			nav_nodes.append(Vector3(sx * 83.0, 1, z))
+
+func _nearest_node(p: Vector3) -> int:
+	var best := 0
+	var bd := 1e18
+	for i in nav_nodes.size():
+		var n: Vector3 = nav_nodes[i]
+		var dd := Vector2(n.x - p.x, n.z - p.z).length_squared()
+		if dd < bd:
+			bd = dd
+			best = i
+	return best
+
+# A* over the waypoint graph; returns world-space waypoints ending
+# at the exact goal when the last leg is clear.
+func _find_path(from_p: Vector3, to_p: Vector3) -> Array:
+	if not nav_built:
+		_build_nav()
+	var ex := _nav_exclude()
+	if from_p.distance_to(to_p) < 30.0 and _segment_clear(from_p, to_p, ex):
+		return [to_p]
+	var start := _nearest_node(from_p)
+	var goal := _nearest_node(to_p)
+	var open_list: Array = [start]
+	var came := {}
+	var g_score := {start: 0.0}
+	var f_score := {start: (nav_nodes[start] as Vector3).distance_to(nav_nodes[goal])}
+	var closed := {}
+	while not open_list.is_empty():
+		var cur := int(open_list[0])
+		for n in open_list:
+			if float(f_score.get(n, 1e18)) < float(f_score.get(cur, 1e18)):
+				cur = int(n)
+		if cur == goal:
+			var path: Array = []
+			var c := cur
+			while c != start:
+				path.push_front(nav_nodes[c])
+				c = int(came[c])
+			if _segment_clear(nav_nodes[goal], to_p, ex):
+				path.append(to_p)
+			# Path smoothing: drop waypoints we can already see past
+			var smooth: Array = []
+			var anchor := from_p
+			var idx := 0
+			while idx < path.size():
+				var furthest := idx
+				for k in range(idx, path.size()):
+					if _segment_clear(anchor, path[k], ex):
+						furthest = k
+				smooth.append(path[furthest])
+				anchor = path[furthest]
+				idx = furthest + 1
+			return smooth
+		open_list.erase(cur)
+		closed[cur] = true
+		for nb in nav_edges[cur]:
+			if closed.has(nb):
+				continue
+			var tg := float(g_score.get(cur, 1e18)) + (nav_nodes[cur] as Vector3).distance_to(nav_nodes[nb])
+			if tg < float(g_score.get(nb, 1e18)):
+				came[nb] = cur
+				g_score[nb] = tg
+				f_score[nb] = tg + (nav_nodes[nb] as Vector3).distance_to(nav_nodes[goal])
+				if not open_list.has(nb):
+					open_list.append(nb)
+	return [nav_nodes[goal]]
+
+# Cover spots around real geometry, scored by whether they actually
+# break the player's line of sight.
+func _pick_cover(e: Dictionary, pp: Vector3) -> Vector3:
+	var d: CharacterBody3D = e["body"]
+	var candidates: Array = []
+	if built_map != 0:
+		candidates = cover_points.duplicate()
+		var best2 := Vector3.ZERO
+		var best_score2 := -1e18
+		for cand in candidates:
+			var to_e2: float = cand.distance_to(d.global_position)
+			var to_p2: float = cand.distance_to(pp)
+			if to_e2 < 2.5 or to_e2 > 34.0 or to_p2 < 8.0:
+				continue
+			if _enemy_los(pp + Vector3(0, 0.45, 0), cand + Vector3(0, 0.65, 0), [d.get_rid()]):
+				continue
+			var score2 := -to_e2 * 1.3 + minf(to_p2, 32.0) * 0.55 + randf() * 4.0
+			if score2 > best_score2:
+				best_score2 = score2
+				best2 = cand
+		return best2
+	for cx in [-50.0, -17.0, 17.0, 50.0]:
+		for sz in [-19.0, 19.0]:
+			candidates.append(Vector3(cx - 3.6, 1, sz))
+			candidates.append(Vector3(cx + 3.6, 1, sz))
+			candidates.append(Vector3(cx, 1, sz + signf(sz) * 2.8))
+			candidates.append(Vector3(cx, 1, sz - signf(sz) * 2.8))
+	for gx in [-34.5, -11.5, 11.5, 34.5]:
+		candidates.append(Vector3(gx, 1, -6.5))
+		candidates.append(Vector3(gx, 1, 7.0))
+	for c in [Vector3(-72, 1, -16), Vector3(72, 1, 16), Vector3(-62, 1, 8), Vector3(62, 1, -8),
+			Vector3(-60, 1, -16), Vector3(60, 1, 16), Vector3(-60, 1, 16), Vector3(60, 1, -16)]:
+		candidates.append(c + Vector3(2.2, 0, 0))
+		candidates.append(c + Vector3(-2.2, 0, 0))
+		candidates.append(c + Vector3(0, 0, 2.2))
+		candidates.append(c + Vector3(0, 0, -2.2))
+	var best := Vector3.ZERO
+	var best_score := -1e18
+	for cand in candidates:
+		var to_e: float = cand.distance_to(d.global_position)
+		var to_p: float = cand.distance_to(pp)
+		if to_e < 2.5 or to_e > 30.0 or to_p < 8.0:
+			continue
+		# Must actually hide from the player
+		if _enemy_los(pp + Vector3(0, 0.45, 0), cand + Vector3(0, 0.65, 0), [d.get_rid()]):
+			continue
+		var score := -to_e * 1.3 + minf(to_p, 32.0) * 0.55 + randf() * 4.0
+		for other in enemies:
+			if other != e and float(other.get("cover_t", 0.0)) > 0.0:
+				if cand.distance_to(other["cover_pos"]) < 5.0:
+					score -= 25.0  # don't stack on a teammate's cover
+		if score > best_score:
+			best_score = score
+			best = cand
+	return best
+
+
+func _update_enemies(delta: float) -> void:
+	if player_node == null:
+		return
+	_enemy_shot_snd_t = maxf(_enemy_shot_snd_t - delta, 0.0)
+	var pp: Vector3 = player_node.global_position
+	for e in enemies:
+		var d: CharacterBody3D = e["body"]
+		if e["dead"]:
+			e["dead_t"] -= delta
+			# Fall over, then respawn at a far spawn (wave pressure)
+			var vis: Node3D = e["visual"]
+			vis.rotation.x = lerpf(vis.rotation.x, -PI * 0.5, delta * 7.0)
+			vis.position.y = lerpf(vis.position.y, -0.55, delta * 7.0)
+			if e["dead_t"] <= 0.0:
+				_respawn_enemy(e)
+			continue
+		if dev_mode:
+			# Dev targets: lined up, stationary, never shoot.
+			d.velocity = Vector3.ZERO
+			d.position = e.get("dev_pos", d.position)
+			var dp: Vector3 = player_node.global_position - d.global_position
+			d.rotation.y = atan2(-dp.x, -dp.z)
+			var ap2: AnimationPlayer = e["anim"]
+			if ap2 and String(e["anim_state"]) != "idle":
+				e["anim_state"] = "idle"
+				if ap2.has_animation("idle"):
+					ap2.play("idle")
+			continue
+		var to_p := pp - d.global_position
+		to_p.y = 0.0
+		var dist := to_p.length()
+		var dir := to_p.normalized() if dist > 0.1 else Vector3.FORWARD
+		d.rotation.y = lerp_angle(d.rotation.y, atan2(-dir.x, -dir.z), clampf(delta * 7.0, 0.0, 1.0))
+		# Staggered LOS checks (perf on low-end phones)
+		e["los_t"] -= delta
+		if e["los_t"] <= 0.0:
+			e["los_t"] = 0.18
+			e["los"] = dist < 70.0 and _enemy_los(d.global_position + Vector3(0, 0.65, 0), pp + Vector3(0, 0.45, 0), [d.get_rid()])
+		var los: bool = e["los"]
+		e["hurt_t"] = maxf(float(e["hurt_t"]) - delta, 0.0)
+		# --- Brain: memory, state, goal ---
+		if los:
+			e["last_known"] = pp
+			e["last_seen_t"] = 0.0
+			e["seen_ever"] = true
+		else:
+			e["last_seen_t"] = float(e["last_seen_t"]) + delta
+		var hp: float = d.get_meta("hp")
+		var perp := Vector3(-dir.z, 0, dir.x)
+		# Cover: hurt/low HP -> pick a spot that truly breaks LOS
+		e["cover_cd"] = maxf(float(e["cover_cd"]) - delta, 0.0)
+		if e["cover_t"] <= 0.0 and float(e["cover_cd"]) <= 0.0 and los and (hp < 40.0 or float(e["hurt_t"]) > 0.55) and randf() < delta * 1.4:
+			var cov := _pick_cover(e, pp)
+			if cov != Vector3.ZERO:
+				e["cover_pos"] = cov
+				e["cover_t"] = randf_range(2.6, 4.2)
+				e["cover_cd"] = randf_range(9.0, 14.0)
+				e["peek_t"] = randf_range(0.5, 1.1)
+				e["peek_out"] = false
+				e["repath_t"] = 0.0
+		e["state_t"] = float(e["state_t"]) - delta
+		var state := "advance"
+		var goal: Vector3 = e["last_known"] if bool(e["seen_ever"]) and float(e["last_seen_t"]) < 14.0 else pp - dir * float(e["pref_range"]) + perp * float(e["flank_side"]) * 6.0
+		if float(e["cover_t"]) > 0.0:
+			state = "cover"
+			goal = e["cover_pos"]
+		elif los and dist <= float(e["pref_range"]) + 3.0 and dist >= 5.5:
+			state = "combat"
+			# Periodically reposition to a fresh flank angle
+			if float(e["state_t"]) <= 0.0 and randf() < delta * 0.22:
+				e["flank_side"] = -float(e["flank_side"]) if randf() < 0.6 else float(e["flank_side"])
+				e["reposition_t"] = randf_range(1.6, 2.6)
+				e["reposition_goal"] = pp - dir * float(e["pref_range"]) + perp * float(e["flank_side"]) * randf_range(7.0, 11.0)
+				e["state_t"] = randf_range(4.0, 8.0)
+				e["repath_t"] = 0.0
+			if float(e["reposition_t"]) > 0.0:
+				e["reposition_t"] = float(e["reposition_t"]) - delta
+				state = "reposition"
+				goal = e["reposition_goal"]
+		elif los:
+			# Close to preferred range on a personal flank offset so
+			# the squad spreads instead of conga-lining at the player
+			goal = pp - dir * float(e["pref_range"]) + perp * float(e["flank_side"]) * 6.0
+			if dist < 5.5:
+				goal = d.global_position - dir * 8.0 + perp * float(e["strafe_dir"]) * 5.0
+		elif bool(e["seen_ever"]) and float(e["last_seen_t"]) > 2.5 and float(e["last_seen_t"]) < 14.0 and d.global_position.distance_to(e["last_known"]) < 4.0:
+			# Lost them: search around the last known position
+			state = "search"
+			if float(e["state_t"]) <= 0.0:
+				e["state_t"] = randf_range(3.0, 5.0)
+				var lk: Vector3 = e["last_known"]
+				goal = lk + Vector3(randf_range(-22, 22), 0, randf_range(-14, 14))
+				goal.x = clampf(goal.x, -84, 84)
+				goal.z = clampf(goal.z, -29, 29)
+				e["search_goal"] = goal
+				e["repath_t"] = 0.0
+			else:
+				goal = e["search_goal"]
+		e["state"] = state
+		# Gamemode objectives for bots (SP): flag runners / defenders
+		# in CTF, zone holders in Hardpoint. Combat/cover still wins
+		# when they are in a fight at close range.
+		var gm := int(settings.get("gamemode", 0))
+		if gm == 2 and state != "cover":
+			var eidx := int(e.get("idx", 0))
+			if flag_carrier[0] == "bot%d" % eidx:
+				goal = mode_bases[1]
+				state = "advance"
+			elif eidx < 2 and flag_state[0] != "carried":
+				goal = flag_pos[0]
+				state = "advance"
+			elif eidx in [2, 3] and flag_state[1] == "carried":
+				goal = pp
+			elif eidx in [2, 3] and flag_state[1] == "dropped":
+				goal = flag_pos[1]
+				state = "advance"
+		elif gm == 3 and state != "cover" and int(e.get("idx", 0)) < 4 and not hp_points.is_empty():
+			var ang := float(int(e.get("idx", 0))) * TAU / 4.0
+			goal = hp_points[hp_index] + Vector3(cos(ang) * 3.5, 0, sin(ang) * 3.5)
+			if dist > 9.0:
+				state = "advance"
+		# Strafe rhythm (combat + peek), human-ish irregular timing
+		e["strafe_t"] -= delta
+		if e["strafe_t"] <= 0.0:
+			e["strafe_t"] = randf_range(0.7, 2.2)
+			e["strafe_dir"] = -float(e["strafe_dir"]) if randf() < 0.78 else float(e["strafe_dir"])
+		# --- Steering ---
+		var wish := Vector3.ZERO
+		var speed := 4.6
+		var nav_goal := goal
+		if state == "combat":
+			var radial := clampf((dist - float(e["pref_range"])) * 0.16, -0.85, 0.85)
+			wish = perp * float(e["strafe_dir"]) + dir * radial
+			speed = 3.6 + float(e["aggression"]) * 1.1
+		elif state == "cover" and d.global_position.distance_to(goal) < 1.5:
+			# At cover: hide, then peek out the side that can see
+			e["cover_t"] = float(e["cover_t"]) - delta
+			e["peek_t"] = float(e["peek_t"]) - delta
+			if float(e["peek_t"]) <= 0.0:
+				e["peek_out"] = not bool(e["peek_out"])
+				e["peek_t"] = randf_range(0.7, 1.3) if bool(e["peek_out"]) else randf_range(0.6, 1.4)
+				if bool(e["peek_out"]):
+					var side := float(e["strafe_dir"])
+					for sd in [side, -side]:
+						var probe: Vector3 = d.global_position + perp * float(sd) * 1.7 + Vector3(0, 0.65, 0)
+						if _enemy_los(probe, pp + Vector3(0, 0.45, 0), [d.get_rid()]):
+							e["peek_side"] = float(sd)
+							break
+			if bool(e["peek_out"]):
+				wish = perp * float(e["peek_side"]) * 0.9 + dir * 0.25
+				speed = 2.7
+			else:
+				var to_c: Vector3 = goal - d.global_position
+				to_c.y = 0.0
+				wish = to_c.normalized() if to_c.length() > 0.25 else Vector3.ZERO
+				speed = 1.8
+		else:
+			# Pathfind to the goal (staggered repaths, goal-move repath)
+			e["repath_t"] = float(e["repath_t"]) - delta
+			if float(e["repath_t"]) <= 0.0 or nav_goal.distance_to(e["goal"]) > 6.0 or (e["path"] as Array).is_empty():
+				e["repath_t"] = randf_range(0.45, 0.8)
+				e["goal"] = nav_goal
+				e["path"] = _find_path(d.global_position, nav_goal)
+				e["path_i"] = 0
+			var path: Array = e["path"]
+			while int(e["path_i"]) < path.size():
+				var wp: Vector3 = path[int(e["path_i"])]
+				if Vector2(wp.x - d.global_position.x, wp.z - d.global_position.z).length() < 1.35:
+					e["path_i"] = int(e["path_i"]) + 1
+				else:
+					break
+			if int(e["path_i"]) < path.size():
+				var wp2: Vector3 = path[int(e["path_i"])]
+				var to_wp := Vector3(wp2.x - d.global_position.x, 0, wp2.z - d.global_position.z)
+				wish = to_wp.normalized()
+				var remain := to_wp.length()
+				for k in range(int(e["path_i"]) + 1, path.size()):
+					remain += (path[k] as Vector3).distance_to(path[k - 1])
+				speed = 6.3 if state == "cover" else (5.9 if remain > 26.0 else 5.0)
+				if state == "reposition":
+					speed = 6.1
+			elif state == "cover" and d.global_position.distance_to(goal) < 2.2:
+				e["cover_t"] = float(e["cover_t"]) - delta
+			elif d.global_position.distance_to(goal) > 1.6:
+				# Path ran out short of the goal (goal inside/near
+				# geometry): steer direct, whiskers + stuck
+				# recovery handle the rest instead of idling.
+				var to_g := Vector3(goal.x - d.global_position.x, 0, goal.z - d.global_position.z)
+				wish = to_g.normalized()
+				speed = 5.2
+		if wish.length() > 0.01:
+			wish = wish.normalized()
+		# Obstacle whiskers: veer around geometry instead of scraping it
+		if wish.length() > 0.1 and String(e["mode"]) == "":
+			var space2 := get_world_3d().direct_space_state
+			for ang in [-0.7, 0.0, 0.7]:
+				var probe_dir := wish.rotated(Vector3.UP, float(ang))
+				var q2 := PhysicsRayQueryParameters3D.create(
+					d.global_position + Vector3(0, 0.1, 0),
+					d.global_position + Vector3(0, 0.1, 0) + probe_dir * 2.3)
+				q2.exclude = [d.get_rid()]
+				var hit2 := space2.intersect_ray(q2)
+				if not hit2.is_empty() and hit2.collider is StaticBody3D:
+					var n2: Vector3 = hit2.normal
+					n2.y = 0.0
+					if n2.length() > 0.1:
+						var closeness := 1.0 - d.global_position.distance_to(hit2.position) / 2.3
+						wish = (wish + n2.normalized() * closeness * 1.15).normalized()
+		# Separation: don't stack on teammates
+		for other in enemies:
+			if other == e or bool(other["dead"]):
+				continue
+			var op: Vector3 = (other["body"] as CharacterBody3D).global_position
+			var away := d.global_position - op
+			away.y = 0.0
+			var ad := away.length()
+			if ad > 0.01 and ad < 2.3:
+				wish = (wish + away.normalized() * (2.3 - ad) * 0.55).normalized() if wish.length() > 0.1 else away.normalized()
+		# Stuck recovery: sidestep + hop, then repath, then (rare
+		# failsafe) snap to the nearest nav node. Never grind forever.
+		e["progress_t"] = float(e["progress_t"]) + delta
+		if float(e["progress_t"]) > 0.7:
+			var moved: float = d.global_position.distance_to(e["progress_pos"])
+			if wish.length() > 0.1 and speed > 2.0 and moved < 0.35 and String(e["mode"]) == "":
+				e["stuck_level"] = int(e["stuck_level"]) + 1
+				if int(e["stuck_level"]) == 1:
+					e["sidestep_t"] = 0.55
+					e["sidestep_dir"] = perp * (1.0 if randf() < 0.5 else -1.0)
+					e["hop"] = true
+				elif int(e["stuck_level"]) == 2:
+					e["repath_t"] = 0.0
+					e["path"] = []
+					e["sidestep_t"] = 0.7
+					e["sidestep_dir"] = -wish
+				else:
+					if not nav_built:
+						_build_nav()
+					d.global_position = nav_nodes[_nearest_node(d.global_position)] + Vector3(0, 0.2, 0)
+					e["stuck_level"] = 0
+					e["repath_t"] = 0.0
+					e["path"] = []
+			else:
+				e["stuck_level"] = 0
+			e["progress_t"] = 0.0
+			e["progress_pos"] = d.global_position
+		if float(e["sidestep_t"]) > 0.0:
+			e["sidestep_t"] = float(e["sidestep_t"]) - delta
+			wish = e["sidestep_dir"]
+			speed = maxf(speed, 5.2)
+		var vy := d.velocity.y
+		if d.is_on_floor():
+			vy = -1.0
+			if bool(e["hop"]):
+				vy = 6.4
+				e["hop"] = false
+		else:
+			vy -= 16.5 * delta
+		e["last_pos"] = d.global_position
+		# Face travel direction when hunting, the player in a fight
+		var face_dir := dir
+		if not los and wish.length() > 0.1 and String(e["mode"]) == "":
+			face_dir = wish
+		d.rotation.y = lerp_angle(d.rotation.y, atan2(-face_dir.x, -face_dir.z), clampf(delta * 6.5, 0.0, 1.0))
+		# --- Slide bursts + wall-runs along the route ---
+		e["mode_cd"] = maxf(float(e["mode_cd"]) - delta, 0.0)
+		var route_dir := wish if wish.length() > 0.1 else dir
+		if String(e["mode"]) == "" and float(e["mode_cd"]) <= 0.0 and dist < 45.0 and wish.length() > 0.1:
+			var space := get_world_3d().direct_space_state
+			var started := false
+			# Wall-run when a long wall runs alongside the route
+			for sd in [1.0, -1.0]:
+				var side: Vector3 = Vector3(-route_dir.z, 0, route_dir.x) * float(sd)
+				var q := PhysicsRayQueryParameters3D.create(
+					d.global_position + Vector3(0, 0.4, 0),
+					d.global_position + Vector3(0, 0.4, 0) + side * 3.4)
+				q.exclude = [d.get_rid()]
+				var hit := space.intersect_ray(q)
+				if not hit.is_empty() and hit.collider is StaticBody3D and randf() < 0.8:
+					var n: Vector3 = hit.normal
+					n.y = 0.0
+					if n.length() < 0.1:
+						continue
+					n = n.normalized()
+					var tangent := Vector3(-n.z, 0, n.x)
+					if tangent.dot(route_dir) < 0.0:
+						tangent = -tangent
+					if tangent.dot(route_dir) < 0.55:
+						continue  # wall doesn't run our way
+					e["mode"] = "wallrun"
+					e["mode_t"] = randf_range(1.3, 2.1)
+					e["mode_dir"] = tangent
+					var run_right := Vector3(-tangent.z, 0, tangent.x)
+					e["wall_side"] = 1.0 if (-n).dot(run_right) > 0.0 else -1.0
+					e["wall_normal"] = n
+					e["wall_point"] = hit.position
+					e["wall_y"] = d.global_position.y + randf_range(0.9, 1.5)
+					d.rotation.y = atan2(-tangent.x, -tangent.z)
+					started = true
+					break
+			if not started and d.is_on_floor() and (state in ["combat", "reposition"] or (los and dist > 8.0 and dist < 26.0)):
+				e["mode"] = "slide"
+				e["mode_t"] = 0.75
+				e["mode_dir"] = route_dir
+		if String(e["mode"]) != "":
+			e["mode_t"] = float(e["mode_t"]) - delta
+			var md: Vector3 = e["mode_dir"]
+			if String(e["mode"]) == "slide":
+				wish = md
+				speed = lerpf(6.0, 9.5, clampf(float(e["mode_t"]) / 0.75, 0.0, 1.0))
+				vy = -1.0 if d.is_on_floor() else vy
+			else:  # wallrun: along the wall, held at wall height
+				var wn: Vector3 = e.get("wall_normal", Vector3.ZERO)
+				var wp: Vector3 = e.get("wall_point", d.global_position)
+				var wall_dist := (d.global_position - wp).dot(wn)
+				wish = (md + wn * clampf((0.55 - wall_dist) * 1.6, -0.9, 0.9)).normalized()
+				speed = 8.6
+				vy = clampf((float(e["wall_y"]) - d.global_position.y) * 6.0, -2.0, 5.0)
+				d.rotation.y = lerp_angle(d.rotation.y, atan2(-md.x, -md.z), clampf(delta * 10.0, 0.0, 1.0))
+			if float(e["mode_t"]) <= 0.0:
+				if String(e["mode"]) == "wallrun":
+					vy = 5.2  # jump off the wall toward the route
+					e["repath_t"] = 0.0
+				elif randf() < 0.45:
+					vy = 5.6  # slide-hop, keeps momentum like a player
+				e["mode"] = ""
+				e["mode_cd"] = randf_range(3.0, 7.0)
+		# Visual lean for slide / wall-run
+		var vis2: Node3D = e["visual"]
+		var target_roll := 0.0
+		var target_y := 0.0
+		var target_pitch := 0.0
+		if String(e["mode"]) == "wallrun":
+			target_roll = 0.0  # clip already rolls the hips
+			target_pitch = 0.06
+		elif String(e["mode"]) == "slide":
+			target_roll = 0.15
+			target_y = -0.20
+			target_pitch = -0.10
+		var lean_k := clampf(delta * 6.5, 0.0, 1.0)
+		vis2.rotation.z = lerpf(vis2.rotation.z, target_roll, lean_k)
+		vis2.rotation.x = lerpf(vis2.rotation.x, target_pitch, lean_k)
+		vis2.position.y = lerpf(vis2.position.y, target_y, lean_k)
+		# Acceleration smoothing: weighty, human direction changes
+		var target_h := Vector2(wish.x, wish.z) * speed
+		var cur_h := Vector2(d.velocity.x, d.velocity.z)
+		var accel := 9.0 if d.is_on_floor() else 2.6
+		if String(e["mode"]) != "":
+			accel = 14.0
+		var new_h := cur_h.lerp(target_h, 1.0 - exp(-accel * delta))
+		d.velocity = Vector3(new_h.x, vy, new_h.y)
+		d.move_and_slide()
+		# Pilot animation state: aim_run in combat, run seeking/cover,
+		# aim when peeking/nearly still with LOS, idle otherwise.
+		var want_anim := "idle"
+		var h_speed := Vector2(d.velocity.x, d.velocity.z).length()
+		if String(e["mode"]) == "wallrun":
+			want_anim = "wallrun_right" if float(e["wall_side"]) > 0.0 else "wallrun_left"
+		elif String(e["mode"]) == "slide":
+			want_anim = "slide"
+		elif not d.is_on_floor():
+			want_anim = "fall" if d.velocity.y < 0.5 else "jump"
+		elif h_speed > 1.0 or (h_speed > 0.55 and String(e["anim_state"]) in ["run", "sprint", "aim_run"]):
+			var sprinting := speed > 5.6 or (speed > 4.8 and String(e["anim_state"]) == "sprint")
+			want_anim = "aim_run" if los else ("sprint" if sprinting else "run")
+		elif los:
+			want_anim = "aim"
+		var ap: AnimationPlayer = e["anim"]
+		if ap and want_anim != String(e["anim_state"]):
+			e["anim_state"] = want_anim
+			var blend := 0.24
+			if want_anim in ["slide", "jump"] or want_anim.begins_with("wallrun"):
+				blend = 0.14
+			elif want_anim == "fall":
+				blend = 0.18
+			ap.play(want_anim, blend)
+		if ap:
+			# Playback matched to actual ground speed (less foot-sliding), eased
+			var target_scale := 1.0
+			match want_anim:
+				"run", "aim_run":
+					target_scale = clampf(h_speed / 4.4, 0.8, 1.25)
+				"sprint":
+					target_scale = clampf(h_speed / 6.8, 0.85, 1.2)
+				"slide":
+					target_scale = 0.9
+				_:
+					if want_anim.begins_with("wallrun"):
+						target_scale = clampf(h_speed / 8.0, 0.9, 1.12)
+			ap.speed_scale = lerpf(ap.speed_scale, target_scale, clampf(delta * 5.0, 0.0, 1.0))
+		# Shooting: reaction delay, then 3-round bursts with pauses.
+		if los and dist < 55.0:
+			e["react_t"] += delta
+		else:
+			e["react_t"] = 0.0
+			e["burst"] = 0
+		e["shot_t"] -= delta
+		if los and float(e["react_t"]) > float(difficulty_params()["react"]) and e["shot_t"] <= 0.0 and dist < 55.0:
+			if int(e["burst"]) >= 3:
+				e["burst"] = 0
+				e["shot_t"] = randf_range(0.9, 1.6) * float(difficulty_params()["pause"])
+			else:
+				e["burst"] = int(e["burst"]) + 1
+				e["shot_t"] = 0.16
+				_enemy_shoot(e, dist)
+
+func _enemy_shoot(e: Dictionary, dist: float) -> void:
+	var d: CharacterBody3D = e["body"]
+	var from := d.global_position + Vector3(0, 0.35, 0) + (-d.global_transform.basis.z) * 0.7
+	var pp: Vector3 = player_node.global_position + Vector3(0, 0.35, 0)
+	# Accuracy: worse at range, vs fast/sliding player; better in later waves
+	var p_speed := Vector2(player_node.velocity.x, player_node.velocity.z).length()
+	var acc := clampf(float(difficulty_params()["acc"]) - dist * 0.008 - maxf(p_speed - 5.0, 0.0) * 0.035 + float(mini(wave - 1, 6)) * 0.03, 0.12, 0.68)
+	var hit_player := randf() < acc
+	var end := pp
+	if not hit_player:
+		end += Vector3(randf_range(-1.4, 1.4), randf_range(-0.7, 0.9), randf_range(-1.4, 1.4))
+	_enemy_tracer(from, end)
+	if _enemy_shot_snd_t <= 0.0:
+		_enemy_shot_snd_t = 0.12
+		play_sfx_3d("ar", from)
+	if hit_player and player_node.has_method("take_damage"):
+		player_node.take_damage(randf_range(float(difficulty_params()["dmg_lo"]), float(difficulty_params()["dmg_hi"])), d.global_position)
+
+func _enemy_tracer(from: Vector3, to: Vector3) -> void:
+	var m := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.02, 0.02, 1.0)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(1.0, 0.45, 0.25)
+	bm.material = mat
+	m.mesh = bm
+	add_child(m)
+	m.global_position = (from + to) * 0.5
+	m.scale = Vector3(1, 1, from.distance_to(to))
+	m.look_at(to, Vector3.UP)
+	var tw := create_tween()
+	tw.tween_interval(0.06)
+	tw.tween_callback(m.queue_free)
+
+func play_sfx(name: String, pitch_var := 0.04, vol_add := 0.0, pitch_base := 1.0) -> void:
+	if not SFX.has(name) or _sfx_pool.is_empty():
+		return
+	var ap := _sfx_pool[_sfx_idx]
+	_sfx_idx = (_sfx_idx + 1) % _sfx_pool.size()
+	ap.stream = SFX[name]
+	ap.volume_db = float(SFX_DB.get(name, -6.0)) + vol_add
+	ap.pitch_scale = pitch_base * randf_range(1.0 - pitch_var, 1.0 + pitch_var)
+	ap.play()
+
+func play_sfx_3d(name: String, pos: Vector3) -> void:
+	if not SFX.has(name):
+		return
+	var ap := AudioStreamPlayer3D.new()
+	ap.stream = SFX[name]
+	ap.volume_db = float(SFX_DB.get(name, -6.0)) + 6.0
+	ap.max_distance = 90.0
+	ap.unit_size = 6.0
+	add_child(ap)
+	ap.global_position = pos
+	ap.play()
+	ap.finished.connect(ap.queue_free)
+
+func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := "") -> void:
+	if mp_active and d.is_in_group("mp_player"):
+		mp_request_damage(int(d.get_meta("peer_id")), amount, headshot)
+		return
+	var hp: float = d.get_meta("hp") - amount
+	d.set_meta("hp", hp)
+	get_tree().call_group("hud", "show_hitmarker", hp <= 0.0, headshot)
+	play_sfx("kill" if hp <= 0.0 else "hit", 0.02, 0.0, 1.35 if headshot else 1.0)
+	for e in enemies:
+		if e["body"] == d:
+			e["hurt_t"] = 1.0
+			if hp <= 0.0 and not e["dead"]:
+				e["dead"] = true
+				e["dead_t"] = maxf(4.5 - float(wave) * 0.25, 2.2)
+				kills += 1
+				if kills % 8 == 0:
+					wave += 1
+				# NPC bot kill: wave/mode score only, never profile
+				# stats (those count multiplayer players only).
+				if int(settings.get("gamemode", 0)) == 1 and not dev_mode:
+					_mode_add_score(0, 1)
+				if flag_carrier[0] == "bot%d" % int(e.get("idx", -1)):
+					_flag_drop(0, d.global_position)
+			break
+
+# ================= Multiplayer =================
+# ENet host/join by IP. Host is authoritative for health/death/
+# respawn and map choice; movement is client-authoritative with
+# 20 Hz unreliable state + interpolation (right tradeoff for a
+# phone prototype: no input lag, simple, LAN-friendly). NPC
+# enemies are disabled in MP; remote pilots are in the "dummy"
+# group so hitscan/explosives/axe/smart-locks/minimap all treat
+# them as targets, and damage_dummy routes their damage here.
+func _build_mp_overlay() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(layer)
+	mp_status_label = Label.new()
+	mp_status_label.add_theme_font_size_override("font_size", 20)
+	mp_status_label.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
+	mp_status_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	mp_status_label.add_theme_constant_override("shadow_offset_x", 2)
+	mp_status_label.add_theme_constant_override("shadow_offset_y", 2)
+	mp_status_label.position = Vector2(24, 64)
+	layer.add_child(mp_status_label)
+	mp_feed_label = Label.new()
+	mp_feed_label.add_theme_font_size_override("font_size", 24)
+	mp_feed_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+	mp_feed_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	mp_feed_label.add_theme_constant_override("shadow_offset_x", 2)
+	mp_feed_label.add_theme_constant_override("shadow_offset_y", 2)
+	mp_feed_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	mp_feed_label.position = Vector2(-300, 90)
+	mp_feed_label.size = Vector2(600, 40)
+	mp_feed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	layer.add_child(mp_feed_label)
+	mode_label = Label.new()
+	mode_label.add_theme_font_size_override("font_size", 26)
+	mode_label.add_theme_color_override("font_color", Color(1, 1, 1))
+	mode_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	mode_label.add_theme_constant_override("shadow_offset_x", 2)
+	mode_label.add_theme_constant_override("shadow_offset_y", 2)
+	mode_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	mode_label.position = Vector2(-400, 18)
+	mode_label.size = Vector2(800, 40)
+	mode_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	layer.add_child(mode_label)
+
+func mp_set_status(text: String) -> void:
+	mp_status = text
+	if mp_status_label:
+		mp_status_label.text = text
+		mp_status_label.visible = mp_started  # menu/lobby panels show status themselves
+	get_tree().call_group("menu", "mp_status_changed", text)
+
+func mp_feed(text: String) -> void:
+	if mp_feed_label:
+		mp_feed_label.text = text
+		mp_feed_label.visible = mp_started
+	mp_feed_t = 3.5
+
+func _mp_local_name() -> String:
+	var n := String(settings.get("player_name", "Pilot")).strip_edges()
+	return n.substr(0, 16) if n != "" else "Pilot"
+
+func _mp_local_skin() -> int:
+	return clampi(int(settings.get("loadout_pilot", 0)), 0, 3)
+
+func mp_local_ips() -> Array:
+	var out: Array = []
+	for a in IP.get_local_addresses():
+		var s := String(a)
+		if s.count(".") == 3 and not s.begins_with("127."):
+			out.append(s)
+	return out
+
+func mp_host() -> void:
+	if mp_active:
+		mp_disconnect()
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(MP_PORT, MP_MAX_PLAYERS - 1)
+	if err != OK:
+		mp_set_status("Host failed (error %d). Port %d may be in use." % [err, MP_PORT])
+		return
+	multiplayer.multiplayer_peer = peer
+	mp_active = true
+	mp_is_host = true
+	mp_started = false
+	mp_in_lobby = true
+	mp_transport = "lan"
+	mp_join_code = ""
+	_mp_join_ip = ""
+	mp_peers = {1: _mp_entry(_mp_local_name(), _mp_local_skin())}
+	mp_peers[1]["team"] = 0
+	# Lobby first (Logan): wait here for pilots, host starts match.
+	state = "menu"
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if menu_cam:
+		menu_cam.current = true
+	show_menu_map(int(settings.get("map", 0)))
+	var ips := mp_local_ips()
+	mp_set_status("Lobby open — join IP: %s" % (", ".join(ips) if not ips.is_empty() else "(check Wi-Fi IP)"))
+	get_tree().call_group("menu", "show_panel", "lobby")
+	_mp_refresh_lobby()
+
+func mp_join(ip: String) -> void:
+	if mp_active:
+		mp_disconnect()
+	ip = ip.strip_edges()
+	if ip == "":
+		mp_set_status("Enter the host's IP address first.")
+		return
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, MP_PORT)
+	if err != OK:
+		mp_set_status("Join failed (error %d). Check the IP." % err)
+		return
+	multiplayer.multiplayer_peer = peer
+	mp_active = true
+	mp_is_host = false
+	mp_started = false
+	mp_in_lobby = false
+	mp_transport = "lan"
+	mp_join_code = ""
+	_mp_join_ip = ip
+	mp_peers = {}
+	mp_set_status("Connecting to lobby %s:%d ..." % [ip, MP_PORT])
+
+# --- EOS online lobbies (Epic) ---
+# EosService owns login + the EOS lobby; here we start the P2P peer
+# (host is peer id 1, same as ENet) and reuse the roster/RPC flow.
+func mp_host_eos() -> void:
+	if EosService.busy:
+		return
+	if mp_active:
+		mp_disconnect()
+	var ok: bool = await EosService.host_lobby(_mp_local_name(),
+		clampi(int(settings.get("map", 0)), 0, 2),
+		clampi(int(settings.get("gamemode", 0)), 0, 3), MP_MAX_PLAYERS)
+	if not ok:
+		mp_set_status(EosService.status)
+		return
+	var peer := EOSGMultiplayerPeer.new()
+	var err := peer.create_server(EosConfig.SOCKET_NAME)
+	if err != OK:
+		EosService.leave_lobby()
+		mp_set_status("Online lobby created but hosting failed (error %d)." % err)
+		return
+	multiplayer.multiplayer_peer = peer
+	mp_active = true
+	mp_is_host = true
+	mp_started = false
+	mp_in_lobby = true
+	mp_transport = "eos"
+	mp_join_code = EosService.join_code
+	_mp_join_ip = ""
+	mp_peers = {1: _mp_entry(_mp_local_name(), _mp_local_skin())}
+	mp_peers[1]["team"] = 0
+	state = "menu"
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if menu_cam:
+		menu_cam.current = true
+	show_menu_map(int(settings.get("map", 0)))
+	mp_set_status("Online lobby open — join code %s" % mp_join_code)
+	get_tree().call_group("menu", "show_panel", "lobby")
+	_mp_refresh_lobby()
+
+func mp_join_eos_code(code: String) -> void:
+	if EosService.busy:
+		return
+	if mp_active:
+		mp_disconnect()
+	if await EosService.join_by_code(code, _mp_local_name()):
+		mp_join_eos(EosService.host_product_user_id())
+	else:
+		mp_set_status(EosService.status)
+
+func mp_join_eos_browse(index: int) -> void:
+	if EosService.busy:
+		return
+	if mp_active:
+		mp_disconnect()
+	if await EosService.join_browse(index, _mp_local_name()):
+		mp_join_eos(EosService.host_product_user_id())
+	else:
+		mp_set_status(EosService.status)
+
+func mp_browse_eos() -> void:
+	if EosService.busy:
+		return
+	await EosService.browse(_mp_local_name())
+	mp_set_status(EosService.status)
+
+# P2P connect to the EOS lobby owner; roster/hello then run as LAN.
+func mp_join_eos(host_product_user_id: String) -> void:
+	var peer := EOSGMultiplayerPeer.new()
+	var err := peer.create_client(EosConfig.SOCKET_NAME, host_product_user_id)
+	if err != OK:
+		EosService.leave_lobby()
+		mp_set_status("Could not connect to the host (error %d). Try joining again." % err)
+		return
+	multiplayer.multiplayer_peer = peer
+	mp_active = true
+	mp_is_host = false
+	mp_started = false
+	mp_in_lobby = false
+	mp_transport = "eos"
+	mp_join_code = EosService.join_code
+	_mp_join_ip = ""
+	mp_peers = {}
+	mp_set_status("Connecting to online lobby %s ..." % mp_join_code)
+
+func _mp_eos_lobby_lost(text: String) -> void:
+	# EOS lobby closed under us (host destroyed it / disconnect).
+	# In the waiting lobby that ends the session; mid-match the P2P
+	# peer decides, so only tear down pre-match.
+	if mp_active and mp_transport == "eos" and not mp_started:
+		mp_disconnect()
+		get_tree().call_group("menu", "show_panel", "multiplayer")
+		mp_set_status(text)
+
+func mp_disconnect() -> void:
+	for id in mp_peers.keys():
+		_mp_remove_avatar(int(id))
+	mp_peers.clear()
+	if multiplayer.multiplayer_peer:
+		multiplayer.multiplayer_peer.close()
+		multiplayer.multiplayer_peer = null
+	if mp_transport == "eos":
+		EosService.leave_lobby()  # host destroys the lobby
+	mp_active = false
+	mp_is_host = false
+	mp_started = false
+	mp_in_lobby = false
+	mp_transport = ""
+	mp_join_code = ""
+	_mp_join_ip = ""
+	_mp_dead = false
+	_set_enemies_visible(true)
+	mp_set_status("")
+
+
+func mp_leave_lobby() -> void:
+	var was_host := mp_is_host
+	mp_disconnect()
+	mp_set_status("Lobby closed." if was_host else "Left the lobby.")
+
+func _mp_roster_dict() -> Dictionary:
+	var roster := {}
+	for pid in mp_peers.keys():
+		var e: Dictionary = mp_peers[pid]
+		roster[pid] = [e["name"], e["skin"], e["weapon"], e["hp"], e["alive"], e["kills"], e["deaths"], int(e.get("team", 0))]
+	return roster
+
+func _mp_apply_roster(roster: Dictionary) -> void:
+	var old := mp_peers
+	mp_peers = {}
+	for pid in roster.keys():
+		var r: Array = roster[pid]
+		var e := _mp_entry(String(r[0]), int(r[1]))
+		e["weapon"] = int(r[2]); e["hp"] = float(r[3]); e["alive"] = bool(r[4])
+		e["kills"] = int(r[5]); e["deaths"] = int(r[6])
+		e["team"] = int(r[7]) if r.size() > 7 else 0
+		if old.has(int(pid)):
+			for k in ["node", "label", "anim", "anim_state", "visual", "target_pos", "target_yaw", "seen"]:
+				if old[int(pid)].has(k):
+					e[k] = old[int(pid)][k]
+		mp_peers[int(pid)] = e
+
+func _mp_refresh_lobby() -> void:
+	get_tree().call_group("menu", "refresh_lobby")
+
+func _mp_broadcast_lobby() -> void:
+	_mp_refresh_lobby()
+	if mp_is_host and mp_in_lobby:
+		_rpc_lobby_update.rpc(_mp_roster_dict(), clampi(int(settings.get("map", 0)), 0, 2), clampi(int(settings.get("gamemode", 0)), 0, 3))
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_lobby_update(roster: Dictionary, map_id: int, gamemode: int) -> void:
+	if mp_started:
+		return
+	settings["map"] = clampi(map_id, 0, 2)
+	settings["gamemode"] = clampi(gamemode, 0, 3)
+	_mp_apply_roster(roster)
+	mp_in_lobby = true
+	state = "menu"
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if menu_cam:
+		menu_cam.current = true
+	show_menu_map(int(settings["map"]))
+	mp_set_status("In lobby — waiting for the host to start (%d/%d pilots)" % [mp_peers.size(), MP_MAX_PLAYERS])
+	get_tree().call_group("menu", "show_panel", "lobby")
+	_mp_refresh_lobby()
+
+func _mp_rebalance_teams() -> void:
+	var ids: Array = mp_peers.keys()
+	ids.sort()
+	for i in ids.size():
+		mp_peers[ids[i]]["team"] = i % 2  # host BLUE, then alternate
+
+func mp_lobby_cycle_map() -> void:
+	if not (mp_is_host and mp_in_lobby):
+		return
+	settings["map"] = (int(settings.get("map", 0)) + 1) % 3
+	save_settings()
+	show_menu_map(int(settings["map"]))
+	if mp_transport == "eos":
+		EosService.update_lobby_settings(int(settings["map"]),
+			clampi(int(settings.get("gamemode", 0)), 0, 3))
+	_mp_broadcast_lobby()
+
+func mp_lobby_cycle_gamemode() -> void:
+	if not (mp_is_host and mp_in_lobby):
+		return
+	settings["gamemode"] = (int(settings.get("gamemode", 0)) + 1) % 4
+	save_settings()
+	if mp_transport == "eos":
+		EosService.update_lobby_settings(clampi(int(settings.get("map", 0)), 0, 2),
+			int(settings["gamemode"]))
+	_mp_broadcast_lobby()
+
+# Host presses START MATCH in the lobby: everyone spawns together.
+func mp_start_match() -> void:
+	if not (mp_is_host and mp_in_lobby):
+		return
+	_mp_rebalance_teams()
+	for pid in mp_peers.keys():
+		var e: Dictionary = mp_peers[pid]
+		e["hp"] = 100.0; e["alive"] = true; e["kills"] = 0; e["deaths"] = 0
+		e["regen_delay_t"] = 0.0; e["regen_dirty"] = false; e["seen"] = false
+	var ids: Array = mp_peers.keys()
+	ids.sort()
+	var indices := {}
+	for i in ids.size():
+		indices[ids[i]] = i
+	mp_in_lobby = false
+	mp_started = true
+	_rpc_start_match.rpc(clampi(int(settings.get("map", 0)), 0, 2), clampi(int(settings.get("gamemode", 0)), 0, 3), _mp_roster_dict(), indices)
+	start_game()
+	_mp_spawn_local(int(indices.get(1, 0)))
+	for pid in mp_peers.keys():
+		if int(pid) != 1:
+			_mp_ensure_avatar(int(pid))
+	mp_set_status("Hosting match — %d pilot(s) on %s" % [mp_peers.size(), MAP_NAMES[clampi(int(settings.get("map", 0)), 0, 2)]])
+	mp_feed("Match started — %d pilots" % mp_peers.size())
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_start_match(map_id: int, gamemode: int, roster: Dictionary, indices: Dictionary) -> void:
+	settings["map"] = clampi(map_id, 0, 2)
+	settings["gamemode"] = clampi(gamemode, 0, 3)
+	_mp_apply_roster(roster)
+	mp_in_lobby = false
+	mp_started = true
+	start_game()
+	var my_id := multiplayer.get_unique_id()
+	_mp_spawn_local(int(indices.get(my_id, 0)))
+	for pid in mp_peers.keys():
+		if int(pid) != my_id:
+			_mp_ensure_avatar(int(pid))
+	mp_set_status("In match — %d pilot(s). Host map: %s" % [mp_peers.size(), MAP_NAMES[clampi(map_id, 0, 2)]])
+	mp_feed("Match started")
+
+func _mp_entry(pname: String, skin: int) -> Dictionary:
+	return {"name": pname, "skin": skin, "weapon": 0, "hp": 100.0, "alive": true, "team": 0,
+		"regen_delay_t": 0.0, "regen_dirty": false,
+		"kills": 0, "deaths": 0, "node": null, "label": null, "anim": null,
+		"anim_state": "", "target_pos": Vector3.ZERO, "target_yaw": 0.0, "seen": false}
+
+func _mp_spawn_points() -> Array:
+	var pts: Array = [player_spawn]
+	for sp in enemy_spawns:
+		pts.append(sp + Vector3(0, 1, 0))
+	return pts
+
+func _mp_team_base(team: int) -> Vector3:
+	if team == 0 or enemy_spawns.is_empty():
+		return player_spawn + Vector3(0, 1, 0)
+	var far: Vector3 = enemy_spawns[0]
+	var fd := -1.0
+	for sp in enemy_spawns:
+		var dd: float = sp.distance_to(player_spawn)
+		if dd > fd:
+			fd = dd
+			far = sp
+	return far + Vector3(0, 1, 0)
+
+func _mp_local_team() -> int:
+	var my_id := multiplayer.get_unique_id()
+	if mp_peers.has(my_id):
+		return int(mp_peers[my_id].get("team", 0))
+	return 0
+
+func _mp_spawn_local(index: int) -> void:
+	var pos: Vector3
+	if int(settings.get("gamemode", 0)) > 0:
+		pos = _mp_team_base(_mp_local_team()) + Vector3(float(index % 3 - 1) * 2.5, 0, float(index % 2) * 2.5)
+	else:
+		var pts := _mp_spawn_points()
+		pos = pts[absi(index) % pts.size()]
+	if player_node:
+		player_node.position = pos
+		player_node.velocity = Vector3.ZERO
+		player_node.yaw = player_yaw
+		player_node.pitch = 0.0
+		player_node.hp = 100.0
+		player_node.visible = true
+	_mp_dead = false
+
+func _mp_connected_to_server() -> void:
+	mp_set_status("Connected — entering lobby ...")
+	_rpc_hello.rpc_id(1, _mp_local_name(), _mp_local_skin(),
+		int(player_node.cur) if player_node else 0)
+
+func _mp_connection_failed() -> void:
+	var msg := "Connection failed. The host may have left — try joining again." \
+		if mp_transport == "eos" else \
+		"Connection failed. Same Wi-Fi? Correct IP? Host running?"
+	mp_set_status(msg)
+	mp_disconnect()
+	mp_set_status(msg)
+
+func _mp_server_disconnected() -> void:
+	var was_lobby := mp_in_lobby
+	mp_disconnect()
+	quit_to_menu()
+	mp_set_status("Host closed the lobby." if was_lobby else "Host disconnected.")
+	if was_lobby:
+		get_tree().call_group("menu", "show_panel", "multiplayer")
+
+func _mp_peer_connected(_id: int) -> void:
+	pass  # registration happens in _rpc_hello
+
+func _mp_peer_disconnected(id: int) -> void:
+	if mp_peers.has(id):
+		mp_feed("%s left" % String(mp_peers[id]["name"]))
+		_mp_remove_avatar(id)
+		mp_peers.erase(id)
+	if mp_is_host and mp_in_lobby:
+		_mp_rebalance_teams()
+		_mp_broadcast_lobby()
+	elif mp_is_host:
+		_rpc_peer_left.rpc(id)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_hello(pname: String, skin: int, weapon: int) -> void:
+	if not mp_is_host:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	var entry := _mp_entry(pname.substr(0, 16) if pname != "" else "Pilot", clampi(skin, 0, 3))
+	entry["weapon"] = weapon
+	entry["team"] = mp_peers.size() % 2  # host BLUE, joiners alternate
+	mp_peers[id] = entry
+	if mp_in_lobby and not mp_started:
+		# Wait in the lobby; host starts everyone together.
+		_mp_rebalance_teams()
+		mp_feed("%s joined the lobby" % entry["name"])
+		_mp_broadcast_lobby()
+		return
+	# Late join into a running match.
+	_mp_ensure_avatar(id)
+	var spawn_index := mp_peers.size() - 1
+	_rpc_welcome.rpc_id(id, built_map, _mp_roster_dict(), spawn_index, int(settings.get("gamemode", 0)))
+	_rpc_peer_joined.rpc(id, entry["name"], entry["skin"], weapon, int(entry["team"]))
+	mp_feed("%s joined" % entry["name"])
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_welcome(map_id: int, roster: Dictionary, spawn_index: int, gamemode: int = 0) -> void:
+	settings["map"] = clampi(map_id, 0, 2)
+	settings["gamemode"] = clampi(gamemode, 0, 3)
+	mp_peers = {}
+	for pid in roster.keys():
+		var r: Array = roster[pid]
+		var e := _mp_entry(String(r[0]), int(r[1]))
+		e["weapon"] = int(r[2]); e["hp"] = float(r[3]); e["alive"] = bool(r[4])
+		e["kills"] = int(r[5]); e["deaths"] = int(r[6])
+		e["team"] = int(r[7]) if r.size() > 7 else 0
+		mp_peers[int(pid)] = e
+	var my_id := multiplayer.get_unique_id()
+	if not mp_peers.has(my_id):
+		mp_peers[my_id] = _mp_entry(_mp_local_name(), _mp_local_skin())
+	mp_started = true
+	mp_in_lobby = false
+	start_game()
+	_mp_spawn_local(spawn_index)
+	for pid in mp_peers.keys():
+		if int(pid) != my_id:
+			_mp_ensure_avatar(int(pid))
+	mp_set_status("In match — %d pilot(s). Host map: %s" % [mp_peers.size(), MAP_NAMES[clampi(map_id, 0, 2)]])
+	mp_feed("Joined match")
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_peer_joined(id: int, pname: String, skin: int, weapon: int, team: int = 0) -> void:
+	if id == multiplayer.get_unique_id():
+		return
+	if not mp_peers.has(id):
+		var e := _mp_entry(pname, skin)
+		e["weapon"] = weapon
+		e["team"] = team
+		mp_peers[id] = e
+	_mp_ensure_avatar(id)
+	mp_feed("%s joined" % pname)
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_peer_left(id: int) -> void:
+	if mp_peers.has(id):
+		_mp_remove_avatar(id)
+		mp_peers.erase(id)
+
+func _mp_ensure_avatar(id: int) -> void:
+	if not mp_peers.has(id) or id == multiplayer.get_unique_id():
+		return
+	var e: Dictionary = mp_peers[id]
+	if e["node"] != null and is_instance_valid(e["node"]):
+		return
+	var body := CharacterBody3D.new()
+	body.name = "RemotePilot_%d" % id
+	body.set_meta("hp", float(e["hp"]))
+	body.set_meta("peer_id", id)
+	body.add_to_group("dummy")
+	body.add_to_group("mp_player")
+	var col := CollisionShape3D.new()
+	var shape := CapsuleShape3D.new()
+	shape.radius = 0.38
+	shape.height = 1.8
+	col.shape = shape
+	body.add_child(col)
+	var visual := Node3D.new()
+	visual.name = "Body"
+	body.add_child(visual)
+	e["visual"] = visual
+	_mp_build_avatar_model(e)
+	var label := Label3D.new()
+	label.text = String(e["name"])
+	label.font_size = 64
+	label.pixel_size = 0.006
+	label.position = Vector3(0, 1.35, 0)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.modulate = Color(0.75, 0.95, 1.0)
+	label.outline_size = 10
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	body.add_child(label)
+	e["label"] = label
+	body.position = e["target_pos"] if bool(e["seen"]) else player_spawn
+	body.visible = bool(e["alive"])
+	add_child(body)
+	e["node"] = body
+
+func _mp_build_avatar_model(e: Dictionary) -> void:
+	var visual: Node3D = e.get("visual")
+	if visual == null:
+		return
+	for c in visual.get_children():
+		c.queue_free()
+	var pilot: Node3D = MP_PILOT_SCENES[clampi(int(e["skin"]), 0, 3)].instantiate()
+	pilot.name = "PilotModel"
+	pilot.scale = Vector3.ONE * 0.93
+	pilot.position = Vector3(0, -0.90, 0)
+	visual.add_child(pilot)
+	PilotRigid.make_rigid(pilot, true)
+	var anim: AnimationPlayer = pilot.find_child("AnimationPlayer", true, false)
+	if anim:
+		for a_name in anim.get_animation_list():
+			anim.get_animation(a_name).loop_mode = Animation.LOOP_LINEAR
+		anim.play("idle")
+	e["anim"] = anim
+	e["anim_state"] = "idle"
+	var skel: Skeleton3D = pilot.find_child("Skeleton3D", true, false)
+	if skel and skel.find_bone("Hand_R") >= 0:
+		var attach := BoneAttachment3D.new()
+		attach.bone_name = "Hand_R"
+		skel.add_child(attach)
+		var rifle: Node3D = ENEMY_RIFLE_SCENE.instantiate()
+		rifle.scale = Vector3.ONE * 0.9
+		rifle.rotation = Vector3(0, PI, 0)
+		attach.add_child(rifle)
+
+func _mp_remove_avatar(id: int) -> void:
+	if mp_peers.has(id):
+		var n: Node = mp_peers[id].get("node")
+		if n != null and is_instance_valid(n):
+			n.queue_free()
+		mp_peers[id]["node"] = null
+
+func _mp_anim_code() -> int:
+	if player_node == null:
+		return 0
+	if float(player_node.get("sliding")) > 0.0:
+		return 3
+	if float(player_node.get("wallrun_t")) > 0.0:
+		# player wall_side < 0 means the wall is on the right; 6 = wallrun_left
+		return 4 if float(player_node.get("wall_side")) < 0.0 else 6
+	if not player_node.is_on_floor():
+		return 5
+	var sp := Vector2(player_node.velocity.x, player_node.velocity.z).length()
+	if sp > 6.0:
+		return 2
+	if sp > 0.8:
+		return 1
+	return 0
+
+func _mp_tick(delta: float) -> void:
+	if mp_feed_t > 0.0:
+		mp_feed_t -= delta
+		if mp_feed_t <= 0.0 and mp_feed_label:
+			mp_feed_label.text = ""
+	if not mp_started or state != "playing" and state != "paused":
+		return
+	# Send local state at 20 Hz
+	_mp_send_t -= delta
+	if _mp_send_t <= 0.0 and player_node:
+		_mp_send_t = 0.05
+		_rpc_state.rpc(player_node.global_position, float(player_node.yaw),
+			float(player_node.pitch), _mp_local_skin(), int(player_node.cur),
+			_mp_anim_code(), not _mp_dead)
+	# Interpolate remote avatars + animation
+	for id in mp_peers.keys():
+		if int(id) == multiplayer.get_unique_id():
+			continue
+		var e: Dictionary = mp_peers[id]
+		var n: Node3D = e.get("node")
+		if n == null or not is_instance_valid(n) or not bool(e["seen"]):
+			continue
+		var target: Vector3 = e["target_pos"]
+		if n.global_position.distance_to(target) > 10.0:
+			n.global_position = target
+		else:
+			n.global_position = n.global_position.lerp(target, clampf(delta * 14.0, 0.0, 1.0))
+		n.rotation.y = lerp_angle(n.rotation.y, float(e["target_yaw"]), clampf(delta * 14.0, 0.0, 1.0))
+	# Host-authoritative health regen: starts after 3 s without
+	# damage, 25 HP/s, replicated ~5x/s (and on reaching full).
+	if mp_is_host:
+		_mp_regen_sync_t -= delta
+		var flush := _mp_regen_sync_t <= 0.0
+		if flush:
+			_mp_regen_sync_t = 0.2
+		for pid in mp_peers.keys():
+			var pe: Dictionary = mp_peers[pid]
+			if not bool(pe["alive"]) or float(pe["hp"]) >= 100.0:
+				continue
+			pe["regen_delay_t"] = maxf(float(pe.get("regen_delay_t", 0.0)) - delta, 0.0)
+			if float(pe["regen_delay_t"]) > 0.0:
+				continue
+			pe["hp"] = minf(float(pe["hp"]) + 25.0 * delta, 100.0)
+			pe["regen_dirty"] = true
+			if flush or float(pe["hp"]) >= 100.0:
+				pe["regen_dirty"] = false
+				_rpc_health.rpc(int(pid), float(pe["hp"]), true, int(pe["kills"]), int(pe["deaths"]), "")
+				_mp_on_health(int(pid), float(pe["hp"]), true, int(pe["kills"]), int(pe["deaths"]), "")
+	# Local respawn countdown (host confirms via _rpc_health)
+	if _mp_dead:
+		_mp_respawn_t -= delta
+		mp_set_status("Down — respawning in %d ..." % maxi(1, int(ceil(_mp_respawn_t))))
+		if _mp_respawn_t <= 0.0 and mp_is_host:
+			_mp_host_respawn(1)
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_state(pos: Vector3, yaw: float, _pitch: float, skin: int, weapon: int, anim_code: int, alive: bool) -> void:
+	var id := multiplayer.get_remote_sender_id()
+	if not mp_peers.has(id):
+		mp_peers[id] = _mp_entry("Pilot", skin)
+	var e: Dictionary = mp_peers[id]
+	e["target_pos"] = pos
+	e["target_yaw"] = yaw
+	e["weapon"] = weapon
+	e["seen"] = true
+	if int(e["skin"]) != skin:
+		e["skin"] = skin
+		if e.get("node") != null:
+			_mp_build_avatar_model(e)
+	_mp_ensure_avatar(id)
+	var n: Node3D = e.get("node")
+	if n and is_instance_valid(n):
+		n.visible = alive and bool(e["alive"])
+	var anim: AnimationPlayer = e.get("anim")
+	if anim:
+		var want: String = ["idle", "run", "sprint", "slide", "wallrun_right", "fall", "wallrun_left"][clampi(anim_code, 0, 6)]
+		if String(e["anim_state"]) != want and anim.has_animation(want):
+			e["anim_state"] = want
+			anim.play(want, 0.14 if want == "slide" or want.begins_with("wallrun") else 0.24)
+		# Stride matched to replicated movement speed (less foot-sliding)
+		var n2: Node3D = e.get("node")
+		if n2 and is_instance_valid(n2):
+			var sp2 := Vector2(n2.global_position.x - float(e.get("anim_px", n2.global_position.x)), n2.global_position.z - float(e.get("anim_pz", n2.global_position.z))).length() / 0.05
+			e["anim_px"] = n2.global_position.x
+			e["anim_pz"] = n2.global_position.z
+			var ts := 1.0
+			match want:
+				"run":
+					ts = clampf(sp2 / 4.4, 0.8, 1.25)
+				"sprint":
+					ts = clampf(sp2 / 6.8, 0.85, 1.2)
+				"slide":
+					ts = 0.9
+				_:
+					if want.begins_with("wallrun"):
+						ts = clampf(sp2 / 8.0, 0.9, 1.12)
+			anim.speed_scale = lerpf(anim.speed_scale, ts, 0.35)
+
+# Shooting FX replication (damage itself is host-authoritative)
+func mp_on_shoot(weapon: int, origin: Vector3, dir: Vector3) -> void:
+	if mp_active and mp_started:
+		_rpc_shot.rpc(weapon, origin, dir)
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_shot(weapon: int, origin: Vector3, dir: Vector3) -> void:
+	var snd: String = ["ar", "smg", "gl", "pistol", "lmg", "revolver", "shotgun", "smart_fire", "sniper", "sniper", "pistol", "ar", "revolver", "charge_beam", "rpg_launch", "agl_fire", "sniper"][clampi(weapon, 0, 16)]
+	play_sfx_3d(snd, origin)
+	if weapon not in [2, 14, 15]:
+		_enemy_tracer(origin, origin + dir.normalized() * 60.0)
+
+# --- Host-authoritative damage / death / respawn ---
+func mp_request_damage(target_id: int, amount: float, headshot: bool) -> void:
+	if not mp_active:
+		return
+	if int(settings.get("gamemode", 0)) > 0 and mp_peers.has(target_id) and int(mp_peers[target_id].get("team", 0)) == _mp_local_team():
+		return  # no friendly fire in team modes
+	# Local hit feedback immediately; host confirms hp/death.
+	get_tree().call_group("hud", "show_hitmarker", false, headshot)
+	play_sfx("hit", 0.02, 0.0, 1.35 if headshot else 1.0)
+	if mp_is_host:
+		_mp_apply_damage(multiplayer.get_unique_id(), target_id, amount)
+	else:
+		_rpc_damage.rpc_id(1, target_id, clampf(amount, 0.0, 400.0))
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_damage(target_id: int, amount: float) -> void:
+	if mp_is_host:
+		_mp_apply_damage(multiplayer.get_remote_sender_id(), target_id, clampf(amount, 0.0, 400.0))
+
+func _mp_apply_damage(attacker_id: int, target_id: int, amount: float) -> void:
+	if not mp_is_host or not mp_peers.has(target_id):
+		return
+	var e: Dictionary = mp_peers[target_id]
+	if not bool(e["alive"]):
+		return
+	if int(settings.get("gamemode", 0)) > 0 and attacker_id != target_id and mp_peers.has(attacker_id) and int(mp_peers[attacker_id].get("team", 0)) == int(e.get("team", 0)):
+		return
+	if amount > 0.0:
+		e["regen_delay_t"] = 3.0  # health regen starts after 3 s no damage (Logan)
+	e["hp"] = float(e["hp"]) - amount
+	if float(e["hp"]) <= 0.0:
+		e["hp"] = 0.0
+		e["alive"] = false
+		e["deaths"] = int(e["deaths"]) + 1
+		if mp_peers.has(attacker_id) and attacker_id != target_id:
+			mp_peers[attacker_id]["kills"] = int(mp_peers[attacker_id]["kills"]) + 1
+			if int(settings.get("gamemode", 0)) == 1:
+				_mode_add_score(int(mp_peers[attacker_id].get("team", 0)), 1)
+		for fi in 2:
+			if flag_carrier[fi] == "peer%d" % target_id:
+				var vp: Vector3 = player_node.global_position if target_id == 1 and player_node else Vector3(e.get("target_pos", mode_bases[fi]))
+				_flag_drop(fi, vp)
+		_rpc_health.rpc(target_id, 0.0, false, int(e["kills"]), int(e["deaths"]),
+			String(mp_peers[attacker_id]["name"]) if mp_peers.has(attacker_id) else "?")
+		_mp_on_health(target_id, 0.0, false, int(e["kills"]), int(e["deaths"]),
+			String(mp_peers[attacker_id]["name"]) if mp_peers.has(attacker_id) else "?")
+		# Host schedules the respawn
+		var t := get_tree().create_timer(3.0)
+		t.timeout.connect(func() -> void:
+			if mp_is_host and mp_peers.has(target_id) and not bool(mp_peers[target_id]["alive"]):
+				_mp_host_respawn(target_id))
+	else:
+		_rpc_health.rpc(target_id, float(e["hp"]), true, int(e["kills"]), int(e["deaths"]), "")
+		_mp_on_health(target_id, float(e["hp"]), true, int(e["kills"]), int(e["deaths"]), "")
+
+func _mp_host_respawn(target_id: int) -> void:
+	if not mp_peers.has(target_id):
+		return
+	var e: Dictionary = mp_peers[target_id]
+	e["hp"] = 100.0
+	e["alive"] = true
+	e["regen_delay_t"] = 0.0
+	e["regen_dirty"] = false
+	var pos: Vector3
+	if int(settings.get("gamemode", 0)) > 0:
+		pos = _mp_team_base(int(e.get("team", 0))) + Vector3(randf_range(-3, 3), 0, randf_range(-3, 3))
+	else:
+		var pts := _mp_spawn_points()
+		pos = pts[randi() % pts.size()]
+	_rpc_respawn.rpc(target_id, pos)
+	_mp_on_respawn(target_id, pos)
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_n: int, killer: String) -> void:
+	_mp_on_health(target_id, hp, alive, kills_n, deaths_n, killer)
+
+func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_n: int, killer: String) -> void:
+	if mp_peers.has(target_id):
+		var e: Dictionary = mp_peers[target_id]
+		e["hp"] = hp
+		e["alive"] = alive
+		e["kills"] = kills_n
+		e["deaths"] = deaths_n
+		var n: Node3D = e.get("node")
+		if n and is_instance_valid(n):
+			n.set_meta("hp", hp)
+			n.visible = alive
+			n.collision_layer = 1 if alive else 0
+	if target_id == multiplayer.get_unique_id():
+		if player_node:
+			player_node.hp = hp
+		if not alive and not _mp_dead:
+			profile_record_death()
+			if not dev_mode:
+				begin_death_loadout()
+			_mp_dead = true
+			_mp_respawn_t = 3.0
+			if player_node:
+				player_node.visible = false
+			mp_feed("%s took you down" % killer if killer != "" else "You are down")
+			play_sfx("kill", 0.0, 0.0, 0.7)
+	elif not alive:
+		if killer == _mp_local_name() and killer != "":
+			profile_record_kill("")
+		var victim := String(mp_peers[target_id]["name"]) if mp_peers.has(target_id) else "Pilot"
+		mp_feed("%s ▸ %s" % [killer, victim])
+		get_tree().call_group("hud", "show_hitmarker", true, false)
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_respawn(target_id: int, pos: Vector3) -> void:
+	_mp_on_respawn(target_id, pos)
+
+func _mp_on_respawn(target_id: int, pos: Vector3) -> void:
+	if target_id == multiplayer.get_unique_id() and awaiting_respawn:
+		_mp_pending_respawn = pos
+		return
+	_mp_apply_respawn(target_id, pos)
+
+func _mp_apply_respawn(target_id: int, pos: Vector3) -> void:
+	if mp_peers.has(target_id):
+		var e: Dictionary = mp_peers[target_id]
+		e["hp"] = 100.0
+		e["alive"] = true
+		e["target_pos"] = pos
+		e["seen"] = true
+		var n: Node3D = e.get("node")
+		if n and is_instance_valid(n):
+			n.global_position = pos
+			n.set_meta("hp", 100.0)
+			n.visible = true
+			n.collision_layer = 1
+	if target_id == multiplayer.get_unique_id():
+		_mp_dead = false
+		if player_node:
+			player_node.position = pos
+			player_node.velocity = Vector3.ZERO
+			player_node.hp = 100.0
+			player_node.visible = true
+			for i in player_node.weapons.size():
+				player_node.ammo[i] = player_node._mag_cap(i)
+				player_node.reserve[i] = player_node.weapons[i]["reserve"]
+		mp_set_status("In match — %d pilot(s)" % mp_peers.size())
+
+# Self-damage in MP (own explosives etc.) goes through the host too.
+func mp_self_damage(amount: float) -> void:
+	if mp_is_host:
+		_mp_apply_damage(multiplayer.get_unique_id(), multiplayer.get_unique_id(), amount)
+	else:
+		_rpc_damage.rpc_id(1, multiplayer.get_unique_id(), clampf(amount, 0.0, 400.0))
+
+# --- Two-instance headless test: --mp-host-test / --mp-join-test ---
+func _mp_test_tick(delta: float) -> void:
+	_mp_test_t -= delta
+	if _mp_test_t > 0.0:
+		return
+	_mp_test_stage += 1
+	match _mp_test_stage:
+		1:
+			settings["player_name"] = "HostPilot" if _mp_test == "host" else "JoinPilot"
+			if _mp_test == "host":
+				mp_host()
+				print("MPTEST host_started peers=", mp_peers.size())
+			else:
+				mp_join("127.0.0.1")
+				print("MPTEST join_started")
+			_mp_test_t = 2.0
+		2:
+			print("MPTEST ", _mp_test, " peers=", mp_peers.keys(), " lobby=", mp_in_lobby, " started=", mp_started, " state=", state)
+			if _mp_test == "host":
+				if mp_peers.size() < 2:
+					_mp_test_stage = 1  # keep waiting in lobby
+					_mp_test_t = 1.0
+					return
+				mp_start_match()
+				print("MPTEST host_started_match peers=", mp_peers.size())
+			if player_node:
+				player_node.position += Vector3(3, 0, 0)
+			_mp_test_t = 1.5
+		3:
+			# Host shoots the joiner (host-authoritative damage path)
+			if _mp_test == "host":
+				for id in mp_peers.keys():
+					if int(id) != 1:
+						_mp_apply_damage(1, int(id), 40.0)
+						print("MPTEST host_dealt_damage to=", id)
+			_mp_test_t = 1.5
+		4:
+			var my_id := multiplayer.get_unique_id()
+			var my_hp := float(mp_peers[my_id]["hp"]) if mp_peers.has(my_id) else -1.0
+			var remote_seen := 0
+			for id in mp_peers.keys():
+				if int(id) != my_id and bool(mp_peers[id].get("seen", false)):
+					remote_seen += 1
+			print("MPTEST ", _mp_test, " RESULT peers=", mp_peers.size(),
+				" my_hp=", my_hp, " remote_seen=", remote_seen,
+				" avatars=", get_tree().get_nodes_in_group("mp_player").size(), " lobby=", mp_in_lobby)
+			_mp_test_t = 0.5
+		_:
+			get_tree().quit()
+
+# Death -> loadout menu -> respawn (Logan)
+func begin_death_loadout() -> void:
+	awaiting_respawn = true
+	state = "paused"
+	clear_input_state()
+	if not mp_active:
+		get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().call_group("menu", "show_death_loadout")
+
+func finish_respawn() -> void:
+	if not awaiting_respawn:
+		return
+	awaiting_respawn = false
+	state = "playing"
+	clear_input_state()
+	get_tree().paused = false
+	get_tree().call_group("menu", "hide_menu")
+	if mp_active:
+		if _mp_pending_respawn != Vector3.INF:
+			var pos := _mp_pending_respawn
+			_mp_pending_respawn = Vector3.INF
+			_mp_apply_respawn(multiplayer.get_unique_id(), pos)
+		# else: host respawn timer still running; _mp_on_respawn
+		# applies it when it lands. Player stays down until then.
+	elif player_node:
+		player_node.apply_loadout()
+		player_node._do_respawn()
+	if player_node and player_node.cam:
+		player_node.cam.current = true
+	if not DisplayServer.is_touchscreen_available():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+# ================= Profile stats (local save) =================
+# Name + email + stats live in user://settings.cfg on this device
+# only -- there is no account server, so the email is a local label
+# for the profile, not a login/recovery system (told to Logan).
+const PROFILE_WEAPON_NAMES := {"hmg": "M2 Browning HMG", "axe": "Throwing Axe",
+	"frag": "Frag Grenade", "molotov": "Molotov", "melee": "Melee"}
+
+func profile_weapon_name(key: String) -> String:
+	if PROFILE_WEAPON_NAMES.has(key):
+		return PROFILE_WEAPON_NAMES[key]
+	if key.is_valid_int() and player_node:
+		var i := int(key)
+		if i >= 0 and i < player_node.weapons.size():
+			return String(player_node.weapons[i]["name"])
+	return key
+
+func profile_record_kill(weapon_key := "") -> void:
+	# Profile kills/KDR count actual players only (Logan):
+	# multiplayer kills count, NPC bot kills never do.
+	if dev_mode or not mp_active:
+		return
+	settings["profile_kills"] = int(settings.get("profile_kills", 0)) + 1
+	var key := weapon_key
+	if key == "":
+		if player_node and bool(player_node.get("hmg_mounted")):
+			key = "hmg"
+		elif player_node:
+			key = str(int(player_node.cur))
+		else:
+			key = "0"
+	var wk: Dictionary = settings.get("weapon_kills", {})
+	wk[key] = int(wk.get(key, 0)) + 1
+	settings["weapon_kills"] = wk
+	save_settings()
+
+func profile_record_death() -> void:
+	# Profile deaths/KDR count actual players only (Logan):
+	# deaths in multiplayer count, SP/bot deaths never do.
+	if dev_mode or not mp_active:
+		return
+	settings["profile_deaths"] = int(settings.get("profile_deaths", 0)) + 1
+	save_settings()
+
+# SP player death hook (player._respawn_player): profile + TDM score
+# for red + drop a carried flag where you died.
+func on_player_death() -> void:
+	profile_record_death()
+	if int(settings.get("gamemode", 0)) == 1 and not dev_mode and not mp_active:
+		_mode_add_score(1, 1)
+	if flag_carrier[1] == "player" and player_node:
+		_flag_drop(1, player_node.global_position)
+
+# ================= Gamemodes =================
+func _mode_mat(c: Color, alpha := 1.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	c.a = alpha
+	m.albedo_color = c
+	m.emission_enabled = true
+	m.emission = Color(c.r, c.g, c.b)
+	m.emission_energy_multiplier = 0.55
+	if alpha < 1.0:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return m
+
+func _mode_box(parent: Node, size: Vector3, pos: Vector3, c: Color, alpha := 1.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _mode_mat(c, alpha)
+	mi.mesh = bm
+	mi.position = pos
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+func _mode_label3d(parent: Node, text: String, pos: Vector3, c: Color) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.font_size = 96
+	l.pixel_size = 0.01
+	l.position = pos
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.modulate = c
+	l.outline_size = 12
+	l.outline_modulate = Color(0, 0, 0, 0.85)
+	parent.add_child(l)
+
+func _setup_gamemode() -> void:
+	if mode_root and is_instance_valid(mode_root):
+		mode_root.queue_free()
+	mode_root = Node3D.new()
+	mode_root.name = "Gamemode"
+	add_child(mode_root)
+	mode_score = [0, 0]
+	mode_over_t = 0.0
+	var gm := int(settings.get("gamemode", 0))
+	mode_timer = [0.0, 300.0, 420.0, 300.0][clampi(gm, 0, 3)]
+	mode_bases = [player_spawn + Vector3(0, 0, 0), _mp_team_base(1)]
+	mode_bases[0].y = 1.0
+	mode_bases[1].y = 1.0
+	flag_state = ["home", "home"]
+	flag_carrier = ["", ""]
+	flag_return_t = [0.0, 0.0]
+	flag_nodes = [null, null]
+	hp_node = null
+	hp_index = 0
+	hp_rotate_t = 60.0
+	hp_tick_t = 0.0
+	if dev_mode or gm == 0:
+		_mode_update_label()
+		return
+	if gm == 2:
+		var cols := [Color(0.25, 0.55, 1.0), Color(1.0, 0.3, 0.22)]
+		for team in 2:
+			flag_home[team] = mode_bases[team]
+			flag_pos[team] = mode_bases[team]
+			# Base pad
+			var pad := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 3.2
+			cm.bottom_radius = 3.2
+			cm.height = 0.12
+			cm.radial_segments = 24
+			cm.material = _mode_mat(cols[team], 0.45)
+			pad.mesh = cm
+			pad.position = mode_bases[team] + Vector3(0, -0.4, 0)
+			pad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mode_root.add_child(pad)
+			_mode_label3d(mode_root, "BLUE FLAG" if team == 0 else "RED FLAG",
+				mode_bases[team] + Vector3(0, 4.6, 0), cols[team])
+			flag_nodes[team] = _build_flag(cols[team])
+			(flag_nodes[team] as Node3D).global_position = flag_pos[team]
+	elif gm == 3:
+		hp_points = [mode_bases[0].lerp(mode_bases[1], 0.5),
+			mode_bases[0].lerp(mode_bases[1], 0.32),
+			mode_bases[0].lerp(mode_bases[1], 0.68)]
+		for i in hp_points.size():
+			hp_points[i].y = 1.0
+		hp_node = Node3D.new()
+		mode_root.add_child(hp_node)
+		var zone := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 7.0
+		cm.bottom_radius = 7.0
+		cm.height = 3.2
+		cm.radial_segments = 28
+		cm.material = _mode_mat(Color(1.0, 0.72, 0.2), 0.16)
+		zone.mesh = cm
+		zone.position = Vector3(0, 0.6, 0)
+		zone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		hp_node.add_child(zone)
+		var ring := MeshInstance3D.new()
+		var rm := CylinderMesh.new()
+		rm.top_radius = 7.05
+		rm.bottom_radius = 7.05
+		rm.height = 0.14
+		rm.radial_segments = 28
+		rm.material = _mode_mat(Color(1.0, 0.72, 0.2), 0.8)
+		ring.mesh = rm
+		ring.position = Vector3(0, -0.9, 0)
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		hp_node.add_child(ring)
+		_mode_label3d(hp_node, "HARDPOINT", Vector3(0, 4.2, 0), Color(1.0, 0.8, 0.3))
+		hp_node.global_position = hp_points[0]
+	_mode_update_label()
+
+func _build_flag(c: Color) -> Node3D:
+	var root := Node3D.new()
+	mode_root.add_child(root)
+	_mode_box(root, Vector3(0.09, 3.4, 0.09), Vector3(0, 1.2, 0), Color(0.85, 0.87, 0.9))
+	_mode_box(root, Vector3(1.15, 0.72, 0.05), Vector3(0.62, 2.45, 0), c)
+	_mode_box(root, Vector3(0.3, 0.3, 0.3), Vector3(0, -0.35, 0), c)
+	return root
+
+func _flag_drop(team: int, pos: Vector3) -> void:
+	if flag_state[team] != "carried":
+		return
+	flag_state[team] = "dropped"
+	flag_carrier[team] = ""
+	flag_pos[team] = Vector3(pos.x, 1.0, pos.z)
+	flag_return_t[team] = 15.0
+	mp_feed("%s flag dropped" % ("BLUE" if team == 0 else "RED"))
+
+func _flag_reset(team: int) -> void:
+	flag_state[team] = "home"
+	flag_carrier[team] = ""
+	flag_pos[team] = flag_home[team]
+	flag_return_t[team] = 0.0
+
+func _mode_add_score(team: int, pts: int) -> void:
+	if mode_over_t > 0.0:
+		return
+	mode_score[team] = int(mode_score[team]) + pts
+	_mode_update_label()
+	_mode_check_win()
+
+func _mode_target() -> int:
+	return [0, 25, 3, 100][clampi(int(settings.get("gamemode", 0)), 0, 3)]
+
+func _mode_check_win() -> void:
+	if mode_over_t > 0.0:
+		return
+	var target := _mode_target()
+	var winner := -1
+	if int(mode_score[0]) >= target and target > 0:
+		winner = 0
+	elif int(mode_score[1]) >= target and target > 0:
+		winner = 1
+	elif mode_timer <= 0.0 and int(settings.get("gamemode", 0)) > 0:
+		winner = 0 if int(mode_score[0]) >= int(mode_score[1]) else 1
+	if winner >= 0:
+		mode_over_t = 6.0
+		mp_feed("%s WINS %d — %d" % ["BLUE" if winner == 0 else "RED", int(mode_score[0]), int(mode_score[1])])
+		play_sfx("kill", 0.0, 2.0, 0.8)
+
+func _mode_update_label() -> void:
+	if mode_label == null:
+		return
+	var gm := int(settings.get("gamemode", 0))
+	if dev_mode or gm == 0 or state == "menu":
+		mode_label.text = ""
+		return
+	var t := maxi(0, int(ceil(mode_timer)))
+	var extra := ""
+	if gm == 2:
+		extra = "   flags: %s / %s" % [flag_state[0], flag_state[1]]
+	elif gm == 3:
+		extra = "   zone moves %ds" % maxi(0, int(ceil(hp_rotate_t)))
+	mode_label.text = "%s   BLUE %d — %d RED   %d:%02d%s" % [
+		GAMEMODE_NAMES[gm], int(mode_score[0]), int(mode_score[1]), t / 60, t % 60, extra]
+
+func _near_xz(a: Vector3, b: Vector3, r: float) -> bool:
+	return Vector2(a.x - b.x, a.z - b.z).length() < r and absf(a.y - b.y) < 5.0
+
+func _mode_tick(delta: float) -> void:
+	var gm := int(settings.get("gamemode", 0))
+	if dev_mode or gm == 0:
+		return
+	# Clients: visuals follow host state (see _rpc_mode_state).
+	if mp_active and not mp_is_host:
+		_mode_update_visuals()
+		_mode_update_label()
+		return
+	if mode_over_t > 0.0:
+		mode_over_t -= delta
+		if mode_over_t <= 0.0:
+			_setup_gamemode()
+			if mp_active:
+				_rpc_mode_state.rpc(mode_score, mode_timer, flag_state, flag_carrier, flag_pos, hp_index, hp_rotate_t)
+		_mode_update_visuals()
+		return
+	mode_timer = maxf(mode_timer - delta, 0.0)
+	if gm == 2:
+		_mode_tick_ctf(delta)
+	elif gm == 3:
+		_mode_tick_hardpoint(delta)
+	_mode_check_win()
+	_mode_update_visuals()
+	_mode_update_label()
+	if mp_active and mp_is_host:
+		_mode_rpc_t -= delta
+		if _mode_rpc_t <= 0.0:
+			_mode_rpc_t = 0.2
+			_rpc_mode_state.rpc(mode_score, mode_timer, flag_state, flag_carrier, flag_pos, hp_index, hp_rotate_t)
+
+func _mode_update_visuals() -> void:
+	for team in 2:
+		var n: Node3D = flag_nodes[team]
+		if n and is_instance_valid(n):
+			var p: Vector3 = flag_pos[team]
+			if flag_state[team] == "carried":
+				p = _carrier_pos(flag_carrier[team], p)
+			n.global_position = p + Vector3(0, 0.4, 0)
+	if hp_node and is_instance_valid(hp_node) and not hp_points.is_empty():
+		hp_node.global_position = hp_points[clampi(hp_index, 0, hp_points.size() - 1)]
+
+func _carrier_pos(carrier: String, fallback: Vector3) -> Vector3:
+	if carrier == "player" and player_node:
+		return player_node.global_position
+	if carrier.begins_with("bot"):
+		var idx := int(carrier.substr(3))
+		for e in enemies:
+			if int(e.get("idx", -1)) == idx:
+				return (e["body"] as Node3D).global_position
+	if carrier.begins_with("peer"):
+		var pid := int(carrier.substr(4))
+		if pid == multiplayer.get_unique_id() and player_node:
+			return player_node.global_position
+		if mp_peers.has(pid):
+			var n: Node3D = mp_peers[pid].get("node")
+			if n and is_instance_valid(n):
+				return n.global_position
+			return Vector3(mp_peers[pid].get("target_pos", fallback))
+	return fallback
+
+func _mode_tick_ctf(delta: float) -> void:
+	for team in 2:
+		if flag_state[team] == "dropped":
+			flag_return_t[team] -= delta
+			if flag_return_t[team] <= 0.0:
+				_flag_reset(team)
+				mp_feed("%s flag returned" % ("BLUE" if team == 0 else "RED"))
+		if flag_state[team] == "carried":
+			flag_pos[team] = _carrier_pos(flag_carrier[team], flag_pos[team])
+	if mp_active:
+		_mode_tick_ctf_mp()
+		return
+	# --- SP: player (blue) vs bots (red) ---
+	if player_node == null:
+		return
+	var pp: Vector3 = player_node.global_position
+	# Player grabs red flag / returns blue flag / captures
+	if flag_state[1] != "carried" and _near_xz(pp, flag_pos[1], 3.0):
+		flag_state[1] = "carried"
+		flag_carrier[1] = "player"
+		mp_feed("You took the RED flag — bring it home!")
+	if flag_state[0] == "dropped" and _near_xz(pp, flag_pos[0], 3.0):
+		_flag_reset(0)
+		mp_feed("BLUE flag returned")
+	if flag_carrier[1] == "player" and flag_state[0] == "home" and _near_xz(pp, mode_bases[0], 4.0):
+		_flag_reset(1)
+		_mode_add_score(0, 1)
+		mp_feed("CAPTURE! BLUE scores")
+	# Bots grab blue flag / return red / capture
+	for e in enemies:
+		if e["dead"]:
+			continue
+		var bp: Vector3 = (e["body"] as Node3D).global_position
+		var eidx := int(e.get("idx", 0))
+		if eidx < 2 and flag_state[0] != "carried" and _near_xz(bp, flag_pos[0], 3.0):
+			flag_state[0] = "carried"
+			flag_carrier[0] = "bot%d" % eidx
+			mp_feed("RED took your flag!")
+		if flag_state[1] == "dropped" and _near_xz(bp, flag_pos[1], 3.0):
+			_flag_reset(1)
+			mp_feed("RED flag returned")
+		if flag_carrier[0] == "bot%d" % eidx and flag_state[1] == "home" and _near_xz(bp, mode_bases[1], 4.0):
+			_flag_reset(0)
+			_mode_add_score(1, 1)
+			mp_feed("RED captures!")
+
+func _mode_tick_ctf_mp() -> void:
+	for pid in mp_peers.keys():
+		var e: Dictionary = mp_peers[pid]
+		if not bool(e["alive"]):
+			continue
+		var team := int(e.get("team", 0))
+		var enemy_flag := 1 - team
+		var pos: Vector3 = player_node.global_position if int(pid) == 1 and player_node else Vector3(e.get("target_pos", Vector3.ZERO))
+		if not bool(e.get("seen", false)) and int(pid) != 1:
+			continue
+		if flag_state[enemy_flag] != "carried" and _near_xz(pos, flag_pos[enemy_flag], 3.0):
+			flag_state[enemy_flag] = "carried"
+			flag_carrier[enemy_flag] = "peer%d" % int(pid)
+			mp_feed("%s took the %s flag!" % [String(e["name"]), "RED" if enemy_flag == 1 else "BLUE"])
+		if flag_state[team] == "dropped" and _near_xz(pos, flag_pos[team], 3.0):
+			_flag_reset(team)
+			mp_feed("%s flag returned" % ("BLUE" if team == 0 else "RED"))
+		if flag_carrier[enemy_flag] == "peer%d" % int(pid) and flag_state[team] == "home" and _near_xz(pos, mode_bases[team], 4.0):
+			_flag_reset(enemy_flag)
+			_mode_add_score(team, 1)
+			mp_feed("%s CAPTURES!" % ("BLUE" if team == 0 else "RED"))
+
+func _mode_tick_hardpoint(delta: float) -> void:
+	hp_rotate_t -= delta
+	if hp_rotate_t <= 0.0:
+		hp_rotate_t = 60.0
+		hp_index = (hp_index + 1) % maxi(1, hp_points.size())
+		mp_feed("Hardpoint moved!")
+	hp_tick_t -= delta
+	if hp_tick_t > 0.0 or hp_points.is_empty():
+		return
+	hp_tick_t = 1.0
+	var zone: Vector3 = hp_points[hp_index]
+	var counts := [0, 0]
+	if mp_active:
+		for pid in mp_peers.keys():
+			var e: Dictionary = mp_peers[pid]
+			if not bool(e["alive"]):
+				continue
+			var pos: Vector3 = player_node.global_position if int(pid) == 1 and player_node else Vector3(e.get("target_pos", Vector3.ZERO))
+			if _near_xz(pos, zone, 7.0):
+				counts[int(e.get("team", 0))] += 1
+	else:
+		if player_node and _near_xz(player_node.global_position, zone, 7.0):
+			counts[0] += 1
+		if int(settings.get("difficulty", 1)) < 3:
+			for e in enemies:
+				if not e["dead"] and _near_xz((e["body"] as Node3D).global_position, zone, 7.0):
+					counts[1] += 1
+	if counts[0] > counts[1]:
+		_mode_add_score(0, 1)
+	elif counts[1] > counts[0]:
+		_mode_add_score(1, 1)
+
+@rpc("authority", "call_remote", "unreliable")
+func _rpc_mode_state(scores: Array, timer: float, f_state: Array, f_carrier: Array,
+		f_pos: Array, hp_idx: int, hp_rot: float) -> void:
+	mode_score = [int(scores[0]), int(scores[1])]
+	mode_timer = timer
+	flag_state = [String(f_state[0]), String(f_state[1])]
+	flag_carrier = [String(f_carrier[0]), String(f_carrier[1])]
+	flag_pos = [f_pos[0], f_pos[1]]
+	hp_index = hp_idx
+	hp_rotate_t = hp_rot
+	_mode_update_visuals()
+	_mode_update_label()

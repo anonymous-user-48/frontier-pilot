@@ -1,0 +1,19 @@
+# Godot 4
+.godot/
+*.import.bak
+
+# Android build output
+android/build/
+*.apk
+*.aab
+*.idsig
+
+# Export credentials / keystores
+*.keystore
+*.jks
+export_credentials.cfg
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.tmp

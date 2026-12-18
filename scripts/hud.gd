@@ -1,0 +1,1322 @@
+extends CanvasLayer
+# Touch HUD default layout matched to Logan's screenshot (normalized coords).
+# Custom multi-touch: every finger is tracked by index and assigned ONE role
+# (joystick / look / a specific button) on press, so move + look + fire work
+# simultaneously. No Godot Buttons for gameplay controls and no mouse
+# emulation, which previously made touches fight each other.
+
+var touch_state := {"move": Vector2.ZERO, "look_delta": Vector2.ZERO, "weapon": -1}
+var ammo_label: Label
+var weapon_label: Label
+var msg_label: Label
+var hitmarker: Label
+var settings_panel: PanelContainer
+var settings_list: VBoxContainer
+var joy_base: Panel
+var joy_knob: Panel
+const Icons = preload("res://scripts/icons.gd")
+var slot_panels: Array = []
+# Proper FPS HUD cards: bottom-center weapons flanked by lethal
+# (left) and tactical (right); special ability top-right.
+var weapon_cards: Array = []  # {panel, icon, name, ammo}
+var lethal_card := {}
+var tactical_card := {}
+var special_card := {}
+var passive_card := {}
+var hp_panel: Panel
+# Screen-edge vignettes (Logan): red tinge deepens as health
+# lowers; green tinge while stim is active.
+var _vignette_red: ColorRect
+var _vignette_green: ColorRect
+var _vignette_red_strength := 0.0
+var _vignette_green_strength := 0.0
+var hp_fill: Panel
+var hp_label: Label
+var hud_weapon_rects: Array = [Rect2(), Rect2()]
+var _hud_state_key := ""
+var prompt_label: Label
+var score_panel: Panel
+var score_label: Label
+var slot_labels: Array = []
+var ability_label: Label
+var lock_panels: Array = []  # Smart Pistol lock boxes (pool)
+var lock_labels: Array = []
+var smart_overlay: SmartOverlay
+var scope_overlay: ScopeOverlay
+var loadout := [0, 3]  # weapon indices in the 2 touch slots
+const SLOT_NAMES := ["AR", "SMG", "GL", "Pistol", "LMG", "Rev", "SG", "Smart"]
+var touch_controls_visible := true
+var btn_scale := 1.0
+var btn_alpha := 1.0
+# Per-button size/opacity: edit sliders only affect the last
+# touched button (Logan); global values are the fallback default
+var btn_scale_map := {}
+var btn_alpha_map := {}
+var edit_selected := "fire"
+
+func _btn_scale(id: String) -> float:
+	return clampf(float(btn_scale_map.get(id, btn_scale)), 0.6, 1.6)
+
+func _btn_alpha(id: String) -> float:
+	return clampf(float(btn_alpha_map.get(id, btn_alpha)), 0.15, 1.0)
+var btn_defaults := {}  # id -> default normalized center
+var joy_default := JOY_CENTER
+var joy_pos := JOY_CENTER
+var edit_mode := false
+var edit_label: Label
+var edit_done_panel: Panel
+var edit_reset_panel: Panel
+var edit_done_label: Label
+var edit_reset_label: Label
+var edit_done_rect := Rect2()
+var edit_reset_rect := Rect2()
+# In-edit-mode size/opacity sliders (live preview, saved)
+var edit_size_rect := Rect2()
+var edit_alpha_rect := Rect2()
+var edit_size_track: Panel
+var edit_alpha_track: Panel
+var edit_size_knob: Panel
+var edit_alpha_knob: Panel
+var edit_size_label: Label
+var edit_alpha_label: Label
+var _touch_override := false  # player tapped screen while pad connected
+
+# id -> {label, center (normalized), radius (fraction of screen height), key, toggle, panel, lbl}
+var buttons: Array = []
+var touch_roles := {} # touch index -> role string ("joy", "look", button id, "slot:N", "gear", "settings")
+var joy_id := -1
+var look_id := -1
+var joy_center := Vector2.ZERO
+var settings_rows: Array = [] # {rect, action, label}
+
+
+# TF2 Smart Pistol HUD: red lock-zone brackets, diamond lock markers
+# with pips, curving red lines from the gun to each lock (the paths
+# the rounds will take) plus lines connecting the locks. The normal
+# crosshair at all while the Smart Pistol is equipped.
+class SmartOverlay:
+	extends Control
+	var boxes: Array = []
+	var active := false
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+	func _diamond(c: Vector2, r: float) -> PackedVector2Array:
+		return PackedVector2Array([c + Vector2(0, -r), c + Vector2(r, 0), c + Vector2(0, r), c + Vector2(-r, 0), c + Vector2(0, -r)])
+	func _draw() -> void:
+		if not active:
+			return
+		var vp := size
+		if vp.x <= 0.0:
+			vp = get_viewport_rect().size
+		var center := vp * 0.5
+		var red := Color(1.0, 0.18, 0.12, 0.9)
+		var orange := Color(1.0, 0.55, 0.15, 0.95)
+		var cyan := Color(0.35, 0.95, 1.0, 0.9)
+		# Lock-zone corner brackets (keep targets inside to lock)
+		var zw := vp.x * 0.27
+		var zh := vp.y * 0.34
+		var cl := vp.y * 0.055
+		for sx in [-1.0, 1.0]:
+			for sy in [-1.0, 1.0]:
+				var corner := center + Vector2(sx * zw, sy * zh)
+				draw_line(corner, corner - Vector2(sx * cl, 0), red, 3.0, true)
+				draw_line(corner, corner - Vector2(0, sy * cl), red, 3.0, true)
+		# Lines connecting the locks (chain, left to right)
+		var pts: Array = []
+		for b in boxes:
+			pts.append(b["pos"])
+		pts.sort_custom(func(a, b): return a.x < b.x)
+		for i in range(pts.size() - 1):
+			draw_line(pts[i], pts[i + 1], Color(1.0, 0.35, 0.15, 0.55), 2.0, true)
+		# Curving red lines from the pistol to each lock
+		var origin := Vector2(vp.x * 0.62, vp.y * 0.76)
+		for b in boxes:
+			var target: Vector2 = b["pos"]
+			var prog: float = float(b["prog"])
+			var ctrl := (origin + target) * 0.5 + Vector2((target.x - center.x) * 0.25, -vp.y * 0.10)
+			var line := PackedVector2Array()
+			for i in 25:
+				var t := float(i) / 24.0
+				line.append(origin.lerp(ctrl, t).lerp(ctrl.lerp(target, t), t))
+			var a := 0.30 + 0.65 * clampf(prog / 3.0, 0.0, 1.0)
+			draw_polyline(line, Color(1.0, 0.20, 0.12, a), 2.5, true)
+		# Lock markers: shrinking diamond + corner brackets + pips
+		for b in boxes:
+			var pos: Vector2 = b["pos"]
+			var prog: float = float(b["prog"])
+			var col := orange if prog >= 1.0 else cyan
+			var r := lerpf(vp.y * 0.075, vp.y * 0.048, clampf(prog / 3.0, 0.0, 1.0))
+			draw_polyline(_diamond(pos, r), col, 3.0, true)
+			var bs := r * 1.25
+			var bl := r * 0.45
+			for sx in [-1.0, 1.0]:
+				for sy in [-1.0, 1.0]:
+					var corner := pos + Vector2(sx * bs, sy * bs)
+					draw_line(corner, corner - Vector2(sx * bl, 0), col, 2.5, true)
+					draw_line(corner, corner - Vector2(0, sy * bl), col, 2.5, true)
+			draw_circle(pos, 3.5, col)
+			# Lock pips under the marker (filled = locked rounds)
+			for i in 3:
+				var pip := pos + Vector2((i - 1) * vp.y * 0.028, r + vp.y * 0.030)
+				if prog >= float(i + 1):
+					draw_colored_polygon(_diamond(pip, vp.y * 0.011), orange)
+				else:
+					draw_polyline(_diamond(pip, vp.y * 0.011), Color(1, 1, 1, 0.45), 1.5, true)
+
+# Real minimap (Logan): actual map footprints scanned from the built
+# map geometry, live enemy dots, player arrow with facing cone.
+class Minimap:
+	extends Control
+	var rects: Array = []  # [Rect2 world xz, Color]
+	var bounds := Rect2(-90, -34, 180, 68)
+	var player_pos := Vector2.ZERO
+	var player_yaw := 0.0
+	var enemy_pts: Array = []
+	var map_name := ""
+	func _w2m(p: Vector2) -> Vector2:
+		var pad := 7.0
+		var avail := size - Vector2(pad, pad) * 2.0
+		var sc := minf(avail.x / bounds.size.x, avail.y / bounds.size.y)
+		var origin := (size - bounds.size * sc) * 0.5
+		return origin + (p - bounds.position) * sc
+	func _draw() -> void:
+		var bg := StyleBoxFlat.new()
+		bg.bg_color = Color(0.05, 0.08, 0.1, 0.78)
+		bg.set_corner_radius_all(14)
+		bg.border_color = Color(0.35, 0.8, 0.9, 0.65)
+		bg.set_border_width_all(2)
+		draw_style_box(bg, Rect2(Vector2.ZERO, size))
+		# Map boundary + building/cover footprints
+		var b0 := _w2m(bounds.position)
+		var b1 := _w2m(bounds.position + bounds.size)
+		draw_rect(Rect2(b0, b1 - b0), Color(0.16, 0.22, 0.2, 0.9))
+		for r in rects:
+			var wr: Rect2 = r[0]
+			var p0 := _w2m(wr.position)
+			var p1 := _w2m(wr.position + wr.size)
+			draw_rect(Rect2(p0, (p1 - p0).max(Vector2(1.5, 1.5))), r[1])
+		# Enemies
+		for ep in enemy_pts:
+			var mp := _w2m(ep)
+			draw_circle(mp, 4.2, Color(0.95, 0.22, 0.16))
+			draw_arc(mp, 4.2, 0, TAU, 16, Color(1, 1, 1, 0.8), 1.2)
+		# Player arrow + facing cone (forward = (-sin yaw, -cos yaw) in xz)
+		var pp := _w2m(player_pos)
+		var fwd := Vector2(-sin(player_yaw), -cos(player_yaw))
+		var side := Vector2(-fwd.y, fwd.x)
+		var cone := PackedVector2Array([pp, pp + (fwd * 26.0 + side * 11.0),
+			pp + (fwd * 26.0 - side * 11.0)])
+		draw_colored_polygon(cone, Color(0.4, 0.85, 1.0, 0.22))
+		var tri := PackedVector2Array([pp + fwd * 8.0, pp - fwd * 5.5 + side * 4.6,
+			pp - fwd * 5.5 - side * 4.6])
+		draw_colored_polygon(tri, Color(0.45, 0.9, 1.0))
+		draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]),
+			Color(1, 1, 1, 0.9), 1.4)
+		if map_name != "":
+			draw_string(get_theme_default_font(), Vector2(9, 17), map_name,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.85, 0.92, 0.95, 0.9))
+			draw_string(get_theme_default_font(), Vector2(size.x - 20, 17), "N",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.95, 0.6, 0.2, 0.95))
+
+var minimap: Minimap
+var _minimap_map := -99
+var _minimap_t := 0.0
+
+const JOY_CENTER := Vector2(0.186, 0.750)
+const JOY_R := 0.168 # fraction of height (Logan's screenshot layout)
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS  # hide HUD cards in menus (tree paused)
+	add_to_group("hud")
+	_build()
+	apply_button_settings()
+	get_viewport().size_changed.connect(_layout)
+	_layout()
+	set_weapon("Assault Rifle", 30, 180, 0)
+	if msg_label:
+		msg_label.visible = false  # no top-center status text (Logan)
+
+func set_touch_controls_visible(v: bool) -> void:
+	if edit_mode:
+		v = true
+	if touch_controls_visible == v:
+		return
+	if not v:
+		clear_touch_state()
+	touch_controls_visible = v
+	for b in buttons:
+		b["panel"].visible = v
+		b["lbl"].visible = v
+	joy_base.visible = v
+	joy_knob.visible = v
+	# Weapon/lethal/tactical/special HUD cards stay visible either way
+	# (proper HUD for controller too); only touch buttons hide.
+	# Kept visible either way: crosshair, hitmarker, minimap,
+	# message + prompt labels.
+
+func _process(_delta: float) -> void:
+	var game := get_tree().get_first_node_in_group("game")
+	if game == null:
+		return
+	var pad_connected: bool = not Input.get_connected_joypads().is_empty()
+	if pad_connected and game.pad_mode():
+		_touch_override = false
+	set_touch_controls_visible(not pad_connected or _touch_override)
+	# HUD cards are not touch buttons: they stay up with a controller
+	# too, but only in gameplay (not menus/pause/button-edit).
+	_update_minimap(game, _delta)
+	var show_cards: bool = str(game.get("state")) == "playing" and not edit_mode
+	for c in weapon_cards + [lethal_card, tactical_card, special_card, passive_card]:
+		if c.is_empty():
+			continue
+		for k in ["panel", "icon", "title", "status"]:
+			c[k].visible = show_cards
+	if hp_panel:
+		hp_panel.visible = show_cards
+		hp_fill.visible = show_cards
+		hp_label.visible = show_cards
+	_update_vignettes(game, show_cards, _delta)
+
+func _update_vignettes(game: Node, playing: bool, delta: float) -> void:
+	if _vignette_red == null or _vignette_green == null:
+		return
+	var red_target := 0.0
+	var green_target := 0.0
+	var hp_frac := 1.0
+	if playing:
+		var player: Node = game.get("player_node")
+		if player:
+			hp_frac = clampf(float(player.get("hp")) / 100.0, 0.0, 1.0)
+			if hp_frac < 0.995:
+				red_target = pow(1.0 - hp_frac, 1.5) * 0.85
+			if float(player.get("stim_t")) > 0.0:
+				green_target = 0.50
+	_vignette_red_strength = lerpf(_vignette_red_strength, red_target, 1.0 - exp(-delta * 6.0))
+	_vignette_green_strength = lerpf(_vignette_green_strength, green_target, 1.0 - exp(-delta * 8.0))
+	var t := float(Time.get_ticks_msec()) / 1000.0
+	var red_show := _vignette_red_strength
+	if playing and hp_frac < 0.30 and hp_frac > 0.0:
+		red_show += 0.08 * (0.5 + 0.5 * sin(t * 5.0))  # low-HP pulse
+	var green_show := _vignette_green_strength
+	if green_show > 0.003:
+		green_show += 0.04 * sin(t * 7.0)  # stim shimmer
+	_vignette_red.visible = playing and red_show > 0.003
+	_vignette_green.visible = playing and green_show > 0.003
+	if _vignette_red.visible:
+		(_vignette_red.material as ShaderMaterial).set_shader_parameter("strength", clampf(red_show, 0.0, 0.95))
+	if _vignette_green.visible:
+		(_vignette_green.material as ShaderMaterial).set_shader_parameter("strength", clampf(green_show, 0.0, 0.95))
+
+func _update_minimap(game: Node, delta: float) -> void:
+	if minimap == null:
+		return
+	var playing: bool = str(game.get("state")) in ["playing", "paused"] and not edit_mode
+	minimap.visible = playing
+	if not playing:
+		return
+	_minimap_t -= delta
+	if _minimap_map != int(game.get("built_map")):
+		_minimap_map = int(game.get("built_map"))
+		_scan_minimap(game)
+	if _minimap_t > 0.0:
+		return
+	_minimap_t = 0.08
+	var player: Node3D = game.get("player_node")
+	if player:
+		minimap.player_pos = Vector2(player.global_position.x, player.global_position.z)
+		minimap.player_yaw = float(player.get("yaw"))
+	var pts: Array = []
+	for e in game.get("enemies"):
+		var body: Node3D = e.get("body")
+		if body and body.visible and float(body.get_meta("hp", 100.0)) > 0.0:
+			pts.append(Vector2(body.global_position.x, body.global_position.z))
+	minimap.enemy_pts = pts
+	minimap.queue_redraw()
+
+func _scan_minimap(game: Node) -> void:
+	var bounds_list := [Rect2(-90, -34, 180, 68), Rect2(-62, -62, 124, 124),
+		Rect2(-90, -70, 180, 140), Rect2(-35, -40, 70, 80)]
+	minimap.bounds = bounds_list[clampi(_minimap_map, 0, 3)]
+	minimap.map_name = game.MAP_NAMES[clampi(_minimap_map, 0, 3)]
+	# Footprints are captured by main before the map meshes are
+	# merged into chunks (merged geometry has no per-building
+	# footprints left to scan).
+	var captured: Array = game.get("minimap_rects")
+	if captured != null and not captured.is_empty():
+		minimap.rects = captured
+		minimap.queue_redraw()
+		return
+	var rects: Array = []
+	var root_node: Node = game.get("map_root")
+	if root_node:
+		for n in root_node.get_children():
+			if not (n is StaticBody3D) or n.get_child_count() == 0:
+				continue
+			if n.name in ["Ground", "Perimeter", "InvisibleBorder", "DirtRoad", "DirtRoad2"]:
+				continue
+			var mi := n.get_child(0) as MeshInstance3D
+			if mi == null:
+				continue
+			var pos: Vector3 = (n as Node3D).position
+			if pos.y > 26.0:
+				continue
+			var col := Color(0.62, 0.66, 0.7, 0.95)
+			if mi.mesh is BoxMesh:
+				var sz: Vector3 = (mi.mesh as BoxMesh).size
+				if sz.y < 0.7 or (minf(sz.x, sz.z) < 1.6 and maxf(sz.x, sz.z) < 3.0):
+					continue
+				var mat := (mi.mesh as BoxMesh).material as StandardMaterial3D
+				if mat:
+					col = mat.albedo_color.lightened(0.12)
+					col.a = 0.95
+				rects.append([Rect2(pos.x - sz.x * 0.5, pos.z - sz.z * 0.5, sz.x, sz.z), col])
+			elif mi.mesh is CylinderMesh:
+				var r: float = (mi.mesh as CylinderMesh).bottom_radius
+				if r < 1.0:
+					continue
+				rects.append([Rect2(pos.x - r, pos.z - r, r * 2, r * 2), col])
+	minimap.rects = rects
+	minimap.queue_redraw()
+
+func _circle_style(c: Color, radius: float) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = c
+	s.corner_radius_top_left = int(radius)
+	s.corner_radius_top_right = int(radius)
+	s.corner_radius_bottom_left = int(radius)
+	s.corner_radius_bottom_right = int(radius)
+	s.border_color = Color(1, 1, 1, 0.25)
+	s.set_border_width_all(2)
+	return s
+
+func _make_panel(color: Color) -> Panel:
+	var p := Panel.new()
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_theme_stylebox_override("panel", _circle_style(color, 999.0))
+	add_child(p)
+	return p
+
+func _make_label(text: String, size_px: int) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", size_px)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	l.add_theme_constant_override("shadow_offset_x", 1)
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	add_child(l)
+	return l
+
+func _add_button(id: String, text: String, center: Vector2, radius_h: float, key: String, toggle: bool = false) -> void:
+	var panel := _make_panel(Color(0.05, 0.06, 0.08, 0.45))
+	var lbl := _make_label(text, 16)
+	btn_defaults[id] = center
+	buttons.append({"id": id, "text": text, "center": center, "r": radius_h,
+		"key": key, "toggle": toggle, "panel": panel, "lbl": lbl, "touch": -1, "on": false})
+	if key != "":
+		touch_state[key] = false
+
+func _make_vignette(tint: Color) -> ColorRect:
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rect.color = Color(1, 1, 1, 1)
+	rect.visible = false
+	var shader := Shader.new()
+	shader.code = "shader_type canvas_item;\nuniform vec4 tint : source_color = vec4(1.0, 0.0, 0.0, 1.0);\nuniform float strength = 0.0;\nvoid fragment() {\n\tvec2 uv = UV * 2.0 - 1.0;\n\tuv.x *= 0.82;\n\tfloat d = length(uv);\n\tfloat v = smoothstep(0.52, 1.28, d);\n\tCOLOR = vec4(tint.rgb, tint.a * v * strength);\n}\n"
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("strength", 0.0)
+	rect.material = mat
+	add_child(rect)
+	return rect
+
+func _build() -> void:
+	_vignette_red = _make_vignette(Color(0.85, 0.05, 0.03, 1.0))
+	_vignette_green = _make_vignette(Color(0.10, 0.85, 0.25, 1.0))
+	# Real minimap top-left
+	minimap = Minimap.new()
+	minimap.name = "minimap"
+	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	minimap.clip_contents = true
+	add_child(minimap)
+	# Crosshair + hitmarker
+	var cross := _make_label("+", 30)
+	cross.name = "crosshair"
+	smart_overlay = SmartOverlay.new()
+	add_child(smart_overlay)
+	hitmarker = _make_label("X", 32)
+	hitmarker.add_theme_color_override("font_color", Color(1, 0.3, 0.2))
+	hitmarker.visible = false
+	weapon_label = _make_label("", 18)
+	ammo_label = _make_label("", 24)
+	msg_label = _make_label("", 17)
+	prompt_label = _make_label("", 22)
+	score_panel = _make_panel(Color(0.04, 0.06, 0.09, 0.85))
+	score_panel.visible = false
+	score_label = _make_label("", 26)
+	score_label.visible = false
+	# Joystick
+	joy_base = _make_panel(Color(0.05, 0.06, 0.08, 0.35))
+	joy_knob = _make_panel(Color(0.85, 0.85, 0.88, 0.55))
+	# Buttons (normalized center, radius as frac of height). Default layout
+	# measured from Logan's 2026-12-18 screenshot (45668_15_9pfy.png):
+	# Crouch/Jump centre-top, big FIRE top-right, big ADS bottom-right,
+	# Lethal/Reload/Tactical/Melee around them, joystick bottom-left.
+	# Saved custom positions/sizes still override these defaults; Reset
+	# touch buttons returns to exactly this layout. No prone/Sprint button
+	# (sprint is automatic when moving forward).
+	_add_button("crouch_btn", "Crouch", Vector2(0.353, 0.222), 0.095, "crouch")
+	_add_button("jump2", "Jump", Vector2(0.417, 0.272), 0.087, "jump")
+	# Right side
+	_add_button("gadget", "Lethal", Vector2(0.560, 0.275), 0.090, "gadget")
+	_add_button("fire", "FIRE", Vector2(0.685, 0.231), 0.168, "fire")
+	_add_button("heal", "Spec", Vector2(0.835, 0.210), 0.085, "special")
+	_add_button("reload", "Reload", Vector2(0.775, 0.405), 0.095, "reload")
+	_add_button("gadget2_btn", "Tactical", Vector2(0.902, 0.373), 0.090, "gadget2")
+	_add_button("melee", "Melee", Vector2(0.687, 0.544), 0.095, "melee")
+	_add_button("ads_big", "ADS", Vector2(0.838, 0.683), 0.168, "ads", true)
+	_add_button("gear", "⚙", Vector2(0.955, 0.080), 0.050, "")
+	_build_hud_cards()
+	_build_settings()
+
+func _card_style(selected: bool, ready: bool = false) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.10, 0.13, 0.17, 0.88) if selected else Color(0.04, 0.06, 0.09, 0.78)
+	st.border_color = Color(0.95, 0.55, 0.15, 0.95) if selected else (Color(0.35, 0.9, 1.0, 0.8) if ready else Color(1, 1, 1, 0.28))
+	st.set_border_width_all(3 if selected else 2)
+	st.set_corner_radius_all(10)
+	return st
+
+func _make_card() -> Dictionary:
+	var panel := Panel.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_theme_stylebox_override("panel", _card_style(false))
+	add_child(panel)
+	var icon := TextureRect.new()
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	add_child(icon)
+	var title := _make_label("", 15)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	var status := _make_label("", 20)
+	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	return {"panel": panel, "icon": icon, "title": title, "status": status}
+
+func _build_hud_cards() -> void:
+	lethal_card = _make_card()
+	for i in 2:
+		var c := _make_card()
+		weapon_cards.append(c)
+		slot_panels.append(c["panel"])
+		slot_labels.append(c["title"])
+	tactical_card = _make_card()
+	special_card = _make_card()
+	passive_card = _make_card()
+	hp_panel = Panel.new()
+	hp_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_panel.add_theme_stylebox_override("panel", _card_style(false))
+	add_child(hp_panel)
+	hp_fill = Panel.new()
+	hp_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fs := StyleBoxFlat.new()
+	fs.bg_color = Color(0.25, 0.85, 0.45, 0.9)
+	fs.set_corner_radius_all(5)
+	hp_fill.add_theme_stylebox_override("panel", fs)
+	add_child(hp_fill)
+	hp_label = _make_label("HP 100", 16)
+	hp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	# Legacy center labels replaced by the cards.
+	weapon_label.visible = false
+	ammo_label.visible = false
+	set_hud_state({"primary": 0, "secondary": 3, "cur": 0, "ammo": [30, 12],
+		"reserve": [180, 96], "lethal_kind": "axe", "lethal_status": "x2",
+		"lethal_ready": true, "tactical_kind": "cloak", "tactical_status": "READY",
+		"tactical_ready": true, "special_kind": "smart", "special_status": "READY",
+		"special_ready": true, "hp": 100})
+
+func _layout_card(c: Dictionary, rect: Rect2, icon_h_frac: float = 0.58, status_frac: float = 0.26, status_top: bool = false) -> void:
+	c["panel"].position = rect.position
+	c["panel"].size = rect.size
+	var pad := rect.size.y * 0.08
+	c["icon"].position = rect.position + Vector2(pad, pad * 0.5)
+	c["icon"].size = Vector2((rect.size.x * 0.68 if status_top else rect.size.x - pad * 2.0), rect.size.y * icon_h_frac)
+	c["title"].position = rect.position + Vector2(pad + 2, rect.size.y * 0.62)
+	c["title"].size = Vector2(rect.size.x * (0.92 if status_top else 0.56), rect.size.y * 0.34)
+	c["title"].add_theme_font_size_override("font_size", maxi(11, int(rect.size.y * 0.18)))
+	c["status"].position = rect.position + Vector2(rect.size.x * 0.56, rect.size.y * (0.04 if status_top else 0.58))
+	c["status"].size = Vector2(rect.size.x * 0.40, rect.size.y * 0.38)
+	c["status"].add_theme_font_size_override("font_size", maxi(12, int(rect.size.y * status_frac)))
+
+func _slot_rect(i: int, vp: Vector2) -> Rect2:
+	if hud_weapon_rects[i].size.x > 0.0:
+		return hud_weapon_rects[i]
+	var sc := clampf(vp.y / 720.0, 0.75, 1.25)
+	var w := 196.0 * sc
+	var h := 80.0 * sc
+	return Rect2(Vector2(vp.x * 0.5 - w - 52.0 * sc + i * (w + 8.0 * sc), vp.y - h - 14.0 * sc), Vector2(w, h))
+
+func set_loadout(lo: Array) -> void:
+	if lo.size() < 2:
+		return
+	loadout = [int(lo[0]), int(lo[1])]
+	_hud_state_key = ""  # force card refresh with new loadout
+	_layout()
+
+func _layout() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 0.0:
+		return
+	if minimap:
+		var d := vp.y * 0.27
+		minimap.position = Vector2(vp.x * 0.018, vp.y * 0.035)
+		minimap.size = Vector2(d, d)
+	var cross := get_node_or_null("crosshair") as Label
+	if cross:
+		cross.position = vp * 0.5 - Vector2(20, 24)
+		cross.size = Vector2(40, 48)
+	hitmarker.position = vp * 0.5 - Vector2(20, 26)
+	hitmarker.size = Vector2(40, 52)
+	weapon_label.visible = false
+	ammo_label.visible = false
+	msg_label.visible = false
+	prompt_label.position = Vector2(vp.x * 0.30, vp.y * 0.62)
+	prompt_label.size = Vector2(vp.x * 0.40, 34)
+	score_panel.position = Vector2(vp.x * 0.32, vp.y * 0.22)
+	score_panel.size = Vector2(vp.x * 0.36, vp.y * 0.4)
+	score_label.position = score_panel.position
+	score_label.size = score_panel.size
+	joy_center = Vector2(vp.x * joy_pos.x, vp.y * joy_pos.y)
+	var jr := vp.y * JOY_R * _btn_scale("joystick")
+	joy_base.position = joy_center - Vector2(jr, jr)
+	joy_base.size = Vector2(jr, jr) * 2.0
+	if joy_id == -1:
+		_place_knob(Vector2.ZERO)
+	for b in buttons:
+		var r: float = vp.y * b["r"] * _btn_scale(b["id"])
+		var c := Vector2(vp.x * b["center"].x, vp.y * b["center"].y)
+		b["panel"].position = c - Vector2(r, r)
+		b["panel"].size = Vector2(r, r) * 2.0
+		b["lbl"].position = c - Vector2(r, r)
+		b["lbl"].size = Vector2(r, r) * 2.0
+		b["lbl"].add_theme_font_size_override("font_size", maxi(13, int(r * 0.42)))
+	_layout_hud_cards(vp)
+	if settings_panel:
+		settings_panel.position = Vector2(vp.x * 0.5 - 240, vp.y * 0.08)
+		settings_panel.size = Vector2(480, vp.y * 0.84)
+
+func _layout_hud_cards(vp: Vector2) -> void:
+	if weapon_cards.is_empty():
+		return
+	var sc := clampf(vp.y / 720.0, 0.75, 1.25)
+	var wh := 80.0 * sc
+	var ww := 196.0 * sc
+	var sw := 118.0 * sc
+	var gap := 8.0 * sc
+	var total := sw + gap + ww + gap + ww + gap + sw
+	var x := (vp.x - total) * 0.5
+	var y := vp.y - wh - 14.0 * sc
+	_layout_card(lethal_card, Rect2(Vector2(x, y), Vector2(sw, wh)), 0.52, 0.19, true)
+	x += sw + gap
+	for i in 2:
+		hud_weapon_rects[i] = Rect2(Vector2(x, y), Vector2(ww, wh))
+		_layout_card(weapon_cards[i], hud_weapon_rects[i])
+		x += ww + gap
+	_layout_card(tactical_card, Rect2(Vector2(x, y), Vector2(sw, wh)), 0.52, 0.19, true)
+	# Special + passive cards under the minimap (top-left, Logan)
+	var spw := 238.0 * sc
+	var card_x := vp.x * 0.018
+	var card_y := vp.y * 0.035 + vp.y * 0.27 + 8.0 * sc
+	_layout_card(special_card, Rect2(Vector2(card_x, card_y), Vector2(spw, wh)))
+	# Passive indicator under the special card (smaller)
+	_layout_card(passive_card, Rect2(Vector2(card_x, card_y + wh + 6.0 * sc), Vector2(spw, 52.0 * sc)), 0.62, 0.24, true)
+	# HP bar bottom-left
+	var hpw := 190.0 * sc
+	hp_panel.position = Vector2(16.0 * sc, vp.y - 40.0 * sc)
+	hp_panel.size = Vector2(hpw, 26.0 * sc)
+	hp_label.position = hp_panel.position + Vector2(8, 0)
+	hp_label.size = Vector2(80.0 * sc, 26.0 * sc)
+	_update_hp_fill()
+
+var _hp_frac := 1.0
+var charge_bg: Panel
+var charge_fill: Panel
+func _update_hp_fill() -> void:
+	if hp_panel == null:
+		return
+	var sc := clampf(get_viewport().get_visible_rect().size.y / 720.0, 0.75, 1.25)
+	var inner := hp_panel.size - Vector2(76.0 * sc, 10.0 * sc)
+	hp_fill.position = hp_panel.position + Vector2(72.0 * sc, 5.0 * sc)
+	hp_fill.size = Vector2(maxf(inner.x * _hp_frac, 0.0), inner.y)
+	var st := hp_fill.get_theme_stylebox("panel") as StyleBoxFlat
+	if st:
+		st.bg_color = Color(0.25, 0.85, 0.45, 0.9) if _hp_frac > 0.45 else (Color(0.95, 0.7, 0.2, 0.95) if _hp_frac > 0.22 else Color(0.95, 0.3, 0.2, 0.95))
+
+const WEAPON_TITLES := {0: "ASSAULT RIFLE", 1: "SMG", 2: "GRENADE LNCHR", 3: "PISTOL",
+	4: "LMG", 5: "REVOLVER", 6: "SHOTGUN", 7: "SMART PISTOL", 8: "DBL-BARREL SNIPER",
+	9: "THUNDER .50", 10: "BURST PISTOL", 11: "AK RIFLE", 12: "HI-PWR REVOLVER",
+	13: "CHARGE RIFLE", 14: "RPG-7", 15: "AUTO GL", 16: "DMR"}
+const ITEM_TITLES := {"axe": "AXE", "frag": "FRAG", "cloak": "CLOAK",
+	"stim": "STIM", "grapple": "GRAPPLE", "molotov": "MOLOTOV", "smoke": "SMOKE", "smart": "SMART PISTOL",
+	"hmg": "M2 HMG", "shield": "SHIELD", "slide_boost": "SLIDE BOOSTERS",
+		"jump_boost": "JUMP BOOSTERS", "wall_hang": "WALL HANGS"}
+
+func set_hud_state(d: Dictionary) -> void:
+	if weapon_cards.is_empty():
+		return
+	var key := str(d)
+	if key == _hud_state_key:
+		return
+	_hud_state_key = key
+	var prim := int(d.get("primary", loadout[0]))
+	var sec := int(d.get("secondary", loadout[1]))
+	loadout = [prim, sec]
+	var cur := int(d.get("cur", prim))
+	var ammo: Array = d.get("ammo", [0, 0])
+	var reserve: Array = d.get("reserve", [0, 0])
+	var ammo_short: Array = d.get("ammo_short", ["", ""])
+	var sec_icon := str(d.get("secondary_icon", ""))
+	for i in 2:
+		var wi: int = prim if i == 0 else sec
+		var c: Dictionary = weapon_cards[i]
+		if i == 1 and sec_icon != "":
+			c["icon"].texture = Icons.item_texture(sec_icon)
+		else:
+			c["icon"].texture = Icons.weapon_texture(wi)
+		c["title"].text = str(d.get("secondary_title", WEAPON_TITLES.get(wi, ""))) if i == 1 and d.has("secondary_title") else str(WEAPON_TITLES.get(wi, ""))
+		var a_short := str(ammo_short[i]) if i < ammo_short.size() else ""
+		c["status"].text = ("%d/%d %s" % [int(ammo[i]), int(reserve[i]), a_short]) if a_short != "" else ("%d/%d" % [int(ammo[i]), int(reserve[i])])
+		var selected: bool = cur == wi
+		if cur == -1:
+			selected = false
+		c["panel"].add_theme_stylebox_override("panel", _card_style(selected))
+		c["title"].add_theme_color_override("font_color", Color(0.95, 0.62, 0.18) if selected else Color(0.82, 0.85, 0.9))
+		c["icon"].modulate = Color(1, 1, 1, 1) if selected else Color(0.75, 0.78, 0.84, 0.9)
+	for pair in [[lethal_card, "lethal"], [tactical_card, "tactical"], [special_card, "special"]]:
+		var c2: Dictionary = pair[0]
+		var kind := str(d.get(pair[1] + "_kind", ""))
+		if kind != "":
+			c2["icon"].texture = Icons.item_texture(kind)
+		c2["title"].text = str(ITEM_TITLES.get(kind, kind.to_upper()))
+		c2["status"].text = str(d.get(pair[1] + "_status", ""))
+		var ready: bool = bool(d.get(pair[1] + "_ready", false))
+		c2["panel"].add_theme_stylebox_override("panel", _card_style(false, ready))
+		c2["icon"].modulate = Color(1, 1, 1, 1) if ready else Color(0.55, 0.58, 0.64, 0.85)
+		c2["status"].add_theme_color_override("font_color", Color(0.35, 0.9, 1.0) if ready else Color(0.75, 0.78, 0.84))
+		c2["title"].add_theme_color_override("font_color", Color(0.82, 0.85, 0.9))
+	if not passive_card.is_empty() and d.has("passive_kind"):
+		var pk := str(d["passive_kind"])
+		passive_card["icon"].texture = Icons.item_texture(pk)
+		passive_card["title"].text = str(ITEM_TITLES.get(pk, pk.to_upper()))
+		passive_card["status"].text = str(d.get("passive_status", "PASSIVE"))
+		passive_card["panel"].add_theme_stylebox_override("panel", _card_style(false, true))
+		passive_card["status"].add_theme_color_override("font_color", Color(0.35, 0.9, 1.0))
+		passive_card["title"].add_theme_color_override("font_color", Color(0.82, 0.85, 0.9))
+	_hp_frac = clampf(float(d.get("hp", 100)) / 100.0, 0.0, 1.0)
+	hp_label.text = "HP %d  W%d" % [int(d.get("hp", 100)), int(d.get("wave", 1))]
+	_update_hp_fill()
+
+func _place_knob(offset: Vector2) -> void:
+	var vp := get_viewport().get_visible_rect().size
+	var kr := vp.y * 0.064 * _btn_scale("joystick")
+	joy_knob.position = joy_center + offset - Vector2(kr, kr)
+	joy_knob.size = Vector2(kr, kr) * 2.0
+
+func _build_settings() -> void:
+	settings_panel = PanelContainer.new()
+	settings_panel.visible = false
+	settings_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(settings_panel)
+	var scroll := ScrollContainer.new()
+	scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	settings_panel.add_child(scroll)
+	settings_list = VBoxContainer.new()
+	settings_list.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	scroll.add_child(settings_list)
+
+func refresh_settings() -> void:
+	if settings_list == null:
+		return
+	for c in settings_list.get_children():
+		c.queue_free()
+	settings_rows.clear()
+	var title := Label.new()
+	title.text = "Controller remap — tap an action, then press a gamepad button. Tap ⚙ to close."
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	settings_list.add_child(title)
+	var game := get_tree().get_first_node_in_group("game")
+	if game:
+		for action in game.pad_map.keys():
+			var l := Label.new()
+			l.text = "  %s : %s" % [game.action_label(action), game.pad_button_name(int(game.pad_map[action]))]
+			l.custom_minimum_size = Vector2(440, 44)
+			l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			l.add_theme_font_size_override("font_size", 20)
+			settings_list.add_child(l)
+			settings_rows.append({"label": l, "action": action})
+	var note := Label.new()
+	note.text = "Keyboard/mouse: WASD (auto-sprint forward), Ctrl/C crouch-slide, Space jump, R reload, 1/2/Q swap weapons, RMB ADS, LMB fire."
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	settings_list.add_child(note)
+
+func set_weapon(wname: String, mag: int, reserve: int, idx: int) -> void:
+	# Cards are driven by set_hud_state (player, every frame); this
+	# keeps selection/ammo sane for one-off callers (HMG mount etc).
+	_hud_state_key = ""
+	if weapon_cards.is_empty():
+		return
+	var active_slot := loadout.find(idx)
+	for i in weapon_cards.size():
+		var c: Dictionary = weapon_cards[i]
+		c["panel"].add_theme_stylebox_override("panel", _card_style(i == active_slot))
+		if i == active_slot:
+			c["status"].text = "%d/%d" % [mag, reserve]
+
+func set_charge(frac: float) -> void:
+	if charge_bg == null:
+		charge_bg = Panel.new()
+		charge_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		charge_bg.add_theme_stylebox_override("panel", _card_style(false))
+		add_child(charge_bg)
+		charge_fill = Panel.new()
+		charge_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var fs := StyleBoxFlat.new()
+		fs.bg_color = Color(0.35, 0.9, 1.0, 0.95)
+		fs.set_corner_radius_all(5)
+		charge_fill.add_theme_stylebox_override("panel", fs)
+		add_child(charge_fill)
+	var vp := get_viewport().get_visible_rect().size
+	charge_bg.visible = frac > 0.01
+	charge_fill.visible = frac > 0.01
+	charge_bg.position = Vector2(vp.x * 0.5 - 110, vp.y * 0.56)
+	charge_bg.size = Vector2(220, 16)
+	charge_fill.position = charge_bg.position + Vector2(3, 3)
+	charge_fill.size = Vector2(214.0 * clampf(frac, 0.0, 1.0), 10)
+
+func set_prompt(s: String) -> void:
+	if prompt_label:
+		prompt_label.text = s
+
+func toggle_scoreboard(kills: int) -> void:
+	var show := not score_panel.visible
+	score_panel.visible = show
+	score_label.visible = show
+	if show:
+		score_label.text = "SCOREBOARD\n\nDummies down: %d\n\nBack / Tab to close" % kills
+
+func show_message(_s: String) -> void:
+	pass  # top-center status popups removed (Logan); HUD cards carry state
+
+func show_hitmarker(kill: bool, headshot: bool = false) -> void:
+	hitmarker.visible = true
+	hitmarker.text = "✕" if headshot else "X"
+	hitmarker.add_theme_font_size_override("font_size", 44 if headshot else 32)
+	hitmarker.add_theme_color_override("font_color", Color(0.35, 0.95, 1.0) if headshot and not kill else (Color(1, 0.15, 0.1) if kill else Color(1, 0.85, 0.3)))
+	var tw := create_tween()
+	tw.tween_interval(0.18)
+	tw.tween_callback(func() -> void: hitmarker.visible = false)
+
+func _set_button_visual(b: Dictionary) -> void:
+	var active: bool = b["touch"] != -1 or b["on"]
+	var st := b["panel"].get_theme_stylebox("panel") as StyleBoxFlat
+	if st:
+		var ba := _btn_alpha(b["id"])
+		st.bg_color = Color(0.25, 0.5, 0.75, 0.75 * ba) if active else Color(0.05, 0.06, 0.08, 0.45 * ba)
+
+func _ads_hold() -> bool:
+	var game := get_tree().get_first_node_in_group("game")
+	return game != null and bool(game.settings.get("ads_hold", false))
+
+func reset_ads_button() -> void:
+	touch_state["ads"] = false
+	for b in buttons:
+		if b["key"] == "ads":
+			b["on"] = false
+			_set_button_visual(b)
+
+func _press_button(b: Dictionary, index: int) -> void:
+	# Controller mode: on-screen FIRE/ADS are dead (palm taps while holding
+	# phone+pad re-latched touch fire). Finger becomes look-drag instead
+	# via role assignment below by simply not claiming the button.
+	if b["key"] in ["fire", "ads"]:
+		var game := get_tree().get_first_node_in_group("game")
+		if game and game.pad_mode():
+			touch_roles[index] = "look" if look_id == -1 else "dead"
+			if look_id == -1:
+				look_id = index
+			return
+	b["touch"] = index
+	touch_roles[index] = b["id"]
+	if b["id"] == "gear":
+		var game := get_tree().get_first_node_in_group("game")
+		if game:
+			game.pause_game()
+	elif b["toggle"] and not (b["key"] == "ads" and _ads_hold()):
+		# Hold-to-ADS (Settings): touch ADS is momentary, not toggle
+		b["on"] = not b["on"]
+		touch_state[b["key"]] = b["on"]
+		# Keep buttons sharing a key (two ADS buttons) in sync, otherwise
+		# one can hold the state on while the other shows off.
+		for other in buttons:
+			if other != b and other["key"] == b["key"]:
+				other["on"] = b["on"]
+				_set_button_visual(other)
+	elif b["key"] != "":
+		touch_state[b["key"]] = true
+	_set_button_visual(b)
+
+func _release_button(b: Dictionary) -> void:
+	b["touch"] = -1
+	if b["key"] == "ads" and _ads_hold():
+		b["on"] = false
+		touch_state["ads"] = false
+		_set_button_visual(b)
+		return
+	if not b["toggle"] and b["key"] != "":
+		# Only clear if no other held button shares this key (e.g. two FIRE buttons)
+		var still := false
+		for other in buttons:
+			if other != b and other["key"] == b["key"] and other["touch"] != -1:
+				still = true
+		if not still:
+			touch_state[b["key"]] = false
+	_set_button_visual(b)
+
+func _input(event: InputEvent) -> void:
+	var vp := get_viewport().get_visible_rect().size
+	if event is InputEventScreenTouch:
+		var p: Vector2 = event.position
+		if event.pressed:
+			_on_press(event.index, p, vp)
+		else:
+			_on_release(event.index)
+	elif event is InputEventScreenDrag:
+		if edit_mode:
+			_edit_drag(event.index, event.position, vp)
+			return
+		var role: String = touch_roles.get(event.index, "")
+		if role == "joy":
+			_update_joy(event.position, vp)
+		elif role in ["look", "look2"]:
+			touch_state["look_delta"] = touch_state.get("look_delta", Vector2.ZERO) + event.relative
+		elif role != "" and role not in ["slot", "settings", "dead", "gear"]:
+			# Holding a touch button (FIRE/ADS/jump/...) and dragging
+			# that same finger rotates the camera too (Logan), while
+			# the button stays held even if the finger slides off it
+			touch_state["look_delta"] = touch_state.get("look_delta", Vector2.ZERO) + event.relative
+	elif event is InputEventMouseButton and (edit_mode or not DisplayServer.is_touchscreen_available()):
+		# Desktop testing: treat mouse as a single touch (index 999)
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				_on_press(999, event.position, vp)
+			else:
+				_on_release(999)
+	elif event is InputEventMouseMotion and (edit_mode or not DisplayServer.is_touchscreen_available()):
+		if edit_mode and touch_roles.has(999):
+			_edit_drag(999, event.position, vp)
+			return
+		var role2: String = touch_roles.get(999, "")
+		if role2 == "joy":
+			_update_joy(event.position, vp)
+		elif role2 == "look":
+			touch_state["look_delta"] = touch_state.get("look_delta", Vector2.ZERO) + event.relative
+
+func _on_press(index: int, p: Vector2, vp: Vector2) -> void:
+	if edit_mode:
+		_edit_press(index, p, vp)
+		return
+	if touch_roles.has(index):
+		return
+	if not touch_controls_visible:
+		# First tap with a pad connected just brings the touch UI back.
+		_touch_override = true
+		set_touch_controls_visible(true)
+		touch_roles[index] = "dead"
+		return
+	# Settings panel open: taps go to remap rows (or gear to close)
+	if settings_panel.visible:
+		for b in buttons:
+			if b["id"] == "gear" and _hit(b, p, vp):
+				_press_button(b, index)
+				return
+		for row in settings_rows:
+			var l: Label = row["label"]
+			if l.get_global_rect().has_point(p):
+				var game := get_tree().get_first_node_in_group("game")
+				if game:
+					game.remap_action = row["action"]
+					game.remap_armed = false
+					l.text = "  %s : press a gamepad button…" % row["action"]
+				touch_roles[index] = "settings"
+				return
+		touch_roles[index] = "settings"
+		return
+	# Buttons first (smallest radius first so overlapping big buttons don't steal)
+	var sorted := buttons.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["r"] < b["r"])
+	for b in sorted:
+		if _hit(b, p, vp):
+			_press_button(b, index)
+			return
+	# Weapon slots: 2 loadout slots -> weapon index
+	for i in 2:
+		if _slot_rect(i, vp).has_point(p):
+			touch_state["weapon"] = loadout[i]
+			touch_state["weapon_hold"] = true
+			touch_roles[index] = "slot"
+			return
+	# Joystick: generous zone around its center, bottom-left
+	if joy_id == -1 and p.distance_to(joy_center) < vp.y * 0.22 * _btn_scale("joystick"):
+		joy_id = index
+		touch_roles[index] = "joy"
+		_update_joy(p, vp)
+		return
+	# Everything else on the right 2/3 is look-drag; a second look
+	# finger still rotates even while the first is down / firing
+	if p.x > vp.x * 0.30:
+		if look_id == -1:
+			look_id = index
+			touch_roles[index] = "look"
+		else:
+			touch_roles[index] = "look2"
+		return
+	# Left side fallback: joystick if free
+	if joy_id == -1:
+		joy_id = index
+		touch_roles[index] = "joy"
+		_update_joy(p, vp)
+
+func _hit(b: Dictionary, p: Vector2, vp: Vector2) -> bool:
+	var c := Vector2(vp.x * b["center"].x, vp.y * b["center"].y)
+	# Slightly generous hit radius for thumbs
+	return p.distance_to(c) <= vp.y * b["r"] * _btn_scale(b["id"]) * 1.15
+
+func _on_release(index: int) -> void:
+	if edit_mode:
+		touch_roles.erase(index)
+		_save_button_positions()
+		return
+	var role: String = touch_roles.get(index, "")
+	if role == "slot":
+		touch_state["weapon_hold"] = false
+	touch_roles.erase(index)
+	if role == "joy":
+		joy_id = -1
+		touch_state["move"] = Vector2.ZERO
+		_place_knob(Vector2.ZERO)
+	elif role == "look":
+		look_id = -1
+	else:
+		for b in buttons:
+			if b["id"] == role and b["touch"] == index:
+				_release_button(b)
+
+func _update_joy(p: Vector2, vp: Vector2) -> void:
+	var max_r := vp.y * JOY_R * _btn_scale("joystick")
+	var d := (p - joy_center).limit_length(max_r)
+	_place_knob(d)
+	var v := d / max_r
+	if v.length() < 0.12:
+		v = Vector2.ZERO
+	touch_state["move"] = v
+
+# --- Touch button customization (size / opacity / positions) ---
+func apply_button_settings() -> void:
+	var game := get_tree().get_first_node_in_group("game")
+	if game == null:
+		return
+	btn_scale = clampf(float(game.settings.get("btn_scale", 1.0)), 0.6, 1.6)
+	btn_alpha = clampf(float(game.settings.get("btn_alpha", 1.0)), 0.15, 1.0)
+	btn_scale_map = (game.settings.get("btn_scale_map", {}) as Dictionary).duplicate()
+	btn_alpha_map = (game.settings.get("btn_alpha_map", {}) as Dictionary).duplicate()
+	var pos: Dictionary = game.settings.get("btn_pos", {})
+	for b in buttons:
+		if pos.has(b["id"]):
+			var a: Array = pos[b["id"]]
+			b["center"] = Vector2(float(a[0]), float(a[1]))
+		elif btn_defaults.has(b["id"]):
+			b["center"] = btn_defaults[b["id"]]
+		_set_button_visual(b)
+		b["lbl"].modulate.a = _btn_alpha(b["id"])
+	if pos.has("joystick"):
+		var ja: Array = pos["joystick"]
+		joy_pos = Vector2(float(ja[0]), float(ja[1]))
+	else:
+		joy_pos = joy_default
+	if joy_base:
+		joy_base.modulate.a = _btn_alpha("joystick")
+		joy_knob.modulate.a = _btn_alpha("joystick")
+	_layout()
+
+func _save_button_positions() -> void:
+	var game := get_tree().get_first_node_in_group("game")
+	if game == null:
+		return
+	var pos := {}
+	for b in buttons:
+		if b["center"] != btn_defaults.get(b["id"], b["center"]):
+			pos[b["id"]] = [b["center"].x, b["center"].y]
+	if joy_pos != joy_default:
+		pos["joystick"] = [joy_pos.x, joy_pos.y]
+	game.settings["btn_pos"] = pos
+	game.settings["btn_scale_map"] = btn_scale_map
+	game.settings["btn_alpha_map"] = btn_alpha_map
+	game.save_settings()
+
+func begin_button_edit() -> void:
+	edit_mode = true
+	var game0 := get_tree().get_first_node_in_group("game")
+	if game0:
+		set_loadout([int(game0.settings.get("loadout_primary", 0)), int(game0.settings.get("loadout_secondary", 3))])
+	process_mode = Node.PROCESS_MODE_ALWAYS  # game is paused in menus
+	clear_touch_state()
+	set_touch_controls_visible(true)
+	if edit_label == null:
+		edit_label = _make_label("", 26)
+	edit_label.text = "Drag buttons to move them — sliders edit the last touched"
+	edit_label.visible = true
+	if edit_done_panel == null:
+		edit_done_panel = _make_panel(Color(0.1, 0.45, 0.2, 0.92))
+		edit_reset_panel = _make_panel(Color(0.5, 0.15, 0.12, 0.92))
+		edit_done_label = _make_label("DONE", 30)
+		edit_reset_label = _make_label("RESET", 30)
+	if edit_size_track == null:
+		edit_size_track = _make_panel(Color(0.05, 0.06, 0.08, 0.75))
+		edit_alpha_track = _make_panel(Color(0.05, 0.06, 0.08, 0.75))
+		edit_size_knob = _make_panel(Color(0.95, 0.55, 0.15, 0.95))
+		edit_alpha_knob = _make_panel(Color(0.2, 0.75, 0.9, 0.95))
+		edit_size_label = _make_label("", 22)
+		edit_alpha_label = _make_label("", 22)
+	for n in [edit_done_panel, edit_reset_panel, edit_done_label, edit_reset_label,
+			edit_size_track, edit_alpha_track, edit_size_knob, edit_alpha_knob,
+			edit_size_label, edit_alpha_label]:
+		n.visible = true
+	_layout_edit_ui()
+
+func _layout_edit_ui() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	edit_done_rect = Rect2(Vector2(vp.x * 0.40, vp.y * 0.03), Vector2(vp.x * 0.20, vp.y * 0.09))
+	edit_reset_rect = Rect2(Vector2(vp.x * 0.63, vp.y * 0.03), Vector2(vp.x * 0.20, vp.y * 0.09))
+	if edit_label:
+		edit_label.position = Vector2(vp.x * 0.25, vp.y * 0.13)
+		edit_label.size = Vector2(vp.x * 0.5, 40)
+	if edit_done_panel:
+		edit_done_panel.position = edit_done_rect.position
+		edit_done_panel.size = edit_done_rect.size
+		edit_done_label.position = edit_done_rect.position
+		edit_done_label.size = edit_done_rect.size
+		edit_reset_panel.position = edit_reset_rect.position
+		edit_reset_panel.size = edit_reset_rect.size
+		edit_reset_label.position = edit_reset_rect.position
+		edit_reset_label.size = edit_reset_rect.size
+	# Size + opacity sliders, top-left, adjustable while dragging buttons
+	edit_size_rect = Rect2(Vector2(vp.x * 0.035, vp.y * 0.045), Vector2(vp.x * 0.30, vp.y * 0.045))
+	edit_alpha_rect = Rect2(Vector2(vp.x * 0.035, vp.y * 0.125), Vector2(vp.x * 0.30, vp.y * 0.045))
+	if edit_size_track:
+		edit_size_track.position = edit_size_rect.position
+		edit_size_track.size = edit_size_rect.size
+		edit_alpha_track.position = edit_alpha_rect.position
+		edit_alpha_track.size = edit_alpha_rect.size
+		var kd := vp.y * 0.055
+		var sf := (_btn_scale(edit_selected) - 0.6) / 1.0
+		var af := (_btn_alpha(edit_selected) - 0.15) / 0.85
+		edit_size_knob.position = Vector2(edit_size_rect.position.x + sf * edit_size_rect.size.x - kd * 0.5,
+			edit_size_rect.get_center().y - kd * 0.5)
+		edit_size_knob.size = Vector2(kd, kd)
+		edit_alpha_knob.position = Vector2(edit_alpha_rect.position.x + af * edit_alpha_rect.size.x - kd * 0.5,
+			edit_alpha_rect.get_center().y - kd * 0.5)
+		edit_alpha_knob.size = Vector2(kd, kd)
+		edit_size_label.text = "%s size  %.2f" % [edit_selected.to_upper(), _btn_scale(edit_selected)]
+		edit_size_label.position = edit_size_rect.position + Vector2(0, -vp.y * 0.042)
+		edit_size_label.size = edit_size_rect.size
+		edit_alpha_label.text = "%s opacity  %.2f" % [edit_selected.to_upper(), _btn_alpha(edit_selected)]
+		edit_alpha_label.position = edit_alpha_rect.position + Vector2(0, -vp.y * 0.042)
+		edit_alpha_label.size = edit_alpha_rect.size
+
+func end_button_edit() -> void:
+	edit_mode = false
+	_save_button_positions()
+	if edit_label:
+		edit_label.visible = false
+	for n in [edit_done_panel, edit_reset_panel, edit_done_label, edit_reset_label,
+			edit_size_track, edit_alpha_track, edit_size_knob, edit_alpha_knob,
+			edit_size_label, edit_alpha_label]:
+		if n:
+			n.visible = false
+	get_tree().call_group("menu", "show_panel", "settings")
+
+func _edit_press(index: int, p: Vector2, vp: Vector2) -> void:
+	if edit_size_rect.grow(vp.y * 0.03).has_point(p):
+		touch_roles[index] = "edit:size"
+		_edit_drag(index, p, vp)
+		return
+	if edit_alpha_rect.grow(vp.y * 0.03).has_point(p):
+		touch_roles[index] = "edit:opacity"
+		_edit_drag(index, p, vp)
+		return
+	if edit_done_rect.has_point(p):
+		end_button_edit()
+		return
+	if edit_reset_rect.has_point(p):
+		for b in buttons:
+			b["center"] = btn_defaults[b["id"]]
+		btn_scale_map.clear()
+		btn_alpha_map.clear()
+		joy_pos = joy_default
+		_save_button_positions()
+		_layout()
+		return
+	var sorted := buttons.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["r"] < b["r"])
+	for b in sorted:
+		if _hit(b, p, vp):
+			touch_roles[index] = "edit:" + b["id"]
+			edit_selected = b["id"]
+			_layout_edit_ui()
+			return
+	if p.distance_to(joy_center) < vp.y * JOY_R * _btn_scale("joystick") * 1.3:
+		touch_roles[index] = "edit:joystick"
+		edit_selected = "joystick"
+		_layout_edit_ui()
+
+func _edit_drag(index: int, p: Vector2, vp: Vector2) -> void:
+	var role: String = touch_roles.get(index, "")
+	if not role.begins_with("edit:"):
+		return
+	var id := role.substr(5)
+	if id in ["size", "opacity"]:
+		# Sliders only affect the last touched button (Logan)
+		var game := get_tree().get_first_node_in_group("game")
+		if id == "size":
+			var f := clampf((p.x - edit_size_rect.position.x) / edit_size_rect.size.x, 0.0, 1.0)
+			btn_scale_map[edit_selected] = 0.6 + f * 1.0
+		else:
+			var f2 := clampf((p.x - edit_alpha_rect.position.x) / edit_alpha_rect.size.x, 0.0, 1.0)
+			btn_alpha_map[edit_selected] = 0.15 + f2 * 0.85
+			for b in buttons:
+				if b["id"] == edit_selected:
+					_set_button_visual(b)
+					b["lbl"].modulate.a = _btn_alpha(b["id"])
+			if edit_selected == "joystick":
+				joy_base.modulate.a = _btn_alpha("joystick")
+				joy_knob.modulate.a = _btn_alpha("joystick")
+		if game:
+			game.settings["btn_scale_map"] = btn_scale_map
+			game.settings["btn_alpha_map"] = btn_alpha_map
+			game.save_settings()
+		_layout()
+		_layout_edit_ui()
+		return
+	var c := Vector2(clampf(p.x / vp.x, 0.03, 0.97), clampf(p.y / vp.y, 0.04, 0.96))
+	if id == "joystick":
+		joy_pos = c
+	else:
+		for b in buttons:
+			if b["id"] == id:
+				b["center"] = c
+	_layout()
+
+# Clear one touch key (and its buttons' toggle/held state). Called by the
+# game on controller trigger press/release so a touch ADS toggle (or a
+# palm-tapped FIRE button) can never hold aim/fire on after LT/RT is let go.
+func clear_touch_key(key: String) -> void:
+	touch_state[key] = false
+	for b in buttons:
+		if b["key"] == key:
+			b["on"] = false
+			if b["touch"] != -1:
+				touch_roles.erase(b["touch"])
+				b["touch"] = -1
+			_set_button_visual(b)
+
+# Called on every menu/pause transition: a touch release missed while the HUD
+# was paused must never leave fire/ADS/etc. latched on.
+func clear_touch_state() -> void:
+	touch_roles.clear()
+	joy_id = -1
+	look_id = -1
+	for b in buttons:
+		b["touch"] = -1
+		b["on"] = false
+		_set_button_visual(b)
+	for k in touch_state.keys():
+		if k == "move" or k == "look_delta":
+			touch_state[k] = Vector2.ZERO
+		elif k == "weapon":
+			touch_state[k] = -1
+		else:
+			touch_state[k] = false
+	_place_knob(Vector2.ZERO)
+
+# Smart Pistol lock boxes: one per locked dummy, box shrinks and
+# turns cyan->orange as locks fill (pips show lock count).
+# Sniper scope view: black outside the glass, mil-dot crosshair.
+class ScopeOverlay:
+	extends Control
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+	func _draw() -> void:
+		var vp := size
+		if vp.x <= 0.0:
+			vp = get_viewport_rect().size
+		var c := vp * 0.5
+		var r := vp.y * 0.46
+		# black surround (four rects + ring segments approximation)
+		draw_rect(Rect2(0, 0, vp.x, c.y - r), Color.BLACK)
+		draw_rect(Rect2(0, c.y + r, vp.x, vp.y - c.y - r), Color.BLACK)
+		draw_rect(Rect2(0, c.y - r, c.x - r, r * 2), Color.BLACK)
+		draw_rect(Rect2(c.x + r, c.y - r, vp.x - c.x - r, r * 2), Color.BLACK)
+		for i in 48:
+			var a := TAU * float(i) / 48.0
+			var p := c + Vector2(cos(a), sin(a)) * r
+			draw_circle(p, r * 0.16, Color.BLACK)
+		draw_arc(c, r, 0, TAU, 64, Color(0.05, 0.05, 0.06), 6.0)
+		var col := Color(0.05, 0.05, 0.05, 0.9)
+		draw_line(c + Vector2(-r, 0), c + Vector2(r, 0), col, 2.0)
+		draw_line(c + Vector2(0, -r), c + Vector2(0, r), col, 2.0)
+		for i in range(-4, 5):
+			if i == 0:
+				continue
+			draw_circle(c + Vector2(i * r * 0.18, 0), 3.0, col)
+			draw_circle(c + Vector2(0, i * r * 0.18), 3.0, col)
+
+func set_scope(on: bool) -> void:
+	if scope_overlay == null:
+		scope_overlay = ScopeOverlay.new()
+		add_child(scope_overlay)
+	scope_overlay.visible = on
+	if on:
+		scope_overlay.position = Vector2.ZERO
+		scope_overlay.size = get_viewport().get_visible_rect().size
+		scope_overlay.queue_redraw()
+	var cross := get_node_or_null("crosshair") as Label
+	if cross and on:
+		cross.visible = false
+
+
+func set_smart_locks(boxes: Array, active: bool = false, smart_equipped: bool = false) -> void:
+	if smart_overlay == null:
+		return
+	smart_overlay.boxes = boxes
+	smart_overlay.active = active
+	smart_overlay.queue_redraw()
+	var cross := get_node_or_null("crosshair") as Label
+	if cross:
+		cross.visible = not smart_equipped  # Smart Pistol: no crosshair at all
+	for panel in lock_panels:
+		panel.visible = false
+	for lbl in lock_labels:
+		lbl.visible = false
+
+func set_abilities(_text: String) -> void:
+	# Replaced by the structured HUD cards (set_hud_state).
+	if ability_label:
+		ability_label.visible = false
