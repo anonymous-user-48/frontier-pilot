@@ -71,15 +71,48 @@ var _last_axis_event := "none"
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
 var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "speed_unit": 0, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "hitmarker_vol": 0.85, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
-	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1}
+	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 3, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1,
+	"loadout_passive2": 0, "burn_card_armed": false, "cards_smart": 3, "cards_hmg": 2, "cards_shield": 2,
+	"xp": 0, "level": 1, "credits": 0, "calling_card": 0, "camo": 0, "weapon_mastery": {}, "challenge_progress": {}, "challenge_day": "",
+	"fps_cap": 1, "dyn_scale_on": false, "watchdog_on": true, "announcer_on": true, "subtitles_on": true, "sound_icons_on": true,
+	"touch_preset": 0, "sens_fire_mult": 0.85, "sens_ads_mult": 0.75, "sens_vert_mult": 0.8, "sens_shape": 0, "gyro_mode_v2": 0,
+	"custom_health": 100, "custom_respawn": 3, "custom_score_mult": 1.0, "custom_time_mult": 1.0, "custom_tacticals": true,
+	"custom_nitro": false, "everyone_tactical": -1, "mixtape_on": false, "bot_backfill": true, "telemetry_on": true,
+	"gauntlet_best_v2": 0.0, "gauntlet_splits_v2": [], "stats_all": {}, "blocked_peers": [], "layout_code": ""}
 var state := "menu"  # menu / playing / paused
 var kills := 0
 var wave := 1
 # --- Gamemodes: 0 Attrition (waves) / 1 TDM / 2 CTF / 3 Hardpoint ---
 # SP: player = BLUE vs red bots. MP: human teams (host BLUE, joiners
 # alternate), host-authoritative objectives/scores, bots off.
-const GAMEMODE_NAMES := ["ATTRITION", "TEAM DEATHMATCH", "CAPTURE THE FLAG", "HARDPOINT"]
+const GAMEMODE_NAMES := ["ATTRITION", "TEAM DEATHMATCH", "CAPTURE THE FLAG", "HARDPOINT", "BOUNTY HUNT", "AMPED HARDPOINT", "LIVE FIRE", "MARKED FOR DEATH", "FREE FOR ALL", "FRONTIER DEFENSE", "PRACTICE VS AI", "ONE LIFE"]
 var mode_score := [0, 0]  # [blue, red]
+var score_bar_state: Array = []
+var objective_arrow_text := ""
+var sound_icon_text := ""
+var _sound_icon_t := 0.0
+var bounty_carried := 0
+var bounty_banked := [0, 0]
+var livefire_round := 0
+var marked_team := [-1, -1]
+var epilogue_t := -1.0
+var defense_wave := 0
+var harvester_hp := 1000.0
+var pulse_reveal_t := 0.0
+var holo_node: Node3D
+var holo_t := 0.0
+var spawn_protect_t := 0.0
+var custom_settings := {}
+var _frame_times: Array = []
+var _watchdog_t := 0.0
+var _dyn_scale := 1.0
+var telemetry: Array = []
+var death_weapon := ""
+var death_damage := 0.0
+var death_dir := ""
+var _announce_queue: Array = []
+var _smart_warn_cd := {}
+var bot_proxies := {}
 var mode_timer := 0.0
 var mode_over_t := 0.0
 var mode_root: Node3D
@@ -145,8 +178,6 @@ const SFX := {
 	"sniper_mag_out": preload("res://assets/audio/sniper_mag_out.wav"),
 	"sniper_mag_in": preload("res://assets/audio/sniper_mag_in.wav"),
 	"sniper_chamber": preload("res://assets/audio/sniper_chamber.wav"),
-	"charge_up": preload("res://assets/audio/charge_up.wav"),
-	"charge_beam": preload("res://assets/audio/charge_beam.wav"),
 	"rpg_launch": preload("res://assets/audio/rpg_launch.wav"),
 	"agl_fire": preload("res://assets/audio/agl_fire.wav"),
 }
@@ -160,7 +191,7 @@ var _sfx_pool: Array[AudioStreamPlayer] = []
 var _sfx_idx := 0
 var menu_cam: Camera3D
 # Maps: 0 Greybox / 1 Verticality / 2 Homestead / 3 Dev range
-const MAP_NAMES := ["GREYBOX", "VERTICALITY", "HOMESTEAD", "DEV RANGE", "GAUNTLET"]
+const MAP_NAMES := ["GREYBOX", "VERTICALITY", "HOMESTEAD", "DEV RANGE", "GAUNTLET", "ANGEL CITY", "GLITCH"]
 var map_root: Node3D
 var built_map := -1
 var dev_mode := false
@@ -177,13 +208,13 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-9"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-10"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
-const PVP_DAMAGE_SCALE := 0.5  # player-vs-player only (Logan: TTK up again); NPC damage unchanged
+const PVP_DAMAGE_SCALE := 0.65  # TTK middle (Logan #1): between 0.5 slow and 0.8 fast  # player-vs-player only (Logan: TTK up again); NPC damage unchanged
 const SMART_PVP_DAMAGE := 34.0  # Smart Pistol vs players: exactly 3 hits (host-fixed, unscaled)
 # Direct-hit instant kill vs players, host-validated by weapon id:
-# 2 = Grenade Launcher, 14 = RPG-7, 8 = Double-Barrel Sniper,
+# 2 = Grenade Launcher, 13 = RPG-7, 8 = Double-Barrel Sniper,
 # 9 = Triple Action Thunder.
 # Splash/blast and every other weapon take PVP_DAMAGE_SCALE.
 const MP_PILOT_SCENES := [
@@ -256,7 +287,7 @@ const GAUNTLET_MISS_PENALTY := 2.0
 const GAUNTLET_HIGH_SPEED := 9.72  # 35 km/h, TF2 high-speed line
 # Medals re-based for target shooting on touch (design call):
 # old 23/29/36 was movement-only. Gold now needs a fast clean run.
-const GAUNTLET_MEDALS := [27.0, 34.0, 42.0]  # gold / silver / bronze (final time)
+const GAUNTLET_MEDALS := [30.0, 38.0, 48.0]  # v2 course re-based  # gold / silver / bronze (final time)
 # Target spots mirror TF2 grouping: 3-cluster, wall singles,
 # 3-cluster, single, pair, single, wall singles, final single.
 const GAUNTLET_TARGET_POS := [
@@ -369,8 +400,18 @@ func _physics_process(delta: float) -> void:
 			_gauntlet_tick(delta)
 		if player_node and player_node.position.y < -20.0:
 			player_node.teleport_to(gauntlet_checkpoint if gauntlet_active else player_spawn)
-		if not mp_active and not gauntlet_active and (dev_mode or int(settings.get("difficulty", 1)) < 3):
+			get_tree().call_group("hud", "show_oob")
+		_oob_check()
+		pulse_reveal_t = maxf(pulse_reveal_t - delta, 0.0)
+		spawn_protect_t = maxf(spawn_protect_t - delta, 0.0)
+		_sound_icon_t -= delta
+		if _sound_icon_t <= 0.0: sound_icon_text = ""
+		if holo_node and is_instance_valid(holo_node):
+			holo_t -= delta; holo_node.position += -holo_node.transform.basis.z * delta * 7.0
+			if holo_t <= 0.0: holo_node.queue_free(); holo_node = null
+		if (not mp_active or (mp_is_host and bool(settings.get("bot_backfill", true)))) and not gauntlet_active and (dev_mode or int(settings.get("difficulty", 1)) < 3):
 			_update_enemies(delta)
+			if mp_active and mp_is_host: _replicate_bots(delta)
 			# Distance-cull enemy visuals/animation (body + AI keep
 			# running; only the ~20 rigid parts per pilot stop
 			# drawing beyond fog range).
@@ -385,6 +426,19 @@ func _physics_process(delta: float) -> void:
 						(e["anim"] as AnimationPlayer).active = near
 
 func _process(delta: float) -> void:
+	if state == "playing" and delta > 0.0:
+		_frame_times.append(delta)
+		if _frame_times.size() > 180: _frame_times.pop_front()
+		_watchdog_t -= delta
+		if _watchdog_t <= 0.0:
+			_watchdog_t = 2.0
+			var sorted := _frame_times.duplicate(); sorted.sort()
+			var p95: float = sorted[int(sorted.size() * 0.95)] if sorted.size() > 20 else 0.016
+			if bool(settings.get("watchdog_on", true)) and p95 > 0.022 and int(settings.get("quality", 1)) > 0:
+				settings["quality"] = int(settings["quality"]) - 1; apply_settings(); announce("Performance adjusted")
+			if bool(settings.get("dyn_scale_on", false)):
+				_dyn_scale = clampf(_dyn_scale + (0.05 if p95 < 0.015 else -0.08), 0.55, 1.0)
+				get_viewport().scaling_3d_scale = 0.75 * _dyn_scale  # sharpness only; screen/aspect/HUD unchanged
 	for i in range(smoke_zones.size() - 1, -1, -1):
 		smoke_zones[i]["t"] = float(smoke_zones[i]["t"]) - delta
 		if float(smoke_zones[i]["t"]) <= 0.0:
@@ -392,6 +446,8 @@ func _process(delta: float) -> void:
 	_update_triggers(delta)
 	if remap_action != "" and not remap_armed and _pad_fully_released():
 		remap_armed = true
+	if state == "menu":
+		_clear_match_hud()
 	if state == "menu" and menu_cam:
 		menu_angle += delta * 0.045
 		menu_cam.position = Vector3(cos(menu_angle) * 58.0, 30.0, sin(menu_angle) * 58.0)
@@ -399,7 +455,7 @@ func _process(delta: float) -> void:
 
 func start_game(dev := false) -> void:
 	dev_mode = dev
-	var want_map := 3 if dev else (clampi(int(settings.get("map", 0)), 0, 2) if mp_active else clampi(int(settings.get("map", 0)), 0, 4))
+	var want_map := 3 if dev else (clampi(int(settings.get("map", 0)), 0, 6))
 	if want_map == 3 and not dev:
 		want_map = 0
 	gauntlet_active = want_map == 4 and not mp_active
@@ -411,7 +467,7 @@ func start_game(dev := false) -> void:
 	elif player_node:
 		player_node.apply_loadout()  # start with picked primary + secondary
 	needs_reset = false
-	_set_enemies_visible(not mp_active and not gauntlet_active and (dev_mode or int(settings.get("difficulty", 1)) < 3))
+	_set_enemies_visible((not mp_active or bool(settings.get("bot_backfill", true))) and not gauntlet_active and (dev_mode or int(settings.get("difficulty", 1)) < 3))
 	if gauntlet_active:
 		_gauntlet_reset()
 	_setup_gamemode()
@@ -443,6 +499,28 @@ func pause_game() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	get_tree().call_group("menu", "show_panel", "pause")
 
+# Hide every main-owned match overlay (mode score/timer bar, MP
+# status/feed, Gauntlet label/results). Called on quit and enforced
+# every frame in the menu, so no exit path can leak match stats
+# over the main menu (Logan screenshot 2026-12-19).
+func _clear_match_hud() -> void:
+	if mode_label:
+		mode_label.text = ""
+		mode_label.visible = false
+	if mp_feed_label:
+		mp_feed_label.text = ""
+		mp_feed_label.visible = false
+	mp_feed_t = 0.0
+	if mp_status_label:
+		mp_status_label.visible = false
+	if gauntlet_label:
+		gauntlet_label.text = ""
+	if gauntlet_results:
+		gauntlet_results.visible = false
+	score_bar_state = []
+	objective_arrow_text = ""
+	sound_icon_text = ""
+
 func quit_to_menu() -> void:
 	awaiting_respawn = false
 	_mp_pending_respawn = Vector3.INF
@@ -451,9 +529,8 @@ func quit_to_menu() -> void:
 		mp_disconnect()
 	dev_mode = false
 	gauntlet_active = false
-	if gauntlet_label:
-		gauntlet_label.text = ""
 	state = "menu"
+	_clear_match_hud()
 	clear_input_state()
 	needs_reset = true
 	get_tree().paused = true
@@ -496,6 +573,9 @@ func apply_settings() -> void:
 		# shadow distance on Low/Balanced, full on High.
 		_sun.directional_shadow_max_distance = [55.0, 85.0, 120.0][q]
 		_sun.shadow_enabled = true
+	Engine.max_fps = [30, 60, 90, 120][clampi(int(settings.get("fps_cap", 1)), 0, 3)]
+	if not bool(settings.get("dyn_scale_on", false)):
+		get_viewport().scaling_3d_scale = 0.75; _dyn_scale = 1.0
 	get_tree().call_group("hud", "apply_button_settings")
 
 # Touch-button position edit mode (from Settings): menu hides, HUD
@@ -503,7 +583,7 @@ func apply_settings() -> void:
 func show_menu_map(map_id: int) -> void:
 	if state != "menu" or (mp_active and not mp_in_lobby):
 		return
-	settings["map"] = clampi(map_id, 0, 4)
+	settings["map"] = clampi(map_id, 0, 6)
 	dev_mode = false
 	if built_map != int(settings["map"]):
 		_build_map()
@@ -556,7 +636,23 @@ func _load_settings() -> void:
 			if int(settings["loadout_secondary"]) in [13, 14, 15]:
 				settings["loadout_primary"] = int(settings["loadout_secondary"])
 				settings["loadout_secondary"] = 3
-		settings["weapon_index_v"] = 2
+		# Migration v3: Charge Rifle removed completely (Logan).
+		# RPG 14->13, Auto GL 15->14, DMR 16->15; Charge (13) -> AR.
+		if int(cfg.get_value("settings", "weapon_index_v", 0)) < 3:
+			var v3 := {13: 0, 14: 13, 15: 14, 16: 15}
+			settings["loadout_primary"] = v3.get(int(settings["loadout_primary"]), int(settings["loadout_primary"]))
+			settings["loadout_secondary"] = v3.get(int(settings["loadout_secondary"]), int(settings["loadout_secondary"]))
+			for prefix in ["sight_", "supp_", "mag_", "mod_"]:
+				for old_i in [14, 15, 16]:
+					if cfg.has_section_key("settings", prefix + str(old_i)):
+						settings[prefix + str(old_i - 1)] = cfg.get_value("settings", prefix + str(old_i))
+			var wk3: Dictionary = settings.get("weapon_kills", {})
+			var wk_new := {}
+			for k in wk3.keys():
+				if str(k) == "13": continue
+				wk_new[str(int(k) - 1) if str(k).is_valid_int() and int(k) > 13 else str(k)] = wk3[k]
+			settings["weapon_kills"] = wk_new
+		settings["weapon_index_v"] = 3
 		# Profile migration: kills/deaths/KDR (and kills with
 		# weapon) count actual multiplayer players only, not NPC
 		# bots (Logan). Old totals mixed bot stats in and can't be
@@ -1540,7 +1636,7 @@ func _apply_sky(map_id: int) -> void:
 		[Color(0.12, 0.3, 0.42), Color(0.55, 0.72, 0.78), Color(0.24, 0.27, 0.3), Color(0.5, 0.66, 0.72), Color(0.95, 0.9, 0.82), Vector3(-52, 60, 0)],
 		[Color(0.1, 0.22, 0.45), Color(0.95, 0.55, 0.3), Color(0.2, 0.22, 0.28), Color(0.55, 0.45, 0.5), Color(1.0, 0.85, 0.65), Vector3(-40, -70, 0)],
 	]
-	var sk: Array = skies[clampi(map_id, 0, 4)]
+	var sk: Array = skies[clampi(map_id, 0, 4)]  # city/glitch reuse skies
 	var sky_mat := ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = sk[0]
 	sky_mat.sky_horizon_color = sk[1]
@@ -1623,7 +1719,7 @@ func _build_map_rise() -> void:
 	_box(map_root, Vector3(0, 8, 33), Vector3(180, 16, 2), wall_c, "WallS")
 	_box(map_root, Vector3(-89, 8, 0), Vector3(2, 16, 68), wall_c, "WallW")
 	_box(map_root, Vector3(89, 8, 0), Vector3(2, 16, 68), wall_c, "WallE")
-	_add_invisible_borders(89, 33, 68, 180)
+	# OOB borders removed (Logan #77): _oob_check respawns instead
 	_box(map_root, Vector3(0, 12.5, -30.8), Vector3(176, 1, 2.6), roof, "TopLedgeN")
 	_box(map_root, Vector3(0, 12.5, 30.8), Vector3(176, 1, 2.6), roof, "TopLedgeS")
 	# Corridor outer walls: long sheer wall-run faces lining each Titan corridor
@@ -1723,7 +1819,7 @@ func _build_map_rise() -> void:
 
 # --- Map dispatch / helpers ---
 func _build_map() -> void:
-	var want := 3 if dev_mode else clampi(int(settings.get("map", 0)), 0, 4)
+	var want := 3 if dev_mode else clampi(int(settings.get("map", 0)), 0, 6)
 	built_map = want
 	nav_extra_points.clear()
 	nav_built = false
@@ -1741,6 +1837,8 @@ func _build_map() -> void:
 		2: _build_map_homestead()
 		3: _build_map_dev()
 		4: _build_map_gauntlet()
+		5: _build_map_city()
+		6: _build_map_glitch()
 		_:
 			player_spawn = Vector3(-78, 2, 0)
 			player_yaw = -PI / 2.0
@@ -2009,7 +2107,7 @@ func _build_map_vertical() -> void:
 	for s in [-1, 1]:
 		_box(map_root, Vector3(0, 10, s * 61), Vector3(124, 20, 2), dark, "Perimeter")
 		_box(map_root, Vector3(s * 61, 10, 0), Vector3(2, 20, 124), dark, "Perimeter")
-	_add_invisible_borders(61, 61, 124, 124)
+	# OOB borders removed (Logan #77): _oob_check respawns instead
 	# Towers: [x, z, height, footprint]
 	var towers := [[-40, -40, 26, 14], [40, -40, 20, 14], [-40, 40, 20, 14], [40, 40, 26, 14],
 		[0, 0, 32, 16], [-40, 0, 14, 12], [40, 0, 14, 12], [0, -40, 16, 12], [0, 40, 16, 12]]
@@ -2134,7 +2232,7 @@ func _build_map_homestead() -> void:
 	for s in [-1, 1]:
 		_box(map_root, Vector3(0, 3, s * 69), Vector3(180, 6, 2), wood, "Perimeter")
 		_box(map_root, Vector3(s * 89, 3, 0), Vector3(2, 6, 140), wood, "Perimeter")
-	_add_invisible_borders(89, 69, 140, 180)
+	# OOB borders removed (Logan #77): _oob_check respawns instead
 	# Tall silo: hollow ring, base door, exterior spiral climb
 	# to the top platform, cone cap (no ziplines, Logan).
 	_silo(34, -34, silo_c, roof)
@@ -2423,6 +2521,7 @@ func _detail_homestead() -> void:
 		_detail(Vector3(float(i) * 18.0, 0.1, 0), Vector3(7, 0.08, 0.6), Color(0.85, 0.8, 0.7))
 
 func _detail_dev() -> void:
+	_sign("PRACTICE: flick drill · tracking lane · slide-hop gate", Vector3(0, 6.0, 18), PI, Color(0.35, 0.9, 1.0), 64)
 	var stripe := Color(0.95, 0.55, 0.15)
 	var pale := Color(0.85, 0.87, 0.9)
 	# Lane lines under each target + distance signs
@@ -2464,7 +2563,7 @@ func _build_map_dev() -> void:
 	for s in [-1, 1]:
 		_box(map_root, Vector3(0, 5, s * 39), Vector3(70, 10, 2), dark, "Perimeter")
 		_box(map_root, Vector3(s * 34, 5, 0), Vector3(2, 10, 80), dark, "Perimeter")
-	_add_invisible_borders(34, 39, 80, 70)
+	# OOB borders removed (Logan #77): _oob_check respawns instead
 	# Distance markers down the lane
 	for i in 6:
 		var z := 20.0 - float(i) * 8.0
@@ -2525,6 +2624,7 @@ func _spawn_dummies() -> void:
 		pilot.name = "PilotModel"
 		pilot.scale = Vector3.ONE * 0.93
 		pilot.position = Vector3(0, -0.90, 0)
+		pilot.rotation.y = PI  # model faces +Z; body look is -Z
 		body.add_child(pilot)
 		# GPU-skinned mesh is invisible on Logan's PowerVR/GLES3 phone;
 		# rigid per-bone parts render like the (working) gun GLBs.
@@ -2559,7 +2659,7 @@ func _spawn_dummies() -> void:
 			"aggression": randf(), "flank_side": 1.0 if i % 2 == 0 else -1.0,
 			"peek_t": 0.0, "peek_out": false, "peek_side": 1.0, "progress_t": 0.0,
 			"progress_pos": d.position, "stuck_level": 0, "sidestep_t": 0.0,
-			"sidestep_dir": Vector3.ZERO, "hop": false, "seen_ever": false, "reposition_goal": Vector3.ZERO, "cover_cd": 0.0, "dev_pos": d.position})
+			"sidestep_dir": Vector3.ZERO, "hop": false, "seen_ever": false, "reposition_goal": Vector3.ZERO, "cover_cd": 0.0, "dev_pos": d.position, "tier": [0,0,0,1,1,2,0,1][i % 8], "hacked": false})
 
 func _respawn_enemy(e: Dictionary, anywhere := false) -> void:
 	var d: CharacterBody3D = e["body"]
@@ -2592,7 +2692,10 @@ func _respawn_enemy(e: Dictionary, anywhere := false) -> void:
 	d.velocity = Vector3.ZERO
 	d.rotation = Vector3.ZERO
 	d.visible = true
-	d.set_meta("hp", 100.0 + float(mini(wave - 1, 6)) * 12.0)
+	var tier_hp: float = [80.0, 130.0, 320.0][int(e.get("tier", 0))]
+	d.set_meta("hp", tier_hp + float(mini(wave - 1, 6)) * 12.0)
+	d.scale = Vector3.ONE * (1.25 if int(e.get("tier", 0)) == 2 else 1.0)
+	_drop_pod_telegraph(best)
 	e["dead"] = false
 	e["burst"] = 0
 	e["react_t"] = 0.0
@@ -2624,6 +2727,16 @@ func add_smoke(pos: Vector3, radius: float, dur: float) -> void:
 	smoke_zones.append({"pos": pos, "radius": radius, "t": dur})
 
 func _enemy_los(from: Vector3, to: Vector3, exclude: Array) -> bool:
+	if player_node and float(player_node.get("cloak_t")) > 0.0 and to.distance_to(player_node.global_position) < 3.0:
+		return false  # cloak breaks AI sight
+	for aw in get_tree().get_nodes_in_group("awall"):
+		var nrm: Vector3 = aw.get_meta("normal")
+		var d0: float = (from - aw.global_position).dot(nrm)
+		var d1: float = (to - aw.global_position).dot(nrm)
+		if d0 * d1 < 0.0:
+			var hitp := from.lerp(to, d0 / maxf(d0 - d1, 0.001))
+			if absf(hitp.y - aw.global_position.y) < 1.6 and hitp.distance_to(aw.global_position) < 3.2:
+				return false  # A-Wall blocks enemy sight/fire
 	for z in smoke_zones:
 		# Segment-sphere: closest point on the sight line to cloud centre
 		var ab := to - from
@@ -2672,6 +2785,10 @@ func _build_nav() -> void:
 	elif built_map == 2:
 		for x in [-72.0, -54.0, -36.0, -18.0, 0.0, 18.0, 36.0, 54.0, 72.0]:
 			for z in [-54.0, -36.0, -18.0, 0.0, 18.0, 36.0, 54.0]:
+				nav_nodes.append(Vector3(x, 1, z))
+	elif built_map in [5, 6]:
+		for x in [-60.0, -40.0, -20.0, 0.0, 20.0, 40.0, 60.0]:
+			for z in [-40.0, -20.0, 0.0, 20.0, 40.0]:
 				nav_nodes.append(Vector3(x, 1, z))
 	elif built_map == 3:
 		for x in [-18.0, 0.0, 18.0]:
@@ -2872,6 +2989,10 @@ func _update_enemies(delta: float) -> void:
 			e["los_t"] = 0.18
 			e["los"] = dist < 70.0 and _enemy_los(d.global_position + Vector3(0, 0.65, 0), pp + Vector3(0, 0.45, 0), [d.get_rid()])
 		var los: bool = e["los"]
+		if int(e.get("tier", 0)) == 1 and not bool(e.get("hacked", false)) and dist < 3.0 and Input.is_key_pressed(KEY_F):
+			e["hacked"] = true; mp_feed("Stalker hacked — it fights for you!"); announce("Objective achieved", "objective")
+		if bool(e.get("hacked", false)):
+			los = false
 		e["hurt_t"] = maxf(float(e["hurt_t"]) - delta, 0.0)
 		# --- Brain: memory, state, goal ---
 		if los:
@@ -3305,6 +3426,8 @@ func play_sfx_3d(name: String, pos: Vector3, vol_add := 0.0, pitch_base := 1.0) 
 	ap.volume_db = float(SFX_DB.get(name, -6.0)) + 6.0 + vol_add
 	ap.pitch_scale = pitch_base
 	ap.max_distance = 90.0
+	if player_node and not _enemy_los(player_node.global_position + Vector3(0, 0.5, 0), pos, [player_node.get_rid()]):
+		ap.volume_db -= 9.0; ap.pitch_scale *= 0.72  # occlusion muffle through walls
 	ap.unit_size = 6.0
 	add_child(ap)
 	ap.global_position = pos
@@ -3335,8 +3458,14 @@ func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := 
 					wave += 1
 				# NPC bot kill: wave/mode score only, never profile
 				# stats (those count multiplayer players only).
-				if int(settings.get("gamemode", 0)) == 1 and not dev_mode:
+				var gm2 := int(settings.get("gamemode", 0))
+				if gm2 in [1, 8, 11] and not dev_mode:
 					_mode_add_score(0, 1)
+				elif gm2 == 4:
+					bounty_carried += 25
+				elif gm2 == 7:
+					_mode_add_score(0, 1)
+				_on_kill_reward(weapon_key)
 				if flag_carrier[0] == "bot%d" % int(e.get("idx", -1)):
 					_flag_drop(0, d.global_position)
 			break
@@ -3549,7 +3678,7 @@ func _mp_discovery_tick(delta: float) -> void:
 		var entry := {
 			"ip": src, "port": clampi(int(d.get("port", MP_PORT)), 1, 65535),
 			"name": String(d.get("name", "Pilot")).substr(0, 16),
-			"map_id": clampi(int(d.get("map", 0)), 0, 2),
+			"map_id": clampi(int(d.get("map", 0)), 0, 6),
 			"gamemode_id": clampi(int(d.get("mode", 0)), 0, 3),
 			"players": clampi(int(d.get("players", 1)), 0, MP_MAX_PLAYERS),
 			"max_players": clampi(int(d.get("max", MP_MAX_PLAYERS)), 1, MP_MAX_PLAYERS),
@@ -3577,8 +3706,8 @@ func _mp_send_beacon() -> void:
 	var payload := JSON.stringify({
 		"fp": 1, "v": game_version(), "gate": MP_VERSION_GATE,
 		"name": _mp_local_name(),
-		"map": clampi(int(settings.get("map", 0)), 0, 2),
-		"mode": clampi(int(settings.get("gamemode", 0)), 0, 3),
+		"map": clampi(int(settings.get("map", 0)), 0, 6),
+		"mode": clampi(int(settings.get("gamemode", 0)), 0, 11),
 		"players": mp_peers.size(), "max": MP_MAX_PLAYERS, "port": MP_PORT,
 	}).to_utf8_buffer()
 	_mp_disc_send.set_dest_address("255.255.255.255", MP_DISCOVERY_PORT)
@@ -3719,8 +3848,8 @@ func mp_host_eos() -> void:
 	if mp_active:
 		mp_disconnect()
 	var ok: bool = await EosService.host_lobby(_mp_local_name(),
-		clampi(int(settings.get("map", 0)), 0, 2),
-		clampi(int(settings.get("gamemode", 0)), 0, 3), MP_MAX_PLAYERS)
+		clampi(int(settings.get("map", 0)), 0, 6),
+		clampi(int(settings.get("gamemode", 0)), 0, 11), MP_MAX_PLAYERS)
 	if not ok:
 		mp_set_status(EosService.status)
 		return
@@ -3860,15 +3989,15 @@ func _mp_refresh_lobby() -> void:
 func _mp_broadcast_lobby() -> void:
 	_mp_refresh_lobby()
 	if mp_is_host and mp_in_lobby:
-		_rpc_lobby_update.rpc(_mp_roster_dict(), clampi(int(settings.get("map", 0)), 0, 2), clampi(int(settings.get("gamemode", 0)), 0, 3))
+		_rpc_lobby_update.rpc(_mp_roster_dict(), clampi(int(settings.get("map", 0)), 0, 6), clampi(int(settings.get("gamemode", 0)), 0, 11))
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_lobby_update(roster: Dictionary, map_id: int, gamemode: int) -> void:
 	_mp_end_join()
 	if mp_started:
 		return
-	settings["map"] = clampi(map_id, 0, 2)
-	settings["gamemode"] = clampi(gamemode, 0, 3)
+	settings["map"] = clampi(map_id, 0, 6)
+	settings["gamemode"] = clampi(gamemode, 0, 11)
 	_mp_apply_roster(roster)
 	mp_in_lobby = true
 	state = "menu"
@@ -3890,21 +4019,21 @@ func _mp_rebalance_teams() -> void:
 func mp_lobby_cycle_map() -> void:
 	if not (mp_is_host and mp_in_lobby):
 		return
-	settings["map"] = (int(settings.get("map", 0)) + 1) % 3
+	settings["map"] = (int(settings.get("map", 0)) + 1) % 7
 	save_settings()
 	show_menu_map(int(settings["map"]))
 	if mp_transport == "eos":
 		EosService.update_lobby_settings(int(settings["map"]),
-			clampi(int(settings.get("gamemode", 0)), 0, 3))
+			clampi(int(settings.get("gamemode", 0)), 0, 11))
 	_mp_broadcast_lobby()
 
 func mp_lobby_cycle_gamemode() -> void:
 	if not (mp_is_host and mp_in_lobby):
 		return
-	settings["gamemode"] = (int(settings.get("gamemode", 0)) + 1) % 4
+	settings["gamemode"] = (int(settings.get("gamemode", 0)) + 1) % 12
 	save_settings()
 	if mp_transport == "eos":
-		EosService.update_lobby_settings(clampi(int(settings.get("map", 0)), 0, 2),
+		EosService.update_lobby_settings(clampi(int(settings.get("map", 0)), 0, 6),
 			int(settings["gamemode"]))
 	_mp_broadcast_lobby()
 
@@ -3924,19 +4053,19 @@ func mp_start_match() -> void:
 		indices[ids[i]] = i
 	mp_in_lobby = false
 	mp_started = true
-	_rpc_start_match.rpc(clampi(int(settings.get("map", 0)), 0, 2), clampi(int(settings.get("gamemode", 0)), 0, 3), _mp_roster_dict(), indices)
+	_rpc_start_match.rpc(clampi(int(settings.get("map", 0)), 0, 6), clampi(int(settings.get("gamemode", 0)), 0, 11), _mp_roster_dict(), indices)
 	start_game()
 	_mp_spawn_local(int(indices.get(1, 0)))
 	for pid in mp_peers.keys():
 		if int(pid) != 1:
 			_mp_ensure_avatar(int(pid))
-	mp_set_status("Hosting match — %d pilot(s) on %s" % [mp_peers.size(), MAP_NAMES[clampi(int(settings.get("map", 0)), 0, 2)]])
+	mp_set_status("Hosting match — %d pilot(s) on %s" % [mp_peers.size(), MAP_NAMES[clampi(int(settings.get("map", 0)), 0, 6)]])
 	mp_feed("Match started — %d pilots" % mp_peers.size())
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_start_match(map_id: int, gamemode: int, roster: Dictionary, indices: Dictionary) -> void:
-	settings["map"] = clampi(map_id, 0, 2)
-	settings["gamemode"] = clampi(gamemode, 0, 3)
+	settings["map"] = clampi(map_id, 0, 6)
+	settings["gamemode"] = clampi(gamemode, 0, 11)
 	_mp_apply_roster(roster)
 	mp_in_lobby = false
 	mp_started = true
@@ -3946,7 +4075,7 @@ func _rpc_start_match(map_id: int, gamemode: int, roster: Dictionary, indices: D
 	for pid in mp_peers.keys():
 		if int(pid) != my_id:
 			_mp_ensure_avatar(int(pid))
-	mp_set_status("In match — %d pilot(s). Host map: %s" % [mp_peers.size(), MAP_NAMES[clampi(map_id, 0, 2)]])
+	mp_set_status("In match — %d pilot(s). Host map: %s" % [mp_peers.size(), MAP_NAMES[clampi(map_id, 0, 6)]])
 	mp_feed("Match started")
 
 func _mp_entry(pname: String, skin: int) -> Dictionary:
@@ -4061,8 +4190,8 @@ func _rpc_hello(pname: String, skin: int, weapon: int, gate: String = "") -> voi
 @rpc("authority", "call_remote", "reliable")
 func _rpc_welcome(map_id: int, roster: Dictionary, spawn_index: int, gamemode: int = 0) -> void:
 	_mp_end_join()
-	settings["map"] = clampi(map_id, 0, 2)
-	settings["gamemode"] = clampi(gamemode, 0, 3)
+	settings["map"] = clampi(map_id, 0, 6)
+	settings["gamemode"] = clampi(gamemode, 0, 11)
 	mp_peers = {}
 	for pid in roster.keys():
 		var r: Array = roster[pid]
@@ -4081,7 +4210,7 @@ func _rpc_welcome(map_id: int, roster: Dictionary, spawn_index: int, gamemode: i
 	for pid in mp_peers.keys():
 		if int(pid) != my_id:
 			_mp_ensure_avatar(int(pid))
-	mp_set_status("In match — %d pilot(s). Host map: %s" % [mp_peers.size(), MAP_NAMES[clampi(map_id, 0, 2)]])
+	mp_set_status("In match — %d pilot(s). Host map: %s" % [mp_peers.size(), MAP_NAMES[clampi(map_id, 0, 6)]])
 	mp_feed("Joined match")
 
 @rpc("authority", "call_remote", "reliable")
@@ -4164,6 +4293,7 @@ func _mp_build_avatar_model(e: Dictionary) -> void:
 	pilot.name = "PilotModel"
 	pilot.scale = Vector3.ONE * 0.93
 	pilot.position = Vector3(0, -0.90, 0)
+	pilot.rotation.y = PI  # model faces +Z; body look is -Z (Logan screenshot)
 	visual.add_child(pilot)
 	PilotRigid.make_rigid(pilot, true)
 	var anim: AnimationPlayer = pilot.find_child("AnimationPlayer", true, false)
@@ -4173,15 +4303,61 @@ func _mp_build_avatar_model(e: Dictionary) -> void:
 		anim.play("idle")
 	e["anim"] = anim
 	e["anim_state"] = "idle"
-	var skel: Skeleton3D = pilot.find_child("Skeleton3D", true, false)
-	if skel and skel.find_bone("Hand_R") >= 0:
-		var attach := BoneAttachment3D.new()
-		attach.bone_name = "Hand_R"
-		skel.add_child(attach)
-		var rifle: Node3D = ENEMY_RIFLE_SCENE.instantiate()
-		rifle.scale = Vector3.ONE * 0.9
-		rifle.rotation = Vector3(0, PI, 0)
-		attach.add_child(rifle)
+	_mp_build_remote_weapon(e, visual)
+
+# Third-person replicated weapon: distinct silhouette per current
+# weapon id, built along body -Z (look direction) at chest height
+# so it always points where the pilot aims, RPG included.
+func _mp_build_remote_weapon(e: Dictionary, visual: Node3D) -> void:
+	for c in visual.get_children():
+		if c.name == "RemoteWeapon":
+			c.queue_free()
+	var w := clampi(int(e.get("weapon", 0)), 0, 15)
+	var root := Node3D.new()
+	root.name = "RemoteWeapon"
+	root.position = Vector3(0.16, 0.28, -0.18)
+	root.rotation.x = clampf(-float(e.get("target_pitch", 0.0)), -0.6, 0.6)
+	visual.add_child(root)
+	e["weapon_node"] = root
+	var dk := Color(0.13, 0.14, 0.16)
+	var gy := Color(0.35, 0.38, 0.40)
+	var orng := Color(0.878, 0.482, 0.165)
+	var olive := Color(0.35, 0.42, 0.25)
+	var wood := Color(0.45, 0.28, 0.15)
+	# lengths by class: pistol .28, SMG .55, rifle .8, sniper 1.15, RPG 1.05
+	var lens := [0.82, 0.55, 0.72, 0.30, 0.95, 0.34, 0.88, 0.32, 1.18, 0.62, 0.34, 0.86, 0.40, 1.05, 0.80, 1.0]
+	var L: float = lens[w]
+	if w == 13:  # RPG-7: long tube on shoulder + orange warhead forward
+		root.position = Vector3(0.20, 0.42, 0.05)
+		_mp_wpart(root, Vector3(0.09, 0.09, L), Vector3(0, 0, -L * 0.28), olive)
+		_mp_wpart(root, Vector3(0.13, 0.13, 0.22), Vector3(0, 0, -L * 0.82), orng)
+		_mp_wpart(root, Vector3(0.05, 0.05, 0.16), Vector3(0, 0, -L * 1.0), dk)
+		_mp_wpart(root, Vector3(0.04, 0.16, 0.05), Vector3(0, -0.12, -0.05), dk)
+		_mp_wpart(root, Vector3(0.04, 0.14, 0.05), Vector3(0, -0.11, -0.38), dk)
+		return
+	_mp_wpart(root, Vector3(0.055, 0.09, L * 0.55), Vector3(0, 0, -L * 0.22), dk)  # receiver
+	_mp_wpart(root, Vector3(0.035, 0.035, L * 0.55), Vector3(0, 0.015, -L * 0.72), gy)  # barrel
+	_mp_wpart(root, Vector3(0.045, 0.14, 0.06), Vector3(0, -0.10, -L * 0.28), dk)  # mag/grip
+	_mp_wpart(root, Vector3(0.04, 0.07, 0.16), Vector3(0, -0.01, 0.10), wood if w in [6, 11] else dk)  # stock
+	if w in [2, 14]:  # GL / Auto GL drum
+		_mp_wpart(root, Vector3(0.16, 0.16, 0.10), Vector3(0, -0.06, -L * 0.42), gy)
+	if w in [8, 15]:  # scope
+		_mp_wpart(root, Vector3(0.05, 0.05, 0.20), Vector3(0, 0.09, -L * 0.30), dk)
+	if w == 4:  # LMG box
+		_mp_wpart(root, Vector3(0.14, 0.16, 0.16), Vector3(0, -0.13, -L * 0.35), olive)
+	if w in [5, 12, 9]:  # revolver cylinder
+		_mp_wpart(root, Vector3(0.07, 0.07, 0.08), Vector3(0, 0, -L * 0.35), gy)
+	if w == 7:  # smart pistol glow
+		_mp_wpart(root, Vector3(0.03, 0.03, 0.10), Vector3(0, 0.05, -L * 0.45), Color(0.2, 0.9, 1.0))
+
+func _mp_wpart(parent: Node3D, size: Vector3, pos: Vector3, color: Color) -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = _mat(color)
+	mi.mesh = bm
+	mi.position = pos
+	parent.add_child(mi)
 
 func _mp_remove_avatar(id: int) -> void:
 	if mp_peers.has(id):
@@ -4280,6 +4456,9 @@ func _mp_tick(delta: float) -> void:
 		if n == null or not is_instance_valid(n) or not bool(e["seen"]):
 			continue
 		_mp_render_remote(e, n)
+		var wn: Node3D = e.get("weapon_node")
+		if wn and is_instance_valid(wn):
+			wn.rotation.x = clampf(-float(e.get("target_pitch", 0.0)), -0.6, 0.6)
 		# Procedural pose layer: roll/pitch from state flags + velocity
 		var flags := int(e.get("flags", 0))
 		var vel_r: Vector3 = e.get("target_vel", Vector3.ZERO)
@@ -4316,9 +4495,10 @@ func _mp_tick(delta: float) -> void:
 			if not bool(pe["alive"]) or float(pe["hp"]) >= 100.0:
 				continue
 			pe["regen_delay_t"] = maxf(float(pe.get("regen_delay_t", 0.0)) - delta, 0.0)
+			pe["protect_t"] = maxf(float(pe.get("protect_t", 0.0)) - delta, 0.0)
 			if float(pe["regen_delay_t"]) > 0.0:
 				continue
-			pe["hp"] = minf(float(pe["hp"]) + 25.0 * delta, 100.0)
+			pe["hp"] = minf(float(pe["hp"]) + 18.0 * delta, 100.0)
 			pe["regen_dirty"] = true
 			if flush or float(pe["hp"]) >= 100.0:
 				pe["regen_dirty"] = false
@@ -4360,6 +4540,7 @@ func _rpc_state(pos: Vector3, vel: Vector3, yaw: float, pitch_v: float, skin: in
 	e["target_yaw"] = yaw
 	e["target_pitch"] = pitch_v
 	e["flags"] = flags
+	var weapon_changed := int(e.get("weapon", -1)) != weapon
 	e["weapon"] = weapon
 	e["seen"] = true
 	var snaps: Array = e.get("snapshots", [])
@@ -4372,9 +4553,14 @@ func _rpc_state(pos: Vector3, vel: Vector3, yaw: float, pitch_v: float, skin: in
 		if e.get("node") != null:
 			_mp_build_avatar_model(e)
 	_mp_ensure_avatar(id)
+	if weapon_changed and e.get("visual") != null:
+		_mp_build_remote_weapon(e, e["visual"])
 	var n: Node3D = e.get("node")
 	if n and is_instance_valid(n):
-		n.visible = alive and bool(e["alive"])
+		n.visible = alive and bool(e["alive"]) and not (flags & 512)
+		n.set_meta("cloaked", bool(flags & 256))
+		if flags & 256:
+			n.visible = false  # cloak real vs pilots; Smart lock rejects cloaked
 	var anim: AnimationPlayer = e.get("anim")
 	if anim:
 		var want: String = ["idle", "run", "sprint", "slide", "wallrun_right", "fall", "wallrun_left"][clampi(anim_code, 0, 6)]
@@ -4411,16 +4597,22 @@ func _rpc_shot(weapon: int, origin: Vector3, dir: Vector3) -> void:
 	var shooter := multiplayer.get_remote_sender_id()
 	if mp_peers.has(shooter):
 		mp_peers[shooter]["last_shot_ms"] = Time.get_ticks_msec()
-	var snd: String = ["ar", "smg", "gl", "pistol", "lmg", "revolver", "shotgun", "smart_fire", "sniper", "sniper", "pistol", "ar", "revolver", "charge_beam", "rpg_launch", "agl_fire", "sniper"][clampi(weapon, 0, 16)]
+	var snd: String = ["ar", "smg", "gl", "pistol", "lmg", "revolver", "shotgun", "smart_fire", "sniper", "sniper", "pistol", "ar", "revolver", "rpg_launch", "agl_fire", "sniper"][clampi(weapon, 0, 15)]
 	play_sfx_3d(snd, origin)
-	if weapon not in [2, 14, 15]:
+	if bool(settings.get("sound_icons_on", true)) and player_node:
+		var rel := origin - player_node.global_position
+		var ang := wrapf(atan2(-rel.x, -rel.z) - float(player_node.yaw), -PI, PI)
+		var arrow := "⬆" if absf(ang) < 0.6 else ("⬅" if ang > 0 else "➡")
+		if absf(ang) > 2.4: arrow = "⬇"
+		sound_icon_text = "🔊 %s %dm" % [arrow, int(rel.length())]; _sound_icon_t = 1.4
+	if weapon not in [2, 13, 14]:
 		_enemy_tracer(origin, origin + dir.normalized() * 60.0)
 
 # --- Host-authoritative damage / death / respawn ---
 func mp_request_damage(target_id: int, amount: float, headshot: bool, weapon_key := "", instant := false) -> void:
 	if not mp_active:
 		return
-	if int(settings.get("gamemode", 0)) > 0 and mp_peers.has(target_id) and int(mp_peers[target_id].get("team", 0)) == _mp_local_team():
+	if int(settings.get("gamemode", 0)) > 0 and int(settings.get("gamemode", 0)) != 8 and mp_peers.has(target_id) and int(mp_peers[target_id].get("team", 0)) == _mp_local_team():
 		return  # no friendly fire in team modes
 	# Local hit feedback immediately; host confirms hp/death.
 	get_tree().call_group("hud", "show_hitmarker", false, headshot)
@@ -4471,10 +4663,14 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 	var e: Dictionary = mp_peers[target_id]
 	if not bool(e["alive"]):
 		return
+	if attacker_id != target_id and (int(e.get("flags", 0)) & 512):
+		return  # Phase Shift invulnerable
+	if attacker_id != target_id and float(e.get("protect_t", 0.0)) > 0.0:
+		return  # spawn protection
 	# Lag-comp-lite: rewind target by RTT/2 + 100 ms interp delay and
 	# verify the shot ray passes near the rewound capsule. Generous
 	# radius: only clearly-impossible hits are rejected.
-	var hitscan: bool = weapon_key in ["", "0", "1", "3", "4", "5", "6", "8", "9", "10", "11", "12", "13", "16", "hmg"]
+	var hitscan: bool = weapon_key in ["", "0", "1", "3", "4", "5", "6", "8", "9", "10", "11", "12", "15", "hmg"]
 	if attacker_id != target_id and amount > 0.0 and hitscan and dir.length() > 0.1:
 		var rewind_pos := _mp_rewound_pos(e, 100.0 + rtt_ms * 0.5)
 		var to_t := (rewind_pos + Vector3(0, 0.15, 0)) - origin
@@ -4483,7 +4679,7 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 			var closest := origin + dir.normalized() * along
 			if closest.distance_to(rewind_pos + Vector3(0, 0.15, 0)) > 1.6:
 				return
-	if int(settings.get("gamemode", 0)) > 0 and attacker_id != target_id and mp_peers.has(attacker_id) and int(mp_peers[attacker_id].get("team", 0)) == int(e.get("team", 0)):
+	if int(settings.get("gamemode", 0)) > 0 and int(settings.get("gamemode", 0)) != 8 and attacker_id != target_id and mp_peers.has(attacker_id) and int(mp_peers[attacker_id].get("team", 0)) == int(e.get("team", 0)):
 		return
 	# PvP damage (Logan: TTK up). Host-side so every path is covered;
 	# NPC damage never reaches here, self-damage is unscaled.
@@ -4493,14 +4689,14 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 	# damage is host-fixed at 34 so it is always exactly 3 hits --
 	# a client cannot claim either with another weapon.
 	if attacker_id != target_id and amount > 0.0:
-		if instant and weapon_key in ["2", "14", "8", "9"]:
+		if instant and weapon_key in ["2", "13", "8", "9"]:
 			amount = 400.0  # direct hit: instant kill vs players
 		elif weapon_key == "7":
 			amount = SMART_PVP_DAMAGE
 		else:
 			amount *= PVP_DAMAGE_SCALE
 	if amount > 0.0:
-		e["regen_delay_t"] = 3.0  # health regen starts after 3 s no damage (Logan)
+		e["regen_delay_t"] = 5.0  # slower regen (Logan #1) no damage (Logan)
 	e["hp"] = float(e["hp"]) - amount
 	if float(e["hp"]) <= 0.0:
 		e["hp"] = 0.0
@@ -4508,8 +4704,13 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 		e["deaths"] = int(e["deaths"]) + 1
 		if mp_peers.has(attacker_id) and attacker_id != target_id:
 			mp_peers[attacker_id]["kills"] = int(mp_peers[attacker_id]["kills"]) + 1
-			if int(settings.get("gamemode", 0)) == 1:
+			var gm_k := int(settings.get("gamemode", 0))
+			if gm_k in [1, 8, 11]:
 				_mode_add_score(int(mp_peers[attacker_id].get("team", 0)), 1)
+			elif gm_k == 4:
+				bounty_carried += 25
+			elif gm_k == 7 and marked_team[int(e.get("team", 0))] == target_id:
+				_mode_add_score(int(mp_peers[attacker_id].get("team", 0)), 1); _pick_marked()
 		for fi in 2:
 			if flag_carrier[fi] == "peer%d" % target_id:
 				var vp: Vector3 = player_node.global_position if target_id == 1 and player_node else Vector3(e.get("target_pos", mode_bases[fi]))
@@ -4530,17 +4731,15 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 func _mp_host_respawn(target_id: int) -> void:
 	if not mp_peers.has(target_id):
 		return
+	if int(settings.get("gamemode", 0)) in [6, 11] and mode_over_t <= 0.0:
+		return  # Live Fire / One Life: no respawn this round
 	var e: Dictionary = mp_peers[target_id]
 	e["hp"] = 100.0
 	e["alive"] = true
 	e["regen_delay_t"] = 0.0
 	e["regen_dirty"] = false
-	var pos: Vector3
-	if int(settings.get("gamemode", 0)) > 0:
-		pos = _mp_team_base(int(e.get("team", 0))) + Vector3(randf_range(-3, 3), 0, randf_range(-3, 3))
-	else:
-		var pts := _mp_spawn_points()
-		pos = pts[randi() % pts.size()]
+	var pos := _best_spawn(int(e.get("team", 0)))
+	e["protect_t"] = 2.0
 	_rpc_respawn.rpc(target_id, pos)
 	_mp_on_respawn(target_id, pos)
 
@@ -4676,6 +4875,7 @@ func _mp_test_tick(delta: float) -> void:
 var death_killer_name := ""
 func begin_death_loadout(killer: String = "") -> void:
 	death_killer_name = killer
+	get_tree().call_group("hud", "show_death_card", "Killed by %s · %s · %s · %d dmg" % [killer if killer != "" else "the Frontier", death_weapon if death_weapon != "" else "unknown weapon", death_dir, int(death_damage)])
 	awaiting_respawn = true
 	state = "paused"
 	clear_input_state()
@@ -4685,6 +4885,7 @@ func begin_death_loadout(killer: String = "") -> void:
 	get_tree().call_group("menu", "show_death_loadout")
 
 func finish_respawn() -> void:
+	get_tree().call_group("hud", "hide_death_card")
 	if not awaiting_respawn:
 		return
 	awaiting_respawn = false
@@ -4805,7 +5006,7 @@ func _setup_gamemode() -> void:
 	mode_score = [0, 0]
 	mode_over_t = 0.0
 	var gm := int(settings.get("gamemode", 0))
-	mode_timer = [0.0, 300.0, 420.0, 300.0][clampi(gm, 0, 3)]
+	mode_timer = [0.0, 300.0, 420.0, 300.0, 420.0, 300.0, 60.0, 300.0, 300.0, 600.0, 300.0, 300.0][clampi(gm, 0, 11)] * float(custom_settings.get("time_mult", settings.get("custom_time_mult", 1.0)))
 	mode_bases = [player_spawn + Vector3(0, 0, 0), _mp_team_base(1)]
 	mode_bases[0].y = 1.0
 	mode_bases[1].y = 1.0
@@ -4817,6 +5018,12 @@ func _setup_gamemode() -> void:
 	hp_index = 0
 	hp_rotate_t = 60.0
 	hp_tick_t = 0.0
+	bounty_carried = 0; bounty_banked = [0, 0]; livefire_round = 0; epilogue_t = -1.0
+	defense_wave = 1; harvester_hp = 1000.0
+	if gm == 7: _pick_marked()
+	if gm in [4, 5, 6, 9]:
+		_build_mode_props(gm)
+	announce(GAMEMODE_NAMES[clampi(gm,0,11)] + " — good hunting, Pilot", "fight" if gm > 0 else "survival")
 	if dev_mode or gm == 0:
 		_mode_update_label()
 		return
@@ -4841,7 +5048,7 @@ func _setup_gamemode() -> void:
 				mode_bases[team] + Vector3(0, 4.6, 0), cols[team])
 			flag_nodes[team] = _build_flag(cols[team])
 			(flag_nodes[team] as Node3D).global_position = flag_pos[team]
-	elif gm == 3:
+	elif gm in [3, 5]:
 		hp_points = [mode_bases[0].lerp(mode_bases[1], 0.5),
 			mode_bases[0].lerp(mode_bases[1], 0.32),
 			mode_bases[0].lerp(mode_bases[1], 0.68)]
@@ -4906,7 +5113,7 @@ func _mode_add_score(team: int, pts: int) -> void:
 	_mode_check_win()
 
 func _mode_target() -> int:
-	return [0, 25, 3, 100][clampi(int(settings.get("gamemode", 0)), 0, 3)]
+	return int([0, 25, 3, 100, 500, 100, 5, 10, 20, 5, 25, 1][clampi(int(settings.get("gamemode", 0)), 0, 11)] * float(custom_settings.get("score_mult", settings.get("custom_score_mult", 1.0))))
 
 func _mode_check_win() -> void:
 	if mode_over_t > 0.0:
@@ -4917,20 +5124,27 @@ func _mode_check_win() -> void:
 		winner = 0
 	elif int(mode_score[1]) >= target and target > 0:
 		winner = 1
+	elif mode_timer <= 0.0 and int(settings.get("gamemode", 0)) == 2 and int(mode_score[0]) == int(mode_score[1]):
+		mode_timer = 60.0; announce("Sudden death — next capture wins!", "sudden_death"); return
 	elif mode_timer <= 0.0 and int(settings.get("gamemode", 0)) > 0:
 		winner = 0 if int(mode_score[0]) >= int(mode_score[1]) else 1
 	if winner >= 0:
 		mode_over_t = 6.0
+		announce("%s wins!" % ("Blue" if winner == 0 else "Red"), "you_win" if winner == 0 else "you_lose")
 		mp_feed("%s WINS %d — %d" % ["BLUE" if winner == 0 else "RED", int(mode_score[0]), int(mode_score[1])])
 		play_sfx("kill", 0.0, 2.0, 0.8)
 
 func _mode_update_label() -> void:
+	score_bar_state = [int(mode_score[0]), int(mode_score[1]), maxi(_mode_target(), 1), ("carried $%d" % bounty_carried if int(settings.get("gamemode",0)) == 4 else "")]
+	_update_objective_arrow()
 	if mode_label == null:
 		return
 	var gm := int(settings.get("gamemode", 0))
 	if dev_mode or gm == 0 or state == "menu":
 		mode_label.text = ""
+		mode_label.visible = false
 		return
+	mode_label.visible = true
 	var t := maxi(0, int(ceil(mode_timer)))
 	var extra := ""
 	if gm == 2:
@@ -4955,7 +5169,17 @@ func _mode_tick(delta: float) -> void:
 	if mode_over_t > 0.0:
 		mode_over_t -= delta
 		if mode_over_t <= 0.0:
-			_setup_gamemode()
+			if epilogue_t < 0.0 and int(settings.get("gamemode", 0)) > 0:
+				epilogue_t = 60.0; mode_over_t = 60.0
+				announce("Epilogue — evacuate to the dropship pad!", "final_round")
+				_build_mode_props(99)
+			elif bool(settings.get("mixtape_on", false)) and mp_is_host:
+				settings["gamemode"] = (int(settings.get("gamemode", 0)) + 1) % 12
+				settings["map"] = (int(settings.get("map", 0)) + 1) % 7
+				_setup_gamemode()
+			else:
+				award_match_end()
+				_setup_gamemode()
 			if mp_active:
 				_rpc_mode_state.rpc(mode_score, mode_timer, flag_state, flag_carrier, flag_pos, hp_index, hp_rotate_t)
 		_mode_update_visuals()
@@ -4963,8 +5187,10 @@ func _mode_tick(delta: float) -> void:
 	mode_timer = maxf(mode_timer - delta, 0.0)
 	if gm == 2:
 		_mode_tick_ctf(delta)
-	elif gm == 3:
+	elif gm in [3, 5]:
 		_mode_tick_hardpoint(delta)
+	elif gm in [4, 6, 7, 9, 10]:
+		_mode_tick_new(delta, gm)
 	_mode_check_win()
 	_mode_update_visuals()
 	_mode_update_label()
@@ -5099,10 +5325,12 @@ func _mode_tick_hardpoint(delta: float) -> void:
 			for e in enemies:
 				if not e["dead"] and _near_xz((e["body"] as Node3D).global_position, zone, 7.0):
 					counts[1] += 1
+	var amp := 2 if int(settings.get("gamemode", 0)) == 5 and (counts[0] == 0 or counts[1] == 0) and counts[0] + counts[1] >= 2 else 1
+	if amp == 2: mp_feed("AMPED HARDPOINT x2!")
 	if counts[0] > counts[1]:
-		_mode_add_score(0, 1)
+		_mode_add_score(0, amp)
 	elif counts[1] > counts[0]:
-		_mode_add_score(1, 1)
+		_mode_add_score(1, amp)
 
 @rpc("authority", "call_remote", "unreliable")
 func _rpc_mode_state(scores: Array, timer: float, f_state: Array, f_carrier: Array,
@@ -5206,7 +5434,7 @@ func gauntlet_medal(time_s: float) -> String:
 	return "—"
 
 func gauntlet_pb_summary() -> String:
-	var best := float(settings.get("gauntlet_best", 0.0))
+	var best := float(settings.get("gauntlet_best_v2", 0.0))
 	var runs := int(settings.get("gauntlet_runs", 0))
 	var last := float(settings.get("gauntlet_last", 0.0))
 	if best <= 0.0:
@@ -5332,6 +5560,19 @@ func _build_map_gauntlet() -> void:
 	_detail(Vector3(-40, 6.15, -3.4), Vector3(34, 0.3, 0.9), accent)
 	_detail(Vector3(-40, 6.15, 3.4), Vector3(34, 0.3, 0.9), accent)
 	_detail(Vector3(26, 7.15, -4.5), Vector3(34, 0.3, 0.9), accent)
+	# Gauntlet v2 redo (TF2-style): start room, upper loop over the
+	# wall chain, grenade-cluster alcoves, finish room. Route still
+	# runs -88 -> 118 so checkpoints/splits machinery holds; PB is
+	# versioned (gauntlet_best_v2) and medals re-based.
+	_box(map_root, Vector3(-92, 3, 0), Vector3(0.6, 6, 16), dark, "StartRoom")
+	_box(map_root, Vector3(-88, 6.2, 0), Vector3(10, 0.5, 16), dark, "StartRoof")
+	_sign("PILOT CERTIFICATION — GAUNTLET v2", Vector3(-88, 5.2, 0), -PI / 2.0, accent, 64)
+	for ux in [-52, -40, -28]:
+		_box(map_root, Vector3(ux, 7.5, 0), Vector3(10, 0.5, 9), concrete, "UpperLoop")
+	_box(map_root, Vector3(122, 3, 0), Vector3(0.6, 6, 16), dark, "FinishRoom")
+	_sign("EVALUATION COMPLETE", Vector3(120, 5.2, 0), -PI / 2.0, cyan, 64)
+	_sign("grenade clusters — splash clears 3!", Vector3(-62, 4.2, 6), -PI / 2.0, accent, 56)
+	_sign("double-jump gate", Vector3(34, 6.5, 5), -PI / 2.0, cyan, 56)
 	_sky_props(90.0, Color(0.32, 0.4, 0.46))
 	_spawn_gauntlet_targets()
 
@@ -5535,7 +5776,7 @@ func _update_gauntlet_label() -> void:
 		if gauntlet_results:
 			gauntlet_results.visible = false
 		return
-	var best := float(settings.get("gauntlet_best", 0.0))
+	var best := float(settings.get("gauntlet_best_v2", 0.0))
 	var best_txt := "   PB %.2f (%s)" % [best, gauntlet_medal(best)] if best > 0.0 else "   no PB yet"
 	if gauntlet_finished:
 		gauntlet_label.text = ""
@@ -5616,12 +5857,12 @@ func _gauntlet_tick(delta: float) -> void:
 			gauntlet_finished = true
 			gauntlet_started = false
 			gauntlet_final_t = gauntlet_t + float(GAUNTLET_TARGET_TOTAL - gauntlet_targets_hit) * GAUNTLET_MISS_PENALTY
-			gauntlet_prev_best = float(settings.get("gauntlet_best", 0.0))
+			gauntlet_prev_best = float(settings.get("gauntlet_best_v2", 0.0))
 			gauntlet_new_pb = gauntlet_prev_best <= 0.0 or gauntlet_final_t < gauntlet_prev_best
 			settings["gauntlet_runs"] = int(settings.get("gauntlet_runs", 0)) + 1
 			settings["gauntlet_last"] = gauntlet_final_t
 			if gauntlet_new_pb:
-				settings["gauntlet_best"] = gauntlet_final_t
+				settings["gauntlet_best_v2"] = gauntlet_final_t
 				settings["gauntlet_splits"] = gauntlet_splits_run.duplicate()
 				_save_ghost()
 			save_settings()
@@ -5631,3 +5872,465 @@ func _gauntlet_tick(delta: float) -> void:
 			gauntlet_lb_text = ""
 			fetch_gauntlet_leaderboard(int(round(gauntlet_final_t * 1000.0)))
 	_update_gauntlet_label()
+
+# ================= All-decisions bundle systems =================
+var _announcer_player: AudioStreamPlayer
+func announce(text: String, voice := "") -> void:
+	if bool(settings.get("subtitles_on", true)):
+		get_tree().call_group("hud", "show_announcer", text)
+	if not bool(settings.get("announcer_on", true)) or voice == "":
+		return
+	var path := "res://assets/audio/announcer/%s.ogg" % voice
+	if not ResourceLoader.exists(path):
+		return
+	if _announcer_player == null:
+		_announcer_player = AudioStreamPlayer.new()
+		add_child(_announcer_player)
+	# Threat-priority ducking: announcer ducks weapon pool briefly
+	for ap in _sfx_pool:
+		ap.volume_db -= 6.0
+	_announcer_player.stream = load(path)
+	_announcer_player.volume_db = -2.0
+	_announcer_player.play()
+	get_tree().create_timer(1.6).timeout.connect(func() -> void:
+		for ap in _sfx_pool:
+			ap.volume_db += 6.0)
+
+func smart_lock_warning(target_peer: int) -> void:
+	var now := Time.get_ticks_msec()
+	if now - int(_smart_warn_cd.get(target_peer, 0)) < 900:
+		return
+	_smart_warn_cd[target_peer] = now
+	if mp_active and target_peer != multiplayer.get_unique_id() and target_peer > 0:
+		_rpc_smart_warn.rpc_id(target_peer)
+	else:
+		get_tree().call_group("hud", "show_smart_warning")
+		play_sfx("smart_lock", 0.0, 4.0, 1.4)
+
+@rpc("authority", "call_remote", "unreliable")
+func _rpc_smart_warn() -> void:
+	get_tree().call_group("hud", "show_smart_warning")
+	play_sfx("smart_lock", 0.0, 4.0, 1.4)
+
+func pulse_reveal(dur: float) -> void:
+	pulse_reveal_t = dur
+	announce("Pulse Blade — enemies revealed", "")
+
+func spawn_holo(pos: Vector3, dir: Vector3) -> void:
+	if holo_node and is_instance_valid(holo_node):
+		holo_node.queue_free()
+	holo_node = Node3D.new()
+	holo_node.position = pos + Vector3(0, 0.1, 0)
+	holo_node.rotation.y = atan2(-dir.x, -dir.z)
+	add_child(holo_node)
+	var pilot: Node3D = MP_PILOT_SCENES[clampi(int(settings.get("loadout_pilot", 0)), 0, 3)].instantiate()
+	pilot.scale = Vector3.ONE * 0.93
+	pilot.position = Vector3(0, -0.9, 0)
+	pilot.rotation.y = PI
+	holo_node.add_child(pilot)
+	PilotRigid.make_rigid(pilot, true)
+	holo_t = 6.0
+	if mp_active:
+		_rpc_holo.rpc(pos, dir)
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_holo(pos: Vector3, dir: Vector3) -> void:
+	spawn_holo(pos, dir)
+
+# A-Wall: deployable energy wall (TF2). Blocks enemy LOS/fire
+# (AI + Smart locks via _enemy_los), amplifies owner's shots x1.5
+# fired through it. 25s cooldown (player), lasts 15s.
+func spawn_awall(pos: Vector3, yaw: float) -> void:
+	_build_awall(pos, yaw)
+	if mp_active:
+		_rpc_awall.rpc(pos, yaw)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_awall(pos: Vector3, yaw: float) -> void:
+	_build_awall(pos, yaw)
+
+func _build_awall(pos: Vector3, yaw: float) -> void:
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = yaw
+	root.add_to_group("awall")
+	root.set_meta("normal", Vector3(-sin(yaw), 0, -cos(yaw)))
+	add_child(root)
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(4.2, 2.6, 0.08)
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.25, 0.75, 1.0, 0.32)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.emission_enabled = true
+	m.emission = Color(0.25, 0.75, 1.0)
+	bm.material = m
+	mi.mesh = bm
+	root.add_child(mi)
+	# frame + base emitter
+	for sx in [-2.1, 2.1]:
+		var post := MeshInstance3D.new()
+		var pb := BoxMesh.new()
+		pb.size = Vector3(0.12, 2.7, 0.16)
+		pb.material = _mat(Color(0.15, 0.18, 0.22))
+		post.mesh = pb
+		post.position = Vector3(sx, 0, 0)
+		root.add_child(post)
+	var base := MeshInstance3D.new()
+	var bb := BoxMesh.new()
+	bb.size = Vector3(0.5, 0.18, 0.4)
+	bb.material = _mat(Color(0.95, 0.55, 0.15))
+	base.mesh = bb
+	base.position = Vector3(0, -1.35, 0)
+	root.add_child(base)
+	play_sfx_3d("smart_lock", pos, 2.0, 0.7)
+	get_tree().create_timer(15.0).timeout.connect(func() -> void:
+		if is_instance_valid(root):
+			root.queue_free())
+
+func awall_amp(from_pos: Vector3, dir: Vector3) -> bool:
+	for aw in get_tree().get_nodes_in_group("awall"):
+		var to_aw: Vector3 = aw.global_position - from_pos
+		if to_aw.length() < 4.0 and dir.dot(to_aw.normalized()) > 0.7:
+			return true
+	return false
+
+func _oob_check() -> void:
+	if player_node == null or state != "playing":
+		return
+	var bounds := {0: Vector2(96, 42), 1: Vector2(70, 70), 2: Vector2(96, 78), 3: Vector2(42, 48), 4: Vector2(140, 42), 5: Vector2(84, 62), 6: Vector2(72, 58)}
+	var b: Vector2 = bounds.get(built_map, Vector2(96, 60))
+	var pp: Vector3 = player_node.global_position
+	if absf(pp.x) > b.x or absf(pp.z) > b.y or pp.y > 90.0:
+		player_node.teleport_to(gauntlet_checkpoint if gauntlet_active else player_spawn)
+		player_node.velocity = Vector3.ZERO
+		get_tree().call_group("hud", "show_oob")
+		if mp_active:
+			_rpc_move_event.rpc("oob", player_spawn, Vector3.ZERO)
+
+func _best_spawn(team: int) -> Vector3:
+	var candidates: Array = []
+	if int(settings.get("gamemode", 0)) > 0:
+		var base := _mp_team_base(team)
+		for i in 6:
+			candidates.append(base + Vector3(randf_range(-6, 6), 0, randf_range(-6, 6)))
+	else:
+		candidates = _mp_spawn_points()
+	var best: Vector3 = candidates[0]
+	var best_score := -1e18
+	for c in candidates:
+		var score := randf() * 4.0
+		for pid in mp_peers.keys():
+			var e: Dictionary = mp_peers[pid]
+			if int(e.get("team", 0)) != team and bool(e.get("alive", false)):
+				var ep: Vector3 = e.get("target_pos", Vector3.ZERO)
+				score += minf(c.distance_to(ep), 60.0)
+				if _enemy_los(ep + Vector3(0, 0.5, 0), c + Vector3(0, 0.5, 0), []):
+					score -= 80.0  # enemy can see this spawn: hard reject
+		if score > best_score:
+			best_score = score
+			best = c
+	# spawn circle visual
+	var ring := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 2.2; cm.bottom_radius = 2.2; cm.height = 0.08; cm.radial_segments = 24
+	cm.material = _mode_mat(Color(0.3, 0.6, 1.0) if team == 0 else Color(1.0, 0.32, 0.24), 0.5)
+	ring.mesh = cm
+	ring.position = best + Vector3(0, 0.15, 0)
+	add_child(ring)
+	get_tree().create_timer(2.0).timeout.connect(func() -> void:
+		if is_instance_valid(ring):
+			ring.queue_free())
+	return best
+
+func _drop_pod_telegraph(pos: Vector3) -> void:
+	var pod := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(1.6, 3.2, 1.6)
+	bm.material = _mat(Color(0.55, 0.2, 0.15))
+	pod.mesh = bm
+	pod.position = pos + Vector3(0, 26, 0)
+	add_child(pod)
+	play_sfx_3d("titan", pos, -6.0, 1.3)
+	var tw := create_tween()
+	tw.tween_property(pod, "position:y", pos.y + 1.6, 0.7)
+	tw.tween_callback(func() -> void:
+		play_sfx_3d("explosion", pos, -10.0, 1.2)
+		if is_instance_valid(pod):
+			pod.queue_free())
+
+func _pick_marked() -> void:
+	marked_team = [-1, -1]
+	if mp_active:
+		for team in 2:
+			var ids: Array = []
+			for pid in mp_peers.keys():
+				if int(mp_peers[pid].get("team", 0)) == team and bool(mp_peers[pid].get("alive", false)):
+					ids.append(int(pid))
+			if not ids.is_empty():
+				marked_team[team] = ids[randi() % ids.size()]
+	announce("Marked for Death — kill the marked pilot!", "")
+
+func _build_mode_props(gm: int) -> void:
+	if mode_root == null or not is_instance_valid(mode_root):
+		return
+	if gm == 4:  # Bounty bank pads at bases
+		for team in 2:
+			var pad := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 4.0; cm.bottom_radius = 4.0; cm.height = 0.15; cm.radial_segments = 24
+			cm.material = _mode_mat(Color(1.0, 0.8, 0.25), 0.55)
+			pad.mesh = cm
+			pad.position = mode_bases[team] + Vector3(0, -0.3, 0)
+			mode_root.add_child(pad)
+			_mode_label3d(mode_root, "BANK $", mode_bases[team] + Vector3(0, 4.0, 0), Color(1.0, 0.85, 0.3))
+	elif gm == 6:  # Live Fire neutral flag mid
+		flag_home[0] = mode_bases[0].lerp(mode_bases[1], 0.5)
+		flag_pos[0] = flag_home[0]
+		flag_state[0] = "home"
+		flag_nodes[0] = _build_flag(Color(1.0, 0.85, 0.3))
+		(flag_nodes[0] as Node3D).global_position = flag_pos[0]
+		_mode_label3d(mode_root, "NEUTRAL FLAG", flag_pos[0] + Vector3(0, 4.5, 0), Color(1.0, 0.85, 0.3))
+	elif gm == 9:  # Frontier Defense harvester
+		var mid: Vector3 = mode_bases[0].lerp(mode_bases[1], 0.5)
+		_mode_box(mode_root, Vector3(6, 5, 6), mid + Vector3(0, 1.5, 0), Color(0.35, 0.55, 0.35))
+		_mode_label3d(mode_root, "HARVESTER — DEFEND IT", mid + Vector3(0, 6.0, 0), Color(0.5, 1.0, 0.6))
+	elif gm == 99:  # Epilogue evac pad
+		var pad2 := MeshInstance3D.new()
+		var cm2 := CylinderMesh.new()
+		cm2.top_radius = 6.0; cm2.bottom_radius = 6.0; cm2.height = 0.15; cm2.radial_segments = 28
+		cm2.material = _mode_mat(Color(0.35, 0.95, 1.0), 0.6)
+		pad2.mesh = cm2
+		pad2.position = mode_bases[1] + Vector3(0, -0.3, 0)
+		mode_root.add_child(pad2)
+		_mode_label3d(mode_root, "EVAC — DROPSHIP PAD", mode_bases[1] + Vector3(0, 5.0, 0), Color(0.35, 0.95, 1.0))
+
+func _mode_tick_new(delta: float, gm: int) -> void:
+	if player_node == null:
+		return
+	var pp: Vector3 = player_node.global_position
+	if gm == 4:  # Bounty: bank carried at own base
+		if bounty_carried > 0 and _near_xz(pp, mode_bases[0], 4.5):
+			mode_score[0] = int(mode_score[0]) + bounty_carried
+			announce("Banked $%d!" % bounty_carried, "objective")
+			bounty_carried = 0
+			_mode_check_win()
+	elif gm == 6:  # Live Fire rounds
+		if flag_state[0] != "carried" and _near_xz(pp, flag_pos[0], 3.0):
+			flag_state[0] = "carried"
+			flag_carrier[0] = "player"
+		if flag_carrier[0] == "player":
+			flag_pos[0] = pp
+			if _near_xz(pp, mode_bases[1], 4.0):
+				_mode_add_score(0, 1)
+				livefire_round += 1
+				mode_timer = 60.0
+				announce("Round won!", "you_win")
+				_setup_gamemode()
+		if mode_timer <= 0.0:
+			livefire_round += 1
+			mode_timer = 60.0
+			announce("Round over — next round", "final_round")
+	elif gm == 9:  # Defense waves vs harvester
+		var mid: Vector3 = mode_bases[0].lerp(mode_bases[1], 0.5)
+		for e in enemies:
+			if not e["dead"] and (e["body"] as Node3D).global_position.distance_to(mid) < 9.0:
+				harvester_hp -= delta * 6.0
+		if harvester_hp <= 0.0:
+			mode_score[1] = 5
+			_mode_check_win()
+		if kills >= defense_wave * 8 and defense_wave < 5:
+			defense_wave += 1
+			mode_score[0] = defense_wave - 1
+			announce("Wave %d incoming!" % defense_wave, "prepare")
+			for e in enemies:
+				_respawn_enemy(e, true)
+		if defense_wave >= 5 and kills >= 40:
+			mode_score[0] = 5
+			_mode_check_win()
+
+func _update_objective_arrow() -> void:
+	objective_arrow_text = ""
+	if player_node == null or state != "playing":
+		return
+	var gm := int(settings.get("gamemode", 0))
+	var target := Vector3.INF
+	var label := ""
+	if gm == 2 and flag_carrier[1] == "player":
+		target = mode_bases[0]; label = "CAPTURE"
+	elif gm == 2:
+		target = flag_pos[1]; label = "ENEMY FLAG"
+	elif gm in [3, 5] and not hp_points.is_empty():
+		target = hp_points[clampi(hp_index, 0, hp_points.size() - 1)]; label = "HARDPOINT"
+	elif gm == 4 and bounty_carried > 0:
+		target = mode_bases[0]; label = "BANK $%d" % bounty_carried
+	elif gm == 6:
+		target = flag_pos[0] if flag_carrier[0] != "player" else mode_bases[1]; label = "FLAG"
+	elif epilogue_t > 0.0:
+		target = mode_bases[1]; label = "EVAC"
+	if target == Vector3.INF:
+		return
+	var rel := target - player_node.global_position
+	var ang := wrapf(atan2(-rel.x, -rel.z) - float(player_node.yaw), -PI, PI)
+	var arrow := "⬆" if absf(ang) < 0.5 else ("⬅" if ang > 0 else "➡")
+	if absf(ang) > 2.5:
+		arrow = "⬇"
+	objective_arrow_text = "%s %s %dm" % [arrow, label, int(rel.length())]
+
+func _on_kill_reward(weapon_key: String) -> void:
+	# Kill-reward recovery + progression-lite + burn card earn
+	if player_node:
+		player_node.hp = minf(float(player_node.hp) + 12.0, 100.0)
+		if int(player_node.get("_weapon_mod")) >= 0 and player_node.has_method("_weapon_mod") and int(player_node._weapon_mod()) == 4:
+			player_node.tactical_cd = maxf(float(player_node.tactical_cd) - 4.0, 0.0)  # Tactikill
+	settings["xp"] = int(settings.get("xp", 0)) + 25
+	settings["credits"] = int(settings.get("credits", 0)) + 10
+	if int(settings["xp"]) >= int(settings.get("level", 1)) * 500:
+		settings["level"] = int(settings.get("level", 1)) + 1
+		settings["cards_smart"] = mini(int(settings.get("cards_smart", 0)) + 1, 9)
+		announce("Level up! Burn card earned", "objective")
+	var wm: Dictionary = settings.get("weapon_mastery", {})
+	if weapon_key != "":
+		wm[weapon_key] = int(wm.get(weapon_key, 0)) + 1
+		settings["weapon_mastery"] = wm
+	telemetry.append({"t": Time.get_ticks_msec(), "ev": "kill", "w": weapon_key})
+	save_settings()
+
+func award_match_end() -> void:
+	settings["xp"] = int(settings.get("xp", 0)) + 100
+	settings["credits"] = int(settings.get("credits", 0)) + 50
+	var spec: int = clampi(int(settings.get("loadout_special", 0)), 0, 2)
+	var key: String = ["cards_smart", "cards_hmg", "cards_shield"][spec]
+	settings[key] = mini(int(settings.get(key, 0)) + 1, 9)
+	if bool(settings.get("telemetry_on", true)):
+		var f := FileAccess.open("user://telemetry.json", FileAccess.WRITE)
+		if f:
+			f.store_string(JSON.stringify({"events": telemetry, "fps_p95_ms": benchmark_p95()}))
+	telemetry.clear()
+	save_settings()
+
+func benchmark_p95() -> float:
+	if _frame_times.size() < 20:
+		return 0.0
+	var sorted := _frame_times.duplicate()
+	sorted.sort()
+	return float(sorted[int(sorted.size() * 0.95)]) * 1000.0
+
+func renderer_info() -> String:
+	return "Draw calls: %d · FPS: %d · frame p95: %.1f ms" % [int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)), Engine.get_frames_per_second(), benchmark_p95()]
+
+func kick_peer(pid: int) -> void:
+	if mp_is_host and mp_peers.has(pid):
+		_rpc_kicked.rpc_id(pid)
+		mp_peers.erase(pid)
+		_mp_remove_avatar(pid)
+		_mp_broadcast_lobby()
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_kicked() -> void:
+	mp_disconnect()
+	mp_set_status("Removed by host.")
+
+func block_peer(pid: int) -> void:
+	var b: Array = settings.get("blocked_peers", [])
+	if pid not in b:
+		b.append(pid)
+	settings["blocked_peers"] = b
+	save_settings()
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_bots(data: Array) -> void:
+	# Bot backfill proxies (clients): dummy-group bodies so hitscan works
+	for row in data:
+		var idx := int(row[0])
+		if not bot_proxies.has(idx):
+			var d := CharacterBody3D.new()
+			d.add_to_group("dummy")
+			d.set_meta("hp", float(row[3]))
+			var col := CollisionShape3D.new()
+			var shape := CapsuleShape3D.new()
+			shape.radius = 0.38; shape.height = 1.8
+			col.shape = shape
+			d.add_child(col)
+			var pilot: Node3D = ENEMY_PILOT_SCENE.instantiate()
+			pilot.scale = Vector3.ONE * 0.93
+			pilot.position = Vector3(0, -0.9, 0)
+			pilot.rotation.y = PI
+			d.add_child(pilot)
+			PilotRigid.make_rigid(pilot, true)
+			add_child(d)
+			bot_proxies[idx] = d
+		var d2: Node3D = bot_proxies[idx]
+		d2.global_position = row[1]
+		d2.rotation.y = float(row[2])
+		d2.visible = bool(row[4])
+		d2.set_meta("hp", float(row[3]))
+
+var _bot_rpc_t := 0.0
+func _replicate_bots(delta: float) -> void:
+	_bot_rpc_t -= delta
+	if _bot_rpc_t > 0.0:
+		return
+	_bot_rpc_t = 0.1
+	var data: Array = []
+	for e in enemies:
+		var d: Node3D = e["body"]
+		data.append([int(e.get("idx", 0)), d.global_position, d.rotation.y, float(d.get_meta("hp", 0.0)), not bool(e["dead"])])
+	_rpc_bots.rpc(data)
+
+# ---- New maps ----
+func _build_map_city() -> void:
+	# Angel City-style: streets, rooftops, wall-run walls, team halves
+	player_spawn = Vector3(-72, 2, 0)
+	player_yaw = -PI / 2.0
+	enemy_spawns = [Vector3(72, 1, -18), Vector3(72, 1, 18), Vector3(50, 1, 0), Vector3(30, 1, -24), Vector3(30, 1, 24), Vector3(0, 1, 0), Vector3(-30, 1, -24), Vector3(-30, 1, 24)]
+	cover_points = []
+	var ground := Color(0.32, 0.33, 0.36)
+	var blue_tint := Color(0.30, 0.42, 0.62)
+	var red_tint := Color(0.62, 0.34, 0.30)
+	_box(map_root, Vector3(0, -0.5, 0), Vector3(168, 1, 124), ground, "Ground")
+	_detail(Vector3(-42, 0.06, 0), Vector3(84, 0.1, 124), Color(0.25, 0.45, 0.85, 0.35))
+	_detail(Vector3(42, 0.06, 0), Vector3(84, 0.1, 124), Color(0.85, 0.30, 0.25, 0.35))
+	var cols := [Color(0.72, 0.68, 0.60), Color(0.62, 0.66, 0.72), Color(0.78, 0.62, 0.50), Color(0.55, 0.60, 0.58)]
+	var i := 0
+	for bx in [-56, -28, 0, 28, 56]:
+		for bz in [-38, 38]:
+			_building(bx, bz, 20, 12 + (i % 3) * 4, 18, cols[i % 4], "CityBlock", ["N" if bz > 0 else "S", "E", "W"])
+			i += 1
+	for bx in [-42, -14, 14, 42]:
+		_building(bx, 0, 16, 9, 14, cols[i % 4], "CityMid", ["N", "S"])
+		i += 1
+	# wall-run route walls along main street (orange trim = route signpost)
+	for sx in [-1, 1]:
+		_box(map_root, Vector3(0, 3.5, sx * 13), Vector3(120, 7, 0.6), Color(0.60, 0.62, 0.66), "WallRunWall")
+		_detail(Vector3(0, 7.1, sx * 13), Vector3(120, 0.25, 0.8), Color(0.95, 0.55, 0.15))
+	_sign("ANGEL CITY — wall-run the orange walls!", Vector3(-72, 5, 0), -PI / 2.0, Color(0.95, 0.6, 0.2), 80)
+	_sign("BLUE SPAWN", Vector3(-72, 3.5, 0), -PI / 2.0, blue_tint, 64)
+	_sign("RED SPAWN", Vector3(72, 3.5, 0), PI / 2.0, red_tint, 64)
+	for cx in [-60, -20, 20, 60]:
+		_box(map_root, Vector3(cx, 1.1, -8), Vector3(6, 2.2, 2), Color(0.45, 0.48, 0.52), "Cover")
+		_box(map_root, Vector3(cx, 1.1, 8), Vector3(6, 2.2, 2), Color(0.45, 0.48, 0.52), "Cover")
+
+func _build_map_glitch() -> void:
+	# Glitch-style symmetrical sim map: mirrored halves, clean geometry
+	player_spawn = Vector3(-58, 2, 0)
+	player_yaw = -PI / 2.0
+	enemy_spawns = [Vector3(58, 1, -14), Vector3(58, 1, 14), Vector3(40, 1, 0), Vector3(20, 1, -20), Vector3(20, 1, 20), Vector3(0, 1, 0), Vector3(-20, 1, -20), Vector3(-20, 1, 20)]
+	cover_points = []
+	_box(map_root, Vector3(0, -0.5, 0), Vector3(144, 1, 116), Color(0.78, 0.80, 0.84), "Ground")
+	_detail(Vector3(-36, 0.06, 0), Vector3(72, 0.1, 116), Color(0.25, 0.45, 0.85, 0.30))
+	_detail(Vector3(36, 0.06, 0), Vector3(72, 0.1, 116), Color(0.85, 0.30, 0.25, 0.30))
+	var white := Color(0.92, 0.93, 0.95)
+	var accent := Color(0.20, 0.75, 0.95)
+	for sx in [-1, 1]:
+		_building(sx * 44, -26, 22, 11, 20, white, "SimBlock", ["S", "E", "W"])
+		_building(sx * 44, 26, 22, 11, 20, white, "SimBlock", ["N", "E", "W"])
+		_building(sx * 18, 0, 16, 8, 16, white, "SimMid", ["N", "S", "E", "W"])
+		_box(map_root, Vector3(sx * 30, 3.5, -9), Vector3(36, 7, 0.6), white, "WallRunWall")
+		_box(map_root, Vector3(sx * 30, 3.5, 9), Vector3(36, 7, 0.6), white, "WallRunWall")
+		_detail(Vector3(sx * 30, 7.1, -9), Vector3(36, 0.25, 0.8), Color(0.95, 0.55, 0.15))
+		_detail(Vector3(sx * 30, 7.1, 9), Vector3(36, 0.25, 0.8), Color(0.95, 0.55, 0.15))
+		_slope(Vector3(sx * 58, 0, -26), Vector3(sx * 46, 5, -26), 8, accent, "SimRamp")
+	_box(map_root, Vector3(0, 2.5, 0), Vector3(4, 5, 24), accent, "SimSpine")
+	_sign("GLITCH — symmetrical sim. Live Fire lives here.", Vector3(-58, 5, 0), -PI / 2.0, accent, 72)

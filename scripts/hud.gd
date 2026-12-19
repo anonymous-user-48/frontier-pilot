@@ -40,6 +40,16 @@ var speed_lines: Control
 var _speed_alpha := 0.0  # C3 speedometer (Settings toggle, default on)
 var score_panel: Panel
 var score_label: Label
+var announce_label: Label
+var death_card_label: Label
+var smart_warn_label: Label
+var oob_label: Label
+var score_bar_label: Label
+var objective_label: Label
+var sound_label: Label
+var _announce_t := 0.0
+var _oob_t := 0.0
+var _smart_warn_t := 0.0
 var slot_labels: Array = []
 var ability_label: Label
 var lock_panels: Array = []  # Smart Pistol lock boxes (pool)
@@ -47,6 +57,7 @@ var lock_labels: Array = []
 var smart_overlay: SmartOverlay
 var scope_overlay: ScopeOverlay
 var scope_active := false  # sniper/DMR ADS: dim touch UI under the glass
+var _smart_equipped := false  # Smart Pistol equipped: no crosshair
 var loadout := [0, 3]  # weapon indices in the 2 touch slots
 const SLOT_NAMES := ["AR", "SMG", "GL", "Pistol", "LMG", "Rev", "SG", "Smart"]
 var touch_controls_visible := true
@@ -342,6 +353,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS  # hide HUD cards in menus (tree paused)
 	add_to_group("hud")
 	_build()
+	_build_extra_hud()
 	apply_button_settings()
 	get_viewport().size_changed.connect(_layout)
 	_layout()
@@ -367,6 +379,34 @@ class SpeedLines:
 			var r1 := r0 + vp.y * 0.16 * alpha
 			draw_line(c + dir * r0, c + dir * r1, Color(1, 1, 1, 0.35 * alpha), 3.0)
 
+func _mk_label(txt: String, size_px: int, col: Color) -> Label:
+	var l := Label.new(); l.text = txt; l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.add_theme_font_size_override("font_size", size_px); l.add_theme_color_override("font_color", col)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; l.visible = false; add_child(l); return l
+func _build_extra_hud() -> void:
+	announce_label = _mk_label("", 30, Color(1,0.85,0.4))
+	death_card_label = _mk_label("", 24, Color(1,0.55,0.45))
+	smart_warn_label = _mk_label("⚠ SMART LOCK ON YOU — BREAK LINE OF SIGHT / CLOAK", 24, Color(1,0.25,0.2))
+	oob_label = _mk_label("oops you shouldn't be there", 34, Color(1,0.8,0.3))
+	score_bar_label = _mk_label("", 20, Color(0.9,0.95,1))
+	objective_label = _mk_label("", 22, Color(1,0.8,0.3))
+	sound_label = _mk_label("", 20, Color(1,0.6,0.4))
+func show_announcer(txt: String) -> void:
+	if announce_label: announce_label.text = txt; announce_label.visible = true; _announce_t = 3.2
+func show_death_card(txt: String) -> void:
+	if death_card_label: death_card_label.text = txt; death_card_label.visible = true
+func hide_death_card() -> void:
+	if death_card_label: death_card_label.visible = false
+func show_smart_warning() -> void:
+	if smart_warn_label: smart_warn_label.visible = true; _smart_warn_t = 1.2
+func show_oob() -> void:
+	if oob_label: oob_label.visible = true; _oob_t = 2.2
+func _layout_extra() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	for pair in [[announce_label,0.16],[smart_warn_label,0.24],[oob_label,0.30],[death_card_label,0.62],[score_bar_label,0.035],[objective_label,0.09],[sound_label,0.13]]:
+		var l: Label = pair[0]
+		if l: l.position = Vector2(vp.x*0.15, vp.y*float(pair[1])); l.size = Vector2(vp.x*0.7, 44)
+
 func _is_hidden(id: String) -> bool:
 	return id != "gear" and bool(btn_hidden_map.get(id, false))
 
@@ -376,8 +416,11 @@ func _is_hidden(id: String) -> bool:
 # be selected and un-hidden; gear (settings) can never be hidden.
 func _refresh_button_visibility() -> void:
 	var game := get_tree().get_first_node_in_group("game")
+	# Touch controls belong to a match: never over menu/pause/loadout
+	# panels (layout editor excepted, it is opened from the menu).
+	var in_game: bool = edit_mode or (game != null and str(game.get("state")) == "playing")
 	for b in buttons:
-		var vis: bool = touch_controls_visible or edit_mode
+		var vis: bool = in_game and (touch_controls_visible or edit_mode)
 		if _is_hidden(b["id"]) and not edit_mode:
 			vis = false
 		if b["id"] == "tech_btn" and not edit_mode:
@@ -394,7 +437,7 @@ func _refresh_button_visibility() -> void:
 		b["lbl"].modulate.a = _btn_alpha(b["id"]) * dim
 		b["lbl"].text = b["text"] + ("\n(hidden)" if edit_mode and _is_hidden(b["id"]) else "")
 	if joy_base:
-		var jvis: bool = (touch_controls_visible or edit_mode) and (edit_mode or not _is_hidden("joystick"))
+		var jvis: bool = in_game and (touch_controls_visible or edit_mode) and (edit_mode or not _is_hidden("joystick"))
 		joy_base.visible = jvis
 		joy_knob.visible = jvis
 		joy_base.modulate.a = _btn_alpha("joystick") * (0.35 if edit_mode and _is_hidden("joystick") else 1.0) * (0.3 if scope_active and not edit_mode else 1.0)
@@ -460,6 +503,51 @@ func _process(_delta: float) -> void:
 		score_panel.modulate.a = scope_dim
 		score_label.modulate.a = scope_dim
 	_update_vignettes(game, show_cards, _delta)
+	_layout_extra()
+	_announce_t -= _delta; _oob_t -= _delta; _smart_warn_t -= _delta
+	if announce_label and _announce_t <= 0.0: announce_label.visible = false
+	if oob_label and _oob_t <= 0.0: oob_label.visible = false
+	if smart_warn_label and _smart_warn_t <= 0.0: smart_warn_label.visible = false
+	if not show_cards:
+		# Exited/paused: no match HUD may ghost over menu panels.
+		if announce_label: announce_label.visible = false
+		if oob_label: oob_label.visible = false
+		if smart_warn_label: smart_warn_label.visible = false
+		if prompt_label: prompt_label.visible = false
+		if hitmarker: hitmarker.visible = false
+		if score_panel: score_panel.visible = false
+		if score_label: score_label.visible = false
+		if charge_bg: charge_bg.visible = false
+		if charge_fill: charge_fill.visible = false
+		if smart_overlay: smart_overlay.visible = false
+		if scope_overlay: scope_overlay.visible = false
+		for panel in lock_panels: panel.visible = false
+		for lbl in lock_labels: lbl.visible = false
+		if ability_label: ability_label.visible = false
+		_speed_alpha = 0.0
+		if speed_lines: speed_lines.alpha = 0.0
+	if death_card_label and str(game.get("state")) == "menu":
+		death_card_label.visible = false
+	var cross := get_node_or_null("crosshair") as Label
+	if cross:
+		cross.visible = show_cards and not scope_active and not _smart_equipped
+	if prompt_label and show_cards:
+		prompt_label.visible = prompt_label.text != ""
+	if smart_overlay and show_cards:
+		smart_overlay.visible = true
+	if score_bar_label:
+		score_bar_label.visible = show_cards
+		var sb: Array = game.get("score_bar_state") if game.get("score_bar_state") else []
+		if sb.size() >= 4:
+			var filled := int(clampf(float(sb[0]) / maxf(float(sb[2]),1.0),0,1)*20)
+			var filled2 := int(clampf(float(sb[1]) / maxf(float(sb[2]),1.0),0,1)*20)
+			score_bar_label.text = "YOU %d [%s%s] %d  ENEMY %d [%s%s]  %s" % [int(sb[0]), "█".repeat(filled), "░".repeat(20-filled), int(sb[2]), int(sb[1]), "█".repeat(filled2), "░".repeat(20-filled2), str(sb[3])]
+	if objective_label:
+		var ot := str(game.get("objective_arrow_text")) if game.get("objective_arrow_text") else ""
+		objective_label.visible = show_cards and ot != ""; objective_label.text = ot
+	if sound_label:
+		var st := str(game.get("sound_icon_text")) if game.get("sound_icon_text") else ""
+		sound_label.visible = show_cards and st != ""; sound_label.text = st
 	if bool(touch_state.get("gauntlet_reset", false)):
 		touch_state["gauntlet_reset"] = false
 		if bool(game.get("gauntlet_active")):
@@ -615,7 +703,7 @@ func _update_minimap_mp(game: Node) -> void:
 			if String(f_state[team]) == "carried":
 				fp = _minimap_carrier_pos(game, String(f_carrier[team]), fp)
 			objs.append(["flag", Vector2(fp.x, fp.z), team, String(f_state[team]), -1])
-	elif gm == 3 and not bool(game.get("dev_mode")):
+	elif gm in [3, 5] and not bool(game.get("dev_mode")):
 		var hp_pts: Array = game.get("hp_points")
 		if not hp_pts.is_empty():
 			var idx := clampi(int(game.get("hp_index")), 0, hp_pts.size() - 1)
@@ -641,7 +729,7 @@ func _update_minimap_mp(game: Node) -> void:
 	elif gm == 3:
 		minimap.legend = "red bots  HP = hardpoint"
 	else:
-		minimap.legend = ""
+		minimap.legend = "pulse!" if float(game.get("pulse_reveal_t")) > 0.0 else ""
 
 func _minimap_carrier_pos(game: Node, carrier: String, fallback: Vector3) -> Vector3:
 	if carrier == "player":
@@ -1040,9 +1128,9 @@ func _update_hp_fill() -> void:
 const WEAPON_TITLES := {0: "ASSAULT RIFLE", 1: "SMG", 2: "GRENADE LNCHR", 3: "PISTOL",
 	4: "LMG", 5: "REVOLVER", 6: "SHOTGUN", 7: "SMART PISTOL", 8: "DBL-BARREL SNIPER",
 	9: "THUNDER .50", 10: "BURST PISTOL", 11: "AK RIFLE", 12: "HI-PWR REVOLVER",
-	13: "CHARGE RIFLE", 14: "RPG-7", 15: "AUTO GL", 16: "DMR"}
+	13: "RPG-7", 14: "AUTO GL", 15: "DMR"}
 const ITEM_TITLES := {"axe": "AXE", "frag": "FRAG", "cloak": "CLOAK",
-	"stim": "STIM", "grapple": "GRAPPLE", "molotov": "MOLOTOV", "smoke": "SMOKE", "smart": "SMART PISTOL",
+	"stim": "STIM", "grapple": "GRAPPLE", "molotov": "MOLOTOV", "smoke": "SMOKE", "pulse": "PULSE BLADE", "holo": "HOLO PILOT", "phase": "PHASE SHIFT", "arc": "ARC STAR", "gravity": "GRAVITY STAR", "awall": "A-WALL", "smart": "SMART PISTOL",
 	"hmg": "M2 HMG", "shield": "SHIELD", "slide_boost": "SLIDE BOOSTERS",
 		"jump_boost": "JUMP BOOSTERS", "wall_hang": "WALL HANGS", "booster_pack": "BOOSTER PACK"}
 
@@ -1200,7 +1288,7 @@ func show_hitmarker(kill: bool, headshot: bool = false) -> void:
 	hitmarker.visible = true
 	hitmarker.text = "✕" if headshot else "X"
 	hitmarker.add_theme_font_size_override("font_size", 44 if headshot else 32)
-	hitmarker.add_theme_color_override("font_color", Color(0.35, 0.95, 1.0) if headshot and not kill else (Color(1, 0.15, 0.1) if kill else Color(1, 0.85, 0.3)))
+	hitmarker.add_theme_color_override("font_color", Color(1, 0.15, 0.1) if kill else (Color(1, 0.45, 0.2) if headshot else Color(1,1,1)))
 	var tw := create_tween()
 	tw.tween_interval(0.18)
 	tw.tween_callback(func() -> void: hitmarker.visible = false)
@@ -1314,6 +1402,9 @@ func _on_press(index: int, p: Vector2, vp: Vector2) -> void:
 	if edit_mode:
 		_edit_press(index, p, vp)
 		return
+	var game0 := get_tree().get_first_node_in_group("game")
+	if game0 == null or str(game0.get("state")) != "playing":
+		return  # menu/pause panels own touches outside a match
 	if touch_roles.has(index):
 		return
 	if not touch_controls_visible:
@@ -1759,6 +1850,7 @@ func set_smart_locks(boxes: Array, active: bool = false, smart_equipped: bool = 
 		return
 	smart_overlay.boxes = boxes
 	smart_overlay.active = active
+	_smart_equipped = smart_equipped
 	smart_overlay.queue_redraw()
 	var cross := get_node_or_null("crosshair") as Label
 	if cross:
@@ -1772,3 +1864,34 @@ func set_abilities(_text: String) -> void:
 	# Replaced by the structured HUD cards (set_hud_state).
 	if ability_label:
 		ability_label.visible = false
+
+# Touch presets / layout codes / mirror (#17)
+func layout_code() -> String:
+	var d := {}
+	for b in buttons: d[b["id"]] = [b["center"].x, b["center"].y, _btn_scale(b["id"])]
+	d["joy"] = [joy_pos.x, joy_pos.y]
+	return Marshalls.utf8_to_base64(JSON.stringify(d))
+func apply_layout_code(code: String) -> bool:
+	var parsed = JSON.parse_string(Marshalls.base64_to_utf8(code.strip_edges()))
+	if typeof(parsed) != TYPE_DICTIONARY: return false
+	for b in buttons:
+		if parsed.has(b["id"]):
+			var a: Array = parsed[b["id"]]; b["center"] = Vector2(float(a[0]), float(a[1]))
+	if parsed.has("joy"): joy_pos = Vector2(float(parsed["joy"][0]), float(parsed["joy"][1]))
+	_layout(); return true
+func mirror_layout() -> void:
+	for b in buttons: b["center"].x = 1.0 - b["center"].x
+	joy_pos.x = 1.0 - joy_pos.x; _layout()
+func apply_touch_preset(n: int) -> void:
+	# 0 default, 1 claw (fire top), 2 thumbs (big), 3 compact
+	for b in buttons: b["center"] = btn_defaults.get(b["id"], b["center"])
+	joy_pos = joy_default
+	if n == 1:
+		for b in buttons:
+			if b["id"] == "fire": b["center"] = Vector2(0.88, 0.28)
+			if b["id"] == "jump": b["center"] = Vector2(0.72, 0.22)
+	elif n == 2:
+		btn_scale = 1.25
+	elif n == 3:
+		btn_scale = 0.8
+	_layout()

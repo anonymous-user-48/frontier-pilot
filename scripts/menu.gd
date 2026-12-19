@@ -170,14 +170,21 @@ var value_labels := {}
 var sliders := {}
 var invert_check: CheckBox
 var quality_opt: OptionButton
-var difficulty_opt: OptionButton
 var difficulty_btn: Button
 const DIFFICULTY_NAMES := ["EASY", "NORMAL", "HARD", "NO ENEMIES"]
 const GAMEMODE_DESCRIPTIONS := [
 	"Survive scaling waves of enemy pilots. No timer — how long can you last?",
 	"Blue vs Red. First team to 25 kills wins (5:00). Bots fill Red solo; teams in multiplayer.",
-	"Steal the enemy flag and bring it home. First to 3 captures wins (7:00).",
-	"Hold the zone to score — it moves every 60s. First team to 100 wins (5:00)."]
+	"Steal the enemy flag and bring it home. First to 3 captures wins (7:00). Tie = sudden death.",
+	"Hold the zone to score — it moves every 60s. First team to 100 wins (5:00).",
+	"Bounty Hunt: kills earn $, bank it at your pad. Die and lose half your carried $. First to $500.",
+	"Amped Hardpoint: hold the zone uncontested with 2+ pilots to score double.",
+	"Live Fire: 60s rounds, no respawn, carry the neutral flag to the enemy base. First to 5 rounds.",
+	"Marked for Death: one pilot per team is marked. Kill their marked pilot to score.",
+	"Free For All: everyone vs everyone. First to 20 kills.",
+	"Frontier Defense: defend the Harvester through 5 waves of Crimson AI.",
+	"Practice vs AI: TDM rules vs bots, earn progression at a relaxed pace.",
+	"One Life: no respawns. Last team standing scores."]
 var aim_assist_opt: OptionButton
 var aim_assist_check: CheckBox
 var slide_release_jump_check: CheckBox
@@ -211,6 +218,19 @@ var lobby_mode_btn: Button
 var main_map_btn: Button
 var main_mode_btn: Button
 var main_mode_desc: Label
+var menu_bg: ColorRect
+var play_preview_name: Label
+var play_preview_desc: Label
+var mp_map_btn: Button
+var preview_chrome := {}  # panel name -> [shade, name_label, desc_label]
+const MAP_DESCRIPTIONS := [
+	"Greybox rooftops and kick-walls — the movement playground.",
+	"Verticality: towers, bridges and long wall-run lines.",
+	"Homestead: barn, farmhouse and silo in open fields.",
+	"Dev range.",
+	"Gauntlet: time-trial course with 15 targets. Misses add 2s.",
+	"Angel City: streets, rooftops and window lanes.",
+	"Glitch: symmetrical sim arena, team-tinted halves."]
 var radio_player: AudioStreamPlayer  # sci-fi radio chatter ambience (start menu only)
 var loadout_buttons := {}
 # Menu pilot: REAL 3D pilot (per-skin GLB) in a SubViewport, seated
@@ -245,13 +265,14 @@ var lo_attach_title: Label
 var lo_attach_cat := "primary"
 var lo_attach_open := false
 var lo_current_cat := ""
-const LO_CATS := [["primary", "PRIMARY WEAPON"], ["secondary", "SECONDARY"], ["lethal", "LETHAL"], ["tactical", "TACTICAL"], ["special", "SPECIAL ABILITY"], ["passive", "PASSIVE"]]
-const LETHAL_INFO := {0: ["THROWING AXE", "x2 · hold RB, release to throw"], 1: ["FRAG GRENADE", "hold RB, release to throw"], 2: ["MOLOTOV", "fire pool · area denial · hold RB"]}
-const TACTICAL_INFO := {0: ["CLOAK", "invisible 3s · LB"], 1: ["STIM", "heal + speed + FOV · LB"], 2: ["GRAPPLE HOOK", "zip to aim point · LB · 10s cooldown"], 3: ["SMOKE GRENADE", "blocks enemy sight · LB"]}
+const LO_CATS := [["primary", "PRIMARY WEAPON"], ["secondary", "SECONDARY"], ["lethal", "LETHAL"], ["tactical", "TACTICAL"], ["special", "SPECIAL ABILITY (burn card)"], ["passive", "KIT 1"], ["passive2", "KIT 2"]]
+const LETHAL_INFO := {0: ["THROWING AXE", "x2 · hold RB, release to throw"], 1: ["FRAG GRENADE", "hold RB, release to throw"], 2: ["MOLOTOV", "fire pool · area denial · hold RB"], 3: ["ARC STAR", "sticks + 0.75s fuse tell · big blast"], 4: ["GRAVITY STAR", "pulls enemies in, then explodes"]}
+const TACTICAL_INFO := {0: ["CLOAK", "invisible · breaks Smart lock + AI sight"], 1: ["STIM", "heal + speed + FOV · LB"], 2: ["GRAPPLE HOOK", "zip to aim point · LB · 10s cooldown"], 3: ["SMOKE GRENADE", "blocks enemy sight · LB"], 4: ["PULSE BLADE", "sonar reveals enemies through walls · 25s"], 5: ["HOLO PILOT", "decoy pilot runs forward"], 6: ["PHASE SHIFT", "2s invulnerable + invisible"], 7: ["A-WALL", "energy wall: blocks enemy fire, amps your shots x1.5 · 25s"]}
 const PASSIVE_INFO := {0: ["SLIDE BOOSTERS", "much stronger slide boost"], 1: ["JUMP BOOSTERS", "higher jump + double jump"], 2: ["WALL HANGS", "hang 3s at wall-run end - jump/release drops"], 3: ["BOOSTER PACK", "double jump = forward boost, 5s recharge"]}
+const PASSIVE2_INFO := {0: ["POWER CELL", "tactical cooldown -25%"], 1: ["FAST REGEN", "health regen starts sooner + faster"], 2: ["KILL REPORT", "kills ping enemies on minimap"], 3: ["LOW PROFILE", "no minimap firing ping"]}
 const SPECIAL_INFO := {0: ["SMART PISTOL", "lock-on · 3 shots to kill a pilot · 2 mags"], 1: ["M2 BROWNING HMG", "deployable tripod gun · hold Y to mount"], 2: ["BALLISTIC SHIELD", "shield + secondary · works with any primary"]}
 const PILOT_INFO := {0: ["FRONTIER PILOT", "standard issue"], 1: ["FREELANCER", "long yellow coat"], 2: ["ROBO PILOT", "medic unit · blade legs"], 3: ["MERCENARY", "heavy mantle · blue X"]}
-const LOADOUT_INFO := {0: ["ASSAULT RIFLE", "30 rd · auto"], 1: ["SMG", "36 rd · fast"], 2: ["GRENADE LAUNCHER", "6 rd · explosive"], 4: ["LMG", "100 rd · sustained"], 6: ["SHOTGUN", "6 rd · pump"], 8: ["DOUBLE-BARREL SNIPER", "twin barrels · 2 shots · scope"], 11: ["AK RIFLE", "30 rd · slow, hard-hitting"], 12: ["HIGH-POWERED REVOLVER", "5 rd · huge damage"], 16: ["DMR", "12 rd · semi · scoped"], 3: ["PISTOL", "12 rd · semi"], 5: ["REVOLVER", "5 rd · heavy"], 9: ["TRIPLE ACTION THUNDER", ".50 BMG · single-shot breech pistol"], 10: ["BURST PISTOL", "20 rd · 3-round burst"], 13: ["CHARGE RIFLE", "hold fire · beam · charge cells"], 14: ["RPG-7", "big warhead · front-loaded rocket"], 15: ["AUTO GRENADE LAUNCHER", "full-auto · small blasts"]}
+const LOADOUT_INFO := {0: ["ASSAULT RIFLE", "30 rd · auto"], 1: ["SMG", "36 rd · fast"], 2: ["GRENADE LAUNCHER", "6 rd · explosive"], 4: ["LMG", "100 rd · sustained"], 6: ["SHOTGUN", "6 rd · pump"], 8: ["DOUBLE-BARREL SNIPER", "twin barrels · 2 shots · scope"], 11: ["AK RIFLE", "30 rd · slow, hard-hitting"], 12: ["HIGH-POWERED REVOLVER", "5 rd · huge damage"], 15: ["DMR", "12 rd · semi · scoped"], 3: ["PISTOL", "12 rd · semi"], 5: ["REVOLVER", "5 rd · heavy"], 9: ["TRIPLE ACTION THUNDER", ".50 BMG · single-shot breech pistol"], 10: ["BURST PISTOL", "20 rd · 3-round burst"], 13: ["RPG-7", "big warhead · front-loaded rocket"], 14: ["AUTO GRENADE LAUNCHER", "full-auto · small blasts"]}
 # Manual gamepad navigation: Godot's built-in ui_accept/ui_cancel actions have
 # NO joypad bindings, so a focused Button never activates with A and B does
 # nothing unless handled explicitly (the reported bug). We handle A/B/D-pad/
@@ -442,6 +463,7 @@ func _build() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(root)
 	var bg := ColorRect.new()
+	menu_bg = bg
 	bg.color = Color(0.015, 0.03, 0.05, 0.96)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -482,39 +504,14 @@ func _build() -> void:
 	title_row.add_child(bar)
 	var title2 := _make_label("PILOT", 58, title_row)
 	title2.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	var sub := _make_label("M O V E M E N T   P R O T O T Y P E   ·   " + game.game_version(), 19, left)
+	sub.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
 	var early := _make_label("E A R L Y   A C C E S S   ·   " + game.game_version(), 21, left)
 	early.add_theme_color_override("font_color", Color(0.95, 0.55, 0.15))
 	var spacer := Control.new()
 	spacer.custom_minimum_size = Vector2(1, 6)
 	left.add_child(spacer)
-	_make_menu_item("PLAY", left, true).pressed.connect(func() -> void: game.start_game())
-	main_map_btn = _make_menu_item("MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 4)] + "  >", left)
-	main_map_btn.pressed.connect(func() -> void:
-		var order := [0, 1, 2, 4]
-		var cur: int = order[(order.find(int(game.settings.get("map", 0))) + 1) % 4]
-		game.settings["map"] = cur
-		game.save_settings()
-		main_map_btn.text = "MAP:  " + game.MAP_NAMES[cur] + "  >"
-		game.show_menu_map(cur))
-	difficulty_btn = _make_menu_item("DIFFICULTY:  " + DIFFICULTY_NAMES[clampi(int(game.settings.get("difficulty", 1)), 0, 3)] + "  >", left)
-	difficulty_btn.pressed.connect(func() -> void:
-		var cur := (int(game.settings.get("difficulty", 1)) + 1) % 4
-		game.settings["difficulty"] = cur
-		game.save_settings()
-		difficulty_btn.text = "DIFFICULTY:  " + DIFFICULTY_NAMES[cur] + "  >"
-		if difficulty_opt:
-			difficulty_opt.select(cur))
-	main_mode_btn = _make_menu_item("GAMEMODE:  " + game.GAMEMODE_NAMES[clampi(int(game.settings.get("gamemode", 0)), 0, 3)] + "  >", left)
-	main_mode_desc = _make_label(GAMEMODE_DESCRIPTIONS[clampi(int(game.settings.get("gamemode", 0)), 0, 3)], 17, left)
-	main_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	main_mode_desc.custom_minimum_size = Vector2(600, 26)
-	main_mode_desc.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
-	main_mode_btn.pressed.connect(func() -> void:
-		var cur := (int(game.settings.get("gamemode", 0)) + 1) % 4
-		game.settings["gamemode"] = cur
-		game.save_settings()
-		main_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[cur] + "  >"
-		main_mode_desc.text = GAMEMODE_DESCRIPTIONS[cur])
+	_make_menu_item("PLAY", left, true).pressed.connect(func() -> void: back_target = "main"; show_panel("play"))
 	_make_menu_item("MULTIPLAYER", left).pressed.connect(func() -> void: back_target = "main"; show_panel("multiplayer"))
 	var skin_btn := _make_menu_item("SKIN:  " + PILOT_INFO[clampi(int(game.settings.get("loadout_pilot", 0)), 0, 3)][0] + "  >", left)
 	skin_btn.pressed.connect(func() -> void:
@@ -530,7 +527,6 @@ func _build() -> void:
 	gauntlet_btn = _make_menu_item("GAUNTLET (time trial)", left)
 	gauntlet_btn.pressed.connect(func() -> void: game.start_gauntlet())
 	_refresh_gauntlet_btn()
-	_make_menu_item("DEV MODE", left).pressed.connect(func() -> void: game.start_game(true))
 	_make_menu_item("QUIT", left).pressed.connect(func() -> void: get_tree().quit())
 	# right side: real 3D seated pilot in a transparent SubViewport
 	var vp_container := SubViewportContainer.new()
@@ -577,6 +573,99 @@ func _build() -> void:
 	ver.offset_right = -40
 	ver.offset_bottom = -14
 	main_root.add_child(ver)
+
+	# ---- Play submenu: choose map / gamemode / enemy difficulty.
+	# The selected map itself is the background: menu_bg goes
+	# translucent and the orbiting menu camera renders the built
+	# map live behind the panel (rebuilt on every MAP tap).
+	var play_root := Control.new()
+	play_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	play_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(play_root)
+	panels["play"] = play_root
+	var play_shade := ColorRect.new()
+	play_shade.color = Color(0.015, 0.03, 0.05, 0.74)
+	play_shade.anchor_right = 0.47
+	play_shade.anchor_bottom = 1.0
+	play_shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	play_root.add_child(play_shade)
+	var play_left := VBoxContainer.new()
+	play_left.offset_left = 86
+	play_left.offset_top = 40
+	play_left.offset_right = 780
+	play_left.offset_bottom = 820
+	play_left.add_theme_constant_override("separation", 6)
+	play_root.add_child(play_left)
+	var play_title := _make_label("PLAY", 58, play_left)
+	play_title.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	var play_sub := _make_label("Choose your map, gamemode and enemy difficulty.", 19, play_left)
+	play_sub.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
+	var play_spacer := Control.new()
+	play_spacer.custom_minimum_size = Vector2(1, 18)
+	play_left.add_child(play_spacer)
+	main_map_btn = _make_menu_item("MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 6)] + "  >", play_left, true)
+	main_map_btn.pressed.connect(func() -> void:
+		var order := [0, 1, 2, 5, 6, 4]
+		var cur: int = order[(order.find(int(game.settings.get("map", 0))) + 1) % order.size()]
+		game.settings["map"] = cur
+		game.save_settings()
+		game.show_menu_map(cur)
+		_refresh_play_panel())
+	main_mode_btn = _make_menu_item("GAMEMODE:  " + game.GAMEMODE_NAMES[clampi(int(game.settings.get("gamemode", 0)), 0, 11)] + "  >", play_left, true)
+	main_mode_desc = _make_label(GAMEMODE_DESCRIPTIONS[clampi(int(game.settings.get("gamemode", 0)), 0, 11)], 17, play_left)
+	main_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	main_mode_desc.custom_minimum_size = Vector2(600, 52)
+	main_mode_desc.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
+	main_mode_btn.pressed.connect(func() -> void:
+		var cur := (int(game.settings.get("gamemode", 0)) + 1) % 12
+		game.settings["gamemode"] = cur
+		game.save_settings()
+		_refresh_play_panel())
+	difficulty_btn = _make_menu_item("ENEMY DIFFICULTY:  " + DIFFICULTY_NAMES[clampi(int(game.settings.get("difficulty", 1)), 0, 3)] + "  >", play_left, true)
+	difficulty_btn.pressed.connect(func() -> void:
+		var cur := (int(game.settings.get("difficulty", 1)) + 1) % 4
+		game.settings["difficulty"] = cur
+		game.save_settings()
+		_refresh_play_panel())
+	var play_spacer2 := Control.new()
+	play_spacer2.custom_minimum_size = Vector2(1, 22)
+	play_left.add_child(play_spacer2)
+	_make_menu_item("▶  START MATCH", play_left, true).pressed.connect(func() -> void: game.start_game())
+	_make_menu_item("← BACK", play_left).pressed.connect(func() -> void: show_panel("main"))
+	# Preview caption over the live map render, bottom-right.
+	play_preview_name = Label.new()
+	play_preview_name.add_theme_font_size_override("font_size", 44)
+	play_preview_name.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	play_preview_name.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	play_preview_name.add_theme_constant_override("shadow_offset_x", 2)
+	play_preview_name.add_theme_constant_override("shadow_offset_y", 2)
+	play_preview_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	play_preview_name.anchor_left = 1.0
+	play_preview_name.anchor_top = 1.0
+	play_preview_name.anchor_right = 1.0
+	play_preview_name.anchor_bottom = 1.0
+	play_preview_name.offset_left = -760
+	play_preview_name.offset_top = -150
+	play_preview_name.offset_right = -46
+	play_preview_name.offset_bottom = -96
+	play_root.add_child(play_preview_name)
+	play_preview_desc = Label.new()
+	play_preview_desc.add_theme_font_size_override("font_size", 20)
+	play_preview_desc.add_theme_color_override("font_color", Color(0.85, 0.9, 0.94))
+	play_preview_desc.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	play_preview_desc.add_theme_constant_override("shadow_offset_x", 2)
+	play_preview_desc.add_theme_constant_override("shadow_offset_y", 2)
+	play_preview_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	play_preview_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	play_preview_desc.anchor_left = 1.0
+	play_preview_desc.anchor_top = 1.0
+	play_preview_desc.anchor_right = 1.0
+	play_preview_desc.anchor_bottom = 1.0
+	play_preview_desc.offset_left = -940
+	play_preview_desc.offset_top = -92
+	play_preview_desc.offset_right = -46
+	play_preview_desc.offset_bottom = -40
+	play_root.add_child(play_preview_desc)
 
 	# ---- Loadout: category screen first (Primaries / Secondaries /
 	# Tactical / Special), selecting a category opens its item list;
@@ -683,6 +772,15 @@ func _build() -> void:
 	mp_name_edit.max_length = 16
 	mp_name_edit.placeholder_text = "Pilot"
 	mpv.add_child(mp_name_edit)
+	mp_map_btn = _make_button("MAP (if you host):  GREYBOX  >", mpv)
+	mp_map_btn.custom_minimum_size = Vector2(640, 64)
+	mp_map_btn.add_theme_font_size_override("font_size", 23)
+	mp_map_btn.pressed.connect(func() -> void:
+		var cur := (int(game.settings.get("map", 0)) + 1) % 7
+		game.settings["map"] = cur
+		game.save_settings()
+		game.show_menu_map(cur)
+		_refresh_mp_preview())
 	_make_label("ONLINE — EPIC LOBBIES (play from anywhere, no IP needed)", 22, mpv)
 	var eos_row := HBoxContainer.new()
 	eos_row.add_theme_constant_override("separation", 16)
@@ -799,6 +897,10 @@ func _build() -> void:
 	lob_leave.pressed.connect(func() -> void:
 		game.mp_leave_lobby()
 		show_panel("multiplayer"))
+	# Live map preview behind multiplayer + lobby, like PLAY:
+	# shade for readability + map caption over the orbiting render.
+	_add_preview_chrome("multiplayer")
+	_add_preview_chrome("lobby")
 
 	# ---- Profile (local save: name, email label, stats) ----
 	var prof := _panel_box("profile", true)
@@ -863,7 +965,7 @@ func _build() -> void:
 	quality_opt = OptionButton.new()
 	quality_opt.custom_minimum_size = Vector2(220, 64)
 	quality_opt.add_theme_font_size_override("font_size", 24)
-	for q in ["Low (fastest)", "Balanced", "High"]:
+	for q in ["Performance", "Balanced", "Max"]:
 		quality_opt.add_item(q)
 	quality_opt.item_selected.connect(func(idx: int) -> void:
 		game.settings["quality"] = idx
@@ -871,22 +973,6 @@ func _build() -> void:
 		game.save_settings())
 	qrow.add_child(quality_opt)
 	_desc(setv, "Lower quality runs smoother on weaker phones. It only changes shadow distance, never screen size.")
-	var drow := HBoxContainer.new()
-	drow.add_theme_constant_override("separation", 16)
-	setv.add_child(drow)
-	_make_label("Difficulty", 24, drow)
-	difficulty_opt = OptionButton.new()
-	difficulty_opt.custom_minimum_size = Vector2(220, 64)
-	difficulty_opt.add_theme_font_size_override("font_size", 24)
-	for dn in ["Easy", "Normal", "Hard", "No Enemies"]:
-		difficulty_opt.add_item(dn)
-	difficulty_opt.item_selected.connect(func(idx: int) -> void:
-		game.settings["difficulty"] = idx
-		game.save_settings()
-		if difficulty_btn:
-			difficulty_btn.text = "DIFFICULTY:  " + DIFFICULTY_NAMES[idx] + "  >")
-	drow.add_child(difficulty_opt)
-	_desc(setv, "How tough the enemy pilots are. No Enemies lets you practice movement in peace.")
 	var arow := HBoxContainer.new()
 	arow.add_theme_constant_override("separation", 16)
 	setv.add_child(arow)
@@ -894,7 +980,7 @@ func _build() -> void:
 	aim_assist_opt = OptionButton.new()
 	aim_assist_opt.custom_minimum_size = Vector2(220, 64)
 	aim_assist_opt.add_theme_font_size_override("font_size", 24)
-	for a in ["Off", "Low", "Normal", "High"]:
+	for a in ["Off", "Expert", "Standard", "Beginner"]:
 		aim_assist_opt.add_item(a)
 	aim_assist_opt.item_selected.connect(func(idx: int) -> void:
 		game.settings["aim_assist"] = idx
@@ -1005,6 +1091,25 @@ func _build() -> void:
 		game.apply_settings()
 		_sync_settings())
 	_desc(setv, "Puts every touch button back to its default place, size and opacity, and un-hides hidden buttons.")
+	_make_label("Performance / announcer / touch", 26, setv)
+	_add_slider(setv, "fps_cap", "FPS cap 0=30 1=60 2=90 3=120", 0.0, 3.0, 1.0, "Frame rate cap. Default 60. Screen size never changes.")
+	_add_slider(setv, "touch_preset", "Touch preset 0=Default 1=Claw 2=Thumbs 3=Compact", 0.0, 3.0, 1.0, "Layout presets. Your custom layout is kept until you apply one in Edit buttons.")
+	_add_slider(setv, "sens_fire_mult", "Sensitivity while firing", 0.4, 1.4, 0.05, "Look speed multiplier while shooting.")
+	_add_slider(setv, "sens_vert_mult", "Vertical sensitivity", 0.4, 1.4, 0.05, "Up/down look compared to left/right.")
+	for spec2 in [["dyn_scale_on", "Dynamic render scaling (opt-in, sharpness only)", "Lowers internal sharpness to hold FPS. Screen size, aspect and HUD never change."], ["watchdog_on", "Frame-time watchdog", "Auto steps quality down if frame times spike. Never steps up mid-match."], ["announcer_on", "Announcer voice (real human, CC0 Kenney)", "Real recorded announcer lines for objectives, wins and warnings."], ["subtitles_on", "Announcer subtitles", "Shows announcer lines as text."], ["sound_icons_on", "Gunfire direction icons", "Shows direction + distance of enemy gunfire."], ["burn_card_armed", "Arm burn card (special ready at spawn)", "Uses a burn card so your special starts ready instead of on cooldown."], ["bot_backfill", "Bot backfill in multiplayer", "Crimson AI bots fill empty slots (host simulates)."], ["mixtape_on", "Mixtape auto-advance (host)", "After a match, host auto-advances to next mode/map."]]:
+		var chk2 := CheckBox.new()
+		chk2.text = spec2[1]
+		chk2.custom_minimum_size = Vector2(640, 64)
+		chk2.add_theme_font_size_override("font_size", 24)
+		chk2.set_pressed_no_signal(bool(game.settings.get(spec2[0], false)))
+		var k2: String = spec2[0]
+		chk2.toggled.connect(func(on: bool) -> void:
+			game.settings[k2] = on
+			game.apply_settings()
+			game.save_settings())
+		setv.add_child(chk2)
+		_desc(setv, spec2[2])
+	_make_label("What's that? — every setting above has a plain-English description under it. Burn cards: earn them from level-ups/matches, arm one to start with your special ready. A-Wall blocks enemy fire and amps your shots through it.", 18, setv)
 	_make_button("Back", setv).pressed.connect(func() -> void: show_panel(back_target))
 
 	# ---- Controls ----
@@ -1053,7 +1158,7 @@ func _item_icon(kind: String) -> ImageTexture:
 
 func _lo_selected(cat: String) -> int:
 	var v := int(game.settings.get("loadout_" + cat, 0))
-	if cat == "primary" and v not in [0, 1, 2, 4, 6, 8, 11, 12, 13, 14, 15, 16]:
+	if cat == "primary" and v not in [0, 1, 2, 4, 6, 8, 11, 12, 13, 14, 15]:
 		v = 0
 	if cat == "secondary" and v not in [3, 5, 9, 10]:
 		v = 3
@@ -1069,6 +1174,8 @@ func _lo_item_name(cat: String, idx: int) -> String:
 			return SPECIAL_INFO[idx][0]
 		"passive":
 			return PASSIVE_INFO[idx][0]
+		"passive2":
+			return PASSIVE2_INFO[idx][0]
 		"pilot":
 			return PILOT_INFO[idx][0]
 		_:
@@ -1082,23 +1189,25 @@ func _open_loadout_category(cat: String) -> void:
 	var items: Array = []
 	match cat:
 		"primary":
-			items = [0, 1, 2, 4, 6, 8, 11, 12, 16, 13, 14, 15]
+			items = [0, 1, 2, 4, 6, 8, 11, 12, 15, 13, 14]
 		"secondary":  # second slot (Charge/RPG/Auto GL are primaries now)
 			items = [3, 5, 10, 9]
 		"lethal":
-			items = [0, 1, 2]
+			items = [0, 1, 2, 3, 4]
 		"tactical":
-			items = [0, 1, 2, 3]
+			items = [0, 1, 2, 3, 4, 5, 6, 7]
 		"special":
 			items = [0, 1, 2]  # Smart Pistol / M2 HMG / ballistic shield
 		"passive":
-			items = [0, 1, 2, 3]  # Slide / Jump Boosters / Wall Hangs / Booster Pack
+			items = [0, 1, 2, 3]
+		"passive2":
+			items = [0, 1, 2, 3]
 		"pilot":
 			items = [0, 1, 2, 3]  # Olive / Coat / Robot / Fur pilot skin
 	for cat_def in LO_CATS:
 		if cat_def[0] == cat:
 			lo_item_title.text = cat_def[1]
-	var icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "pilot": ["cloak", "stim", "grapple", "cloak"]}
+	var icons := {"lethal": ["axe", "frag", "molotov", "arc", "gravity"], "tactical": ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "passive2": ["stim", "cloak", "pulse", "smoke"], "pilot": ["cloak", "stim", "grapple", "cloak"]}
 	if cat in ["primary", "secondary"]:
 		var abtn := _style_loadout_btn(Button.new())
 		lo_items_box.add_child(abtn)
@@ -1162,14 +1271,15 @@ func _refresh_attachments() -> void:
 	lo_attach_title.text = "ATTACHMENTS — %s" % _lo_item_name(lo_attach_cat, w)
 	var alt := {0: "EXTENDED MAG (45)", 1: "EXTENDED MAG (54)", 3: "EXTENDED MAG (20)",
 		4: "DECREASED MAG (50, faster reload)", 6: "TUBE EXTENSION (8 shells)",
-		10: "EXTENDED MAG (32)", 11: "EXTENDED MAG (45)", 16: "EXTENDED MAG (20)"}
+		10: "EXTENDED MAG (32)", 11: "EXTENDED MAG (45)", 15: "EXTENDED MAG (20)"}
 	var rows := []
-	if w != 8 and w != 16:  # scoped guns keep built-in scope
+	if w != 8 and w != 15:  # scoped guns keep built-in scope
 		rows.append(["sight", "SIGHT:  %s" % ("RED DOT" if int(game.settings.get("sight_%d" % w, 0)) == 1 else "IRON SIGHTS")])
-	if w not in [2, 6, 8, 9, 13, 14, 15]:
+	if w not in [2, 6, 8, 9, 13, 14]:
 		rows.append(["muzzle", "MUZZLE:  %s" % ("SUPPRESSOR" if int(game.settings.get("supp_%d" % w, 0)) == 1 else "NONE")])
-	if w in [0, 1, 3, 4, 6, 10, 11, 16]:
+	if w in [0, 1, 3, 4, 6, 10, 11, 15]:
 		rows.append(["mag", "MAGAZINE:  %s" % (alt.get(w, "") if int(game.settings.get("mag_%d" % w, 0)) == 1 else "STANDARD")])
+	rows.append(["mod", "MOD:  %s" % ["NONE", "GUNRUNNER", "GUN READY", "SPEEDLOADER", "TACTIKILL", "THREAT SCOPE"][clampi(int(game.settings.get("mod_%d" % w, 0)), 0, 5)]])
 	if rows.is_empty():
 		_make_label("No attachments for this weapon.", 16, lo_attach_box)
 	for row in rows:
@@ -1182,8 +1292,8 @@ func _refresh_attachments() -> void:
 		var att_key: String = row[0]
 		ab.pressed.connect(func() -> void:
 			var ww := _lo_selected(lo_attach_cat)
-			var key: String = {"sight": "sight_%d", "muzzle": "supp_%d", "mag": "mag_%d"}[att_key] % ww
-			game.settings[key] = 1 - int(game.settings.get(key, 0))
+			var key: String = {"sight": "sight_%d", "muzzle": "supp_%d", "mag": "mag_%d", "mod": "mod_%d"}[att_key] % ww
+			game.settings[key] = (int(game.settings.get(key, 0)) + 1) % 6 if att_key == "mod" else 1 - int(game.settings.get(key, 0))
 			game.save_settings()
 			_refresh_attachments()
 			_refresh_focusables()
@@ -1206,7 +1316,7 @@ func refresh_loadout() -> void:
 			var cb2 := lo_cat_buttons[cat] as Button
 			cb2.text = "%s\n%s" % [cat_def[1], _lo_item_name(cat, _lo_selected(cat))]
 			var sel2 := _lo_selected(cat)
-			var cat_icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "pilot": ["cloak", "stim", "grapple"]}
+			var cat_icons := {"lethal": ["axe", "frag", "molotov", "arc", "gravity"], "tactical": ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "passive2": ["stim", "cloak", "pulse", "smoke"], "pilot": ["cloak", "stim", "grapple"]}
 			cb2.icon = _weapon_silhouette(sel2) if cat in ["primary", "secondary"] else _item_icon(cat_icons[cat][sel2])
 			cb2.expand_icon = false
 			cb2.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -1224,6 +1334,8 @@ func refresh_loadout() -> void:
 				info = SPECIAL_INFO[idx]
 			"passive":
 				info = PASSIVE_INFO[idx]
+			"passive2":
+				info = PASSIVE2_INFO[idx]
 			"pilot":
 				info = PILOT_INFO[idx]
 			_:
@@ -1266,8 +1378,6 @@ func _sync_settings() -> void:
 		value_labels[key].text = "%.2f" % v if key != "fov" else "%d" % int(v)
 	invert_check.set_pressed_no_signal(bool(game.settings["invert_y"]))
 	quality_opt.select(int(game.settings["quality"]))
-	if difficulty_opt:
-		difficulty_opt.select(clampi(int(game.settings.get("difficulty", 1)), 0, 3))
 	aim_assist_opt.select(clampi(int(game.settings.get("aim_assist", 2)), 0, 3))
 	aim_assist_check.set_pressed_no_signal(bool(game.settings.get("aim_assist_on", true)))
 	slide_release_jump_check.set_pressed_no_signal(bool(game.settings.get("slide_release_jump", true)))
@@ -1352,6 +1462,7 @@ func _refresh_profile() -> void:
 		txt += "\n  (no kills yet)"
 	for r in rows:
 		txt += "\n  %s — %d" % [game.profile_weapon_name(String(r[0])), int(r[1])]
+	txt += "\n\nLevel %d · XP %d · Credits %d\nBurn cards: Smart x%d · HMG x%d · Shield x%d\nCalling card #%d · Camo #%d" % [int(game.settings.get("level",1)), int(game.settings.get("xp",0)), int(game.settings.get("credits",0)), int(game.settings.get("cards_smart",0)), int(game.settings.get("cards_hmg",0)), int(game.settings.get("cards_shield",0)), int(game.settings.get("calling_card",0)), int(game.settings.get("camo",0))]
 	profile_stats_label.text = txt
 	_refresh_gauntlet_btn()
 	if profile_gauntlet_label:
@@ -1450,8 +1561,8 @@ func refresh_lobby() -> void:
 	if lobby_roster_label == null or game == null:
 		return
 	var is_host: bool = bool(game.get("mp_is_host"))
-	var map_id := clampi(int(game.settings.get("map", 0)), 0, 2)
-	var mode_id := clampi(int(game.settings.get("gamemode", 0)), 0, 3)
+	var map_id := clampi(int(game.settings.get("map", 0)), 0, 6)
+	var mode_id := clampi(int(game.settings.get("gamemode", 0)), 0, 11)
 	lobby_map_btn.text = "MAP:  " + game.MAP_NAMES[map_id] + "  >"
 	lobby_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[mode_id] + "  >"
 	lobby_map_btn.disabled = not is_host
@@ -1486,16 +1597,110 @@ func refresh_lobby() -> void:
 		if mode_id > 0:
 			line += "   ·   " + ("BLUE" if int(e.get("team", 0)) == 0 else "RED")
 		if pid == 1:
-			line += "   (HOST)"
+			line += "   (HOST) · %s" % ("🎮" if not Input.get_connected_joypads().is_empty() else "👆")
 		if pid == my_id:
 			line += "   (YOU)"
 		lines.append(line)
 	for i in range(ids.size(), game.MP_MAX_PLAYERS):
 		lines.append("%d.  —  waiting —" % (i + 1))
 	lobby_roster_label.text = "\n".join(lines)
-	lobby_wait_label.text = ("Waiting for pilots… press START MATCH when everyone is in.  (%d/%d)" % [ids.size(), game.MP_MAX_PLAYERS]) if is_host else ("Waiting for the host to start the match…  (%d/%d)" % [ids.size(), game.MP_MAX_PLAYERS])
+	lobby_wait_label.text = ("Ping: %d ms · " % int(game.get("_mp_rtt_ms"))) +  ("Waiting for pilots… press START MATCH when everyone is in.  (%d/%d)" % [ids.size(), game.MP_MAX_PLAYERS]) if is_host else ("Waiting for the host to start the match…  (%d/%d)" % [ids.size(), game.MP_MAX_PLAYERS])
+	_refresh_mp_preview()
 	if current_panel == "lobby":
 		_refresh_focusables()
+
+# Shade + caption overlay for a _panel_box panel so the live map
+# preview can show through behind it (multiplayer / lobby).
+func _add_preview_chrome(panel_name: String) -> void:
+	var panel: Control = panels[panel_name]
+	var shade := ColorRect.new()
+	shade.color = Color(0.015, 0.03, 0.05, 0.68)
+	shade.anchor_right = 0.72
+	shade.anchor_bottom = 1.0
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(shade)
+	root.move_child(shade, panel.get_index())
+	# Backing card so the caption stays readable over scrolling rows.
+	var backing := ColorRect.new()
+	backing.color = Color(0.015, 0.03, 0.05, 0.82)
+	backing.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	backing.anchor_left = 1.0
+	backing.anchor_top = 1.0
+	backing.anchor_right = 1.0
+	backing.anchor_bottom = 1.0
+	backing.offset_left = -760
+	backing.offset_top = -164
+	backing.offset_right = -64
+	backing.offset_bottom = -28
+	root.add_child(backing)
+	root.move_child(backing, panel.get_index() + 1)
+	var name_l := Label.new()
+	name_l.add_theme_font_size_override("font_size", 40)
+	name_l.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	name_l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	name_l.add_theme_constant_override("shadow_offset_x", 2)
+	name_l.add_theme_constant_override("shadow_offset_y", 2)
+	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name_l.anchor_left = 1.0
+	name_l.anchor_top = 1.0
+	name_l.anchor_right = 1.0
+	name_l.anchor_bottom = 1.0
+	name_l.offset_left = -740
+	name_l.offset_top = -150
+	name_l.offset_right = -76
+	name_l.offset_bottom = -96
+	root.add_child(name_l)
+	root.move_child(name_l, panel.get_index() + 2)
+	var desc_l := Label.new()
+	desc_l.add_theme_font_size_override("font_size", 19)
+	desc_l.add_theme_color_override("font_color", Color(0.85, 0.9, 0.94))
+	desc_l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	desc_l.add_theme_constant_override("shadow_offset_x", 2)
+	desc_l.add_theme_constant_override("shadow_offset_y", 2)
+	desc_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	desc_l.anchor_left = 1.0
+	desc_l.anchor_top = 1.0
+	desc_l.anchor_right = 1.0
+	desc_l.anchor_bottom = 1.0
+	desc_l.offset_left = -740
+	desc_l.offset_top = -92
+	desc_l.offset_right = -76
+	desc_l.offset_bottom = -40
+	root.add_child(desc_l)
+	root.move_child(desc_l, panel.get_index() + 3)
+	preview_chrome[panel_name] = [shade, backing, name_l, desc_l]
+	for c in preview_chrome[panel_name]:
+		(c as Control).visible = false
+
+func _refresh_mp_preview() -> void:
+	if game == null:
+		return
+	var map_id := clampi(int(game.settings.get("map", 0)), 0, 6)
+	if mp_map_btn:
+		mp_map_btn.text = "MAP (if you host):  " + game.MAP_NAMES[map_id] + "  >"
+	for panel_name in preview_chrome.keys():
+		var chrome: Array = preview_chrome[panel_name]
+		(chrome[2] as Label).text = game.MAP_NAMES[map_id]
+		(chrome[3] as Label).text = MAP_DESCRIPTIONS[map_id] + "  (live preview)"
+
+func _refresh_play_panel() -> void:
+	if game == null:
+		return
+	var map_id := clampi(int(game.settings.get("map", 0)), 0, 6)
+	if main_map_btn:
+		main_map_btn.text = "MAP:  " + game.MAP_NAMES[map_id] + "  >"
+	if main_mode_btn:
+		var gm := clampi(int(game.settings.get("gamemode", 0)), 0, 11)
+		main_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[gm] + "  >"
+		main_mode_desc.text = GAMEMODE_DESCRIPTIONS[gm]
+	if difficulty_btn:
+		difficulty_btn.text = "ENEMY DIFFICULTY:  " + DIFFICULTY_NAMES[clampi(int(game.settings.get("difficulty", 1)), 0, 3)] + "  >"
+	if play_preview_name:
+		play_preview_name.text = game.MAP_NAMES[map_id]
+		play_preview_desc.text = MAP_DESCRIPTIONS[map_id] + "  (live preview)"
 
 func show_panel(name: String) -> void:
 	visible = true
@@ -1511,16 +1716,22 @@ func show_panel(name: String) -> void:
 			game.mp_discovery_start()
 		else:
 			game.mp_discovery_stop()
+	if menu_bg:
+		# Play / multiplayer / lobby: let the live map preview show through.
+		menu_bg.color.a = 0.22 if name in ["play", "multiplayer", "lobby"] else 0.96
 	if name == "main":
 		_reset_menu_animation()
-		if main_map_btn:
-			main_map_btn.text = "MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 4)] + "  >"
-		if main_mode_btn:
-			var gm := clampi(int(game.settings.get("gamemode", 0)), 0, 3)
-			main_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[gm] + "  >"
-			main_mode_desc.text = GAMEMODE_DESCRIPTIONS[gm]
+	if name == "play" and game:
+		game.show_menu_map(clampi(int(game.settings.get("map", 0)), 0, 6))
+		_refresh_play_panel()
+	if name in ["multiplayer", "lobby"] and game:
+		game.show_menu_map(clampi(int(game.settings.get("map", 0)), 0, 6))
+		_refresh_mp_preview()
 	for k in panels.keys():
 		panels[k].visible = k == name
+	for k in preview_chrome.keys():
+		for c in preview_chrome[k]:
+			(c as Control).visible = k == name
 	if name == "settings":
 		_sync_settings()
 	if respawn_btn:
@@ -1665,7 +1876,7 @@ func _go_back() -> void:
 	elif current_panel == "lobby":
 		game.mp_leave_lobby()
 		show_panel("multiplayer")
-	elif current_panel in ["settings", "controls", "loadout", "multiplayer", "profile"]:
+	elif current_panel in ["settings", "controls", "loadout", "multiplayer", "profile", "play"]:
 		show_panel(back_target)
 	elif current_panel == "pause":
 		game.resume_game()

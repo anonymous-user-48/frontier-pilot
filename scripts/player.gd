@@ -53,10 +53,7 @@ var weapons := [
 	{"name": "AK Rifle", "damage": 28.0, "rate": 0.135, "mag": 30, "reserve": 150, "auto": true, "spread": 0.019, "reload": 2.0, "zoom": 1.3, "kick": 0.022, "range": 24.0},
 	# High-powered revolver primary: big frame, huge damage/recoil.
 	{"name": "High-Powered Revolver", "damage": 90.0, "rate": 0.75, "mag": 5, "reserve": 40, "auto": false, "spread": 0.004, "reload": 3.2, "zoom": 1.4, "kick": 0.058, "range": 30.0},
-	# Primary heavy weapons: Charge Rifle (own Charge
-	# Cells ammo pool, not shared with any other weapon) / RPG-7 /
-	# Auto GL, alongside Triple Action Thunder (9).
-	{"name": "Charge Rifle", "damage": 135.0, "rate": 0.35, "mag": 6, "reserve": 30, "ammo_type": "Charge Cells", "ammo_short": "CELL", "auto": false, "spread": 0, "reload": 2.6, "zoom": 1.6, "kick": 0.05, "range": 70.0},
+	# Primary heavy weapons: RPG-7 / Auto GL.
 	{"name": "RPG-7", "damage": 150.0, "rate": 1.2, "mag": 1, "reserve": 8, "auto": false, "spread": 0, "reload": 3.4, "zoom": 1.3, "kick": 0.07, "range": 80.0},
 	{"name": "Auto Grenade Launcher", "damage": 50.0, "rate": 0.38, "mag": 20, "reserve": 80, "auto": true, "spread": 0.011, "reload": 3.0, "zoom": 1.2, "kick": 0.034, "range": 35.0},
 	# DMR primary: semi-auto marksman rifle, scoped, hard-hitting.
@@ -70,6 +67,18 @@ var fire_cd := 0.0
 var reload_t := 0.0
 var prev_reload := false
 var ads := false
+var hybrid_ads_on := false
+var hybrid_ads_press_t := -1.0
+var hybrid_ads_prev_raw := false
+var smart_warn_t := 0.0
+var phase_t := 0.0
+var holo_t := 0.0
+var pulse_t := 0.0
+var arc_star_t := -1.0
+var gravity_star_t := -1.0
+var last_wall_key := ""
+var wall_reattach_block_t := 0.0
+var burn_card_active := false
 var yaw := 0.0
 var pitch := 0.0
 var jumps := 0
@@ -239,8 +248,8 @@ var shield_throw_t := 0.0  # broken-shield throw-away animation
 var shield_fire_t := 0.0  # dummy training-fire timer vs shield
 var shield_ads_pose := 0.0  # 0 hip (shield off left) -> 1 ADS (viewport fills screen)
 var hp := 100.0
-const HEALTH_REGEN_DELAY := 3.0  # seconds without damage before regen starts (Logan)
-const HEALTH_REGEN_RATE := 25.0  # HP per second once regen starts
+const HEALTH_REGEN_DELAY := 5.0  # slower regen (Logan middle-TTK decision)
+const HEALTH_REGEN_RATE := 18.0  # HP per second once regen starts
 var time_since_damage := 999.0
 var stim_t := 0.0
 var grapple_anchor := Vector3.ZERO
@@ -262,8 +271,6 @@ var thunder_breech: Node3D  # Triple Action Thunder swing-down barrel pivot
 var ds_breech: Node3D  # double-barrel sniper break-action barrel pivot
 var rpg_warhead_node: Node3D  # loaded RPG warhead (hidden when tube is empty/reloading)
 var burst_left := 0  # burst pistol rounds remaining in this burst
-var charge_t := 0.0  # Charge Rifle charge-up progress (0.9 s to fire)
-var charge_glow: Node3D  # glowing coils while charging
 var action_t := 0.0  # moving-parts cycle timer per shot
 var action_dur := 0.2
 var mag_prop: Node3D
@@ -311,7 +318,6 @@ const RECOIL := [
 	{"back": 0.085, "up": 0.032, "rise": 0.170, "roll": 0.022, "stiff": 115.0, "cam": 0.016, "flash": 0.15},  # burst pistol
 	{"back": 0.120, "up": 0.040, "rise": 0.190, "roll": 0.036, "stiff": 95.0, "cam": 0.026, "flash": 0.22},  # AK rifle
 	{"back": 0.210, "up": 0.095, "rise": 0.520, "roll": 0.032, "stiff": 52.0, "cam": 0.058, "flash": 0.36},  # high-powered revolver
-	{"back": 0.190, "up": 0.060, "rise": 0.340, "roll": 0.025, "stiff": 60.0, "cam": 0.048, "flash": 0.30},  # charge rifle
 	{"back": 0.220, "up": 0.080, "rise": 0.420, "roll": 0.035, "stiff": 50.0, "cam": 0.060, "flash": 0.40},  # RPG-7
 	{"back": 0.140, "up": 0.055, "rise": 0.280, "roll": 0.040, "stiff": 75.0, "cam": 0.038, "flash": 0.30},  # auto GL
 	{"back": 0.135, "up": 0.048, "rise": 0.260, "roll": 0.022, "stiff": 88.0, "cam": 0.032, "flash": 0.24},  # DMR
@@ -319,6 +325,10 @@ const RECOIL := [
 
 # Passives (loadout): 0 Slide Boosters, 1 Jump Boosters, 2 Wall Hangs,
 # 3 Booster Pack (double jump becomes a forward boost)
+func _kit2() -> int:
+	return clampi(int(game.settings.get("loadout_passive2", 0)), 0, 3) if game else 0
+func _weapon_mod() -> int:
+	return clampi(int(game.settings.get("mod_%d" % cur, 0)), 0, 5) if game else 0
 func _passive() -> int:
 	return clampi(int(game.settings.get("loadout_passive", 0)), 0, 3) if game else 0
 
@@ -359,7 +369,9 @@ func move_state_flags() -> int:
 	if grapple_t > 0.0: f |= 16
 	if roll_t > 0.0: f |= 32
 	if not is_on_floor(): f |= 64
-	if booster_t > 0.0: f |= 128  # Booster Pack boost (remote pose/audio)
+	if booster_t > 0.0: f |= 128
+	if cloak_t > 0.0: f |= 256
+	if phase_t > 0.0: f |= 512
 	return f
 
 func teleport_to(pos: Vector3) -> void:
@@ -509,7 +521,7 @@ func _aim_strength() -> float:
 		return 0.0
 	if not bool(game.settings.get("aim_assist_on", true)):
 		return 0.0
-	return [0.0, 0.65, 1.0, 1.55][clampi(int(game.settings.get("aim_assist", 2)), 0, 3)]
+	return [0.0, 0.45, 0.85, 1.35][clampi(int(game.settings.get("aim_assist", 2)), 0, 3)]  # Expert/Standard/Beginner tiers
 
 func _aim_point(d: Node3D) -> Vector3:
 	return d.global_position + Vector3(0, 0.15, 0)
@@ -571,7 +583,8 @@ func _update_aim_assist() -> void:
 	_prev_ads_assist = ads_now
 	if strength <= 0.0 or cam == null:
 		return
-	var cone := deg_to_rad(9.5 if ads else 3.5) * (0.65 + 0.35 * strength)
+	var class_radius: float = {1:0.72,0:0.85,11:0.85,4:0.8,6:0.65,8:1.25,15:1.2,12:1.1}.get(cur,1.0)
+	var cone := deg_to_rad(9.5 if ads else 3.5) * (0.65 + 0.35 * strength) * class_radius
 	var fwd := -cam.global_transform.basis.z
 	for c in _assist_candidates(cam.global_position, fwd, cone, 90.0):
 		var dn: Node3D = c["node"]
@@ -599,6 +612,8 @@ func _update_aim_assist() -> void:
 # holding ADS, gently rotate the view toward the target center.
 # Fighting it with look input in the opposite direction cancels it.
 func _apply_rotational_assist(delta: float, look_input: Vector2, moving: bool) -> void:
+	if not is_on_floor() or is_wall_running_now:
+		return  # rotational assist off airborne/fast wall-run (research decision)
 	if aim_target == null or not is_instance_valid(aim_target):
 		return
 	var idle_ads := ads and not moving and look_input.length() < 0.05
@@ -666,7 +681,6 @@ const WEAPON_MODELS := [
 	"",  # Burst Pistol: procedural (see _build_burst_pistol)
 	"",  # AK Rifle: procedural (see _build_ak)
 	"",  # High-Powered Revolver: procedural (see _build_big_revolver)
-	"",  # Charge Rifle: procedural
 	"",  # RPG-7: procedural
 	"",  # Auto Grenade Launcher: procedural
 	"",  # DMR: procedural
@@ -678,32 +692,32 @@ const WEAPON_MODELS := [
 # exactly on the crosshair.
 # Scaled up ~35% per Logan (models read too small); hip pushed right/down
 # and ADS pushed forward so the bigger gun does not fill the screen.
-const VM_SCALE := [1.15, 1.18, 1.65, 1.25, 1.0, 1.28, 1.12, 1.25, 1.05, 1.18, 1.25, 1.08, 1.18, 1.05, 1.0, 1.1, 1.05]  # GL bulked up (Softball-like)
-const VM_HIP := [Vector3(0.30, -0.27, -0.52), Vector3(0.29, -0.26, -0.48), Vector3(0.36, -0.36, -0.56), Vector3(0.26, -0.24, -0.44), Vector3(0.26, -0.25, -0.62), Vector3(0.24, -0.225, -0.48), Vector3(0.32, -0.29, -0.56), Vector3(0.26, -0.24, -0.44), Vector3(0.27, -0.25, -0.72), Vector3(0.28, -0.25, -0.52), Vector3(0.26, -0.24, -0.46), Vector3(0.29, -0.26, -0.56), Vector3(0.26, -0.25, -0.52), Vector3(0.29, -0.27, -0.60), Vector3(0.30, -0.28, -0.62), Vector3(0.31, -0.29, -0.58), Vector3(0.28, -0.26, -0.58)]
+const VM_SCALE := [1.15, 1.18, 1.65, 1.25, 1.0, 1.28, 1.12, 1.25, 1.05, 1.18, 1.25, 1.08, 1.18, 1.0, 1.1, 1.05]  # GL bulked up (Softball-like)
+const VM_HIP := [Vector3(0.30, -0.27, -0.52), Vector3(0.29, -0.26, -0.48), Vector3(0.36, -0.36, -0.56), Vector3(0.26, -0.24, -0.44), Vector3(0.26, -0.25, -0.62), Vector3(0.24, -0.225, -0.48), Vector3(0.32, -0.29, -0.56), Vector3(0.26, -0.24, -0.44), Vector3(0.27, -0.25, -0.72), Vector3(0.28, -0.25, -0.52), Vector3(0.26, -0.24, -0.46), Vector3(0.29, -0.26, -0.56), Vector3(0.26, -0.25, -0.52), Vector3(0.30, -0.28, -0.62), Vector3(0.31, -0.29, -0.58), Vector3(0.28, -0.26, -0.58)]
 # ADS y = -(red-dot height in model space * scale): dot on crosshair,
 # receiver/rear block below the sight line, open frame around the dot.
-const VM_ADS := [Vector3(0.0, -0.118, -0.52), Vector3(0.0, -0.116, -0.50), Vector3(0.0, -0.195, -0.66), Vector3(0.0, -0.100, -0.46), Vector3(0.0, -0.115, -0.56), Vector3(0.0, -0.097, -0.49), Vector3(0.0, -0.106, -0.54), Vector3(0.0, -0.100, -0.46), Vector3(0.0, -0.130, -0.55), Vector3(0.0, -0.080, -0.56), Vector3(0.0, -0.100, -0.48), Vector3(0.0, -0.110, -0.54), Vector3(0.0, -0.108, -0.52), Vector3(0.0, -0.105, -0.56), Vector3(0.0, -0.100, -0.54), Vector3(0.0, -0.110, -0.56), Vector3(0.0, -0.108, -0.56)]
+const VM_ADS := [Vector3(0.0, -0.118, -0.52), Vector3(0.0, -0.116, -0.50), Vector3(0.0, -0.195, -0.66), Vector3(0.0, -0.100, -0.46), Vector3(0.0, -0.115, -0.56), Vector3(0.0, -0.097, -0.49), Vector3(0.0, -0.106, -0.54), Vector3(0.0, -0.100, -0.46), Vector3(0.0, -0.130, -0.55), Vector3(0.0, -0.080, -0.56), Vector3(0.0, -0.100, -0.48), Vector3(0.0, -0.110, -0.54), Vector3(0.0, -0.108, -0.52), Vector3(0.0, -0.100, -0.54), Vector3(0.0, -0.110, -0.56), Vector3(0.0, -0.108, -0.56)]
 # Red-dot sight anchor in gun-local space (x, dot height, z forward).
 # Dot height = receiver-top height + mount + window half-height, so the
 # sight sits ON the rail/receiver with a physical mount (see _build_sight).
 # VM_ADS.y = -(SIGHT_POS.y * VM_SCALE) exactly: dot on the crosshair.
 # Low-profile: dot sits just above the rail (small window, short mount).
-const SIGHT_POS := [Vector3(0, 0.103, 0.02), Vector3(0, 0.098, 0.0), Vector3(0, 0.118, 0.03), Vector3(0, 0.080, -0.02), Vector3(0, 0.115, 0.0), Vector3(0, 0.076, -0.005), Vector3(0, 0.095, 0.02), Vector3(0, 0.080, -0.02), Vector3(0, 0.124, 0.0), Vector3(0, 0.078, -0.01), Vector3(0, 0.080, -0.01), Vector3(0, 0.102, 0.0), Vector3(0, 0.092, 0.0), Vector3(0, 0.100, 0.0), Vector3(0, 0.100, 0.0), Vector3(0, 0.100, 0.0), Vector3(0, 0.103, 0.0)]
+const SIGHT_POS := [Vector3(0, 0.103, 0.02), Vector3(0, 0.098, 0.0), Vector3(0, 0.118, 0.03), Vector3(0, 0.080, -0.02), Vector3(0, 0.115, 0.0), Vector3(0, 0.076, -0.005), Vector3(0, 0.095, 0.02), Vector3(0, 0.080, -0.02), Vector3(0, 0.124, 0.0), Vector3(0, 0.078, -0.01), Vector3(0, 0.080, -0.01), Vector3(0, 0.102, 0.0), Vector3(0, 0.092, 0.0), Vector3(0, 0.100, 0.0), Vector3(0, 0.100, 0.0), Vector3(0, 0.103, 0.0)]
 # Receiver/rail top height the sight mount stands on (gun-local meters).
-const RAIL_TOP := [0.071, 0.072, 0.096, 0.058, 0.082, 0.048, 0.068, 0.058, 0.085, 0.060, 0.058, 0.065, 0.068, 0.072, 0.070, 0.072, 0.070]
+const RAIL_TOP := [0.071, 0.072, 0.096, 0.058, 0.082, 0.048, 0.068, 0.058, 0.085, 0.060, 0.058, 0.065, 0.068, 0.070, 0.072, 0.070]
 # Magazine pivot (center of the model's magazine) + shader hide region
 # for the model's built-in magazine, from the model build dimensions.
-const MAG_PIVOT := [Vector3(0, -0.140, 0.050), Vector3(0, -0.130, 0.065), Vector3(0, -0.010, 0.095), Vector3(0, -0.110, -0.075), Vector3(0, -0.165, 0.030), Vector3(0, 0.002, 0.0), Vector3(0, -0.055, 0.06), Vector3(0, -0.110, -0.075), Vector3(0, -0.150, 0.06), Vector3(0, 0.0, 0.0), Vector3(0, -0.120, -0.07), Vector3(0, -0.120, 0.06), Vector3(0, 0.004, 0.0), Vector3(0, -0.130, 0.02), Vector3(0, 0.03, 0.68), Vector3(0, -0.150, 0.02), Vector3(0, -0.135, 0.04)]
-const MAG_HIDE_MIN := [Vector3(-0.030, -0.230, 0.000), Vector3(-0.028, -0.210, 0.020), Vector3.ZERO, Vector3(-0.030, -0.175, -0.125), Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
-const MAG_HIDE_MAX := [Vector3(0.030, -0.070, 0.125), Vector3(0.028, -0.070, 0.115), Vector3.ZERO, Vector3(0.030, -0.140, -0.045), Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
-const VM_MUZZLE_Z := [-0.48, -0.30, -0.36, -0.16, -0.52, -0.27, -0.58, -0.20, -0.78, -0.64, -0.24, -0.60, -0.40, -0.62, -0.55, -0.52, -0.66]
+const MAG_PIVOT := [Vector3(0, -0.140, 0.050), Vector3(0, -0.130, 0.065), Vector3(0, -0.010, 0.095), Vector3(0, -0.110, -0.075), Vector3(0, -0.165, 0.030), Vector3(0, 0.002, 0.0), Vector3(0, -0.055, 0.06), Vector3(0, -0.110, -0.075), Vector3(0, -0.150, 0.06), Vector3(0, 0.0, 0.0), Vector3(0, -0.120, -0.07), Vector3(0, -0.120, 0.06), Vector3(0, 0.004, 0.0), Vector3(0, 0.03, 0.68), Vector3(0, -0.150, 0.02), Vector3(0, -0.135, 0.04)]
+const MAG_HIDE_MIN := [Vector3(-0.030, -0.230, 0.000), Vector3(-0.028, -0.210, 0.020), Vector3.ZERO, Vector3(-0.030, -0.175, -0.125), Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+const MAG_HIDE_MAX := [Vector3(0.030, -0.070, 0.125), Vector3(0.028, -0.070, 0.115), Vector3.ZERO, Vector3(0.030, -0.140, -0.045), Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+const VM_MUZZLE_Z := [-0.48, -0.30, -0.36, -0.16, -0.52, -0.27, -0.58, -0.20, -0.78, -0.64, -0.24, -0.60, -0.40, -0.55, -0.52, -0.66]
 # Slide weapon hold, Titanfall 2 style (Logan's reference video):
 # legs-first slide, weapon canted diagonally across the lower-center
 # of the screen, muzzle still forward at the crosshair. Pushed well
 # CLOSE to the camera (Logan: canted gun should look closer, same cant
 # amount) but kept lower-center/right so it sits in the lower third
 # instead of obstructing the whole screen. Hip framing unchanged.
-const VM_SLIDE := [Vector3(0.16, -0.20, -0.53), Vector3(0.15, -0.19, -0.50), Vector3(0.22, -0.28, -0.60), Vector3(0.14, -0.18, -0.46), Vector3(0.18, -0.22, -0.61), Vector3(0.14, -0.17, -0.48), Vector3(0.17, -0.21, -0.55), Vector3(0.14, -0.18, -0.46), Vector3(0.18, -0.22, -0.60), Vector3(0.14, -0.18, -0.48), Vector3(0.14, -0.18, -0.48), Vector3(0.16, -0.20, -0.54), Vector3(0.15, -0.19, -0.52), Vector3(0.17, -0.21, -0.58), Vector3(0.18, -0.20, -0.56), Vector3(0.18, -0.22, -0.56), Vector3(0.16, -0.20, -0.56)]
+const VM_SLIDE := [Vector3(0.16, -0.20, -0.53), Vector3(0.15, -0.19, -0.50), Vector3(0.22, -0.28, -0.60), Vector3(0.14, -0.18, -0.46), Vector3(0.18, -0.22, -0.61), Vector3(0.14, -0.17, -0.48), Vector3(0.17, -0.21, -0.55), Vector3(0.14, -0.18, -0.46), Vector3(0.18, -0.22, -0.60), Vector3(0.14, -0.18, -0.48), Vector3(0.14, -0.18, -0.48), Vector3(0.16, -0.20, -0.54), Vector3(0.15, -0.19, -0.52), Vector3(0.18, -0.20, -0.56), Vector3(0.18, -0.22, -0.56), Vector3(0.16, -0.20, -0.56)]
 # Slide hold rotation (pitch up, yaw inward, cant roll) in radians.
 # Strong cant like TF2 (top of gun rolled over, magazine angled out),
 # cant direction the flipped one Logan approved (muzzle up-right);
@@ -722,8 +736,8 @@ const VM_SLIDE_ROT := Vector3(0.16, 0.24, -0.85)
 # children of the gun, hands stay glued to grip/handguard through hip,
 # ADS, recoil, bob, sway and reload motion.
 # Grip / support-hand anchor points in gun-local meters.
-const GRIP_POS := [Vector3(0, -0.105, -0.065), Vector3(0, -0.095, -0.04), Vector3(0, -0.085, -0.03), Vector3(0, -0.095, -0.075), Vector3(0, -0.100, -0.085), Vector3(0, -0.088, -0.072), Vector3(0, -0.090, -0.070), Vector3(0, -0.095, -0.075), Vector3(0, -0.100, -0.10), Vector3(0, -0.105, -0.125), Vector3(0, -0.095, -0.07), Vector3(0, -0.100, -0.095), Vector3(0, -0.105, -0.085), Vector3(0, -0.105, -0.09), Vector3(0, -0.110, -0.02), Vector3(0, -0.105, -0.08), Vector3(0, -0.100, -0.09)]
-const SUPPORT_POS := [Vector3(0, -0.035, 0.21), Vector3(0, -0.03, 0.145), Vector3(0, -0.055, 0.17), Vector3(0, -0.115, -0.07), Vector3(0, -0.045, 0.24), Vector3(0, -0.102, -0.062), Vector3(0, -0.045, 0.20), Vector3(0, -0.115, -0.07), Vector3(0, -0.055, 0.24), Vector3(0, -0.125, -0.125), Vector3(0, -0.070, 0.15), Vector3(0, -0.035, 0.22), Vector3(0, -0.115, -0.075), Vector3(0, -0.045, 0.26), Vector3(0, -0.075, 0.22), Vector3(0, -0.105, 0.28), Vector3(0, -0.040, 0.26)]
+const GRIP_POS := [Vector3(0, -0.105, -0.065), Vector3(0, -0.095, -0.04), Vector3(0, -0.085, -0.03), Vector3(0, -0.095, -0.075), Vector3(0, -0.100, -0.085), Vector3(0, -0.088, -0.072), Vector3(0, -0.090, -0.070), Vector3(0, -0.095, -0.075), Vector3(0, -0.100, -0.10), Vector3(0, -0.105, -0.125), Vector3(0, -0.095, -0.07), Vector3(0, -0.100, -0.095), Vector3(0, -0.105, -0.085), Vector3(0, -0.110, -0.02), Vector3(0, -0.105, -0.08), Vector3(0, -0.100, -0.09)]
+const SUPPORT_POS := [Vector3(0, -0.035, 0.21), Vector3(0, -0.03, 0.145), Vector3(0, -0.055, 0.17), Vector3(0, -0.115, -0.07), Vector3(0, -0.045, 0.24), Vector3(0, -0.102, -0.062), Vector3(0, -0.045, 0.20), Vector3(0, -0.115, -0.07), Vector3(0, -0.055, 0.24), Vector3(0, -0.125, -0.125), Vector3(0, -0.070, 0.15), Vector3(0, -0.035, 0.22), Vector3(0, -0.115, -0.075), Vector3(0, -0.075, 0.22), Vector3(0, -0.105, 0.28), Vector3(0, -0.040, 0.26)]
 var arms: Node3D
 var gun_model: Node3D
 var gun_base_pos := Vector3.ZERO
@@ -1016,10 +1030,9 @@ const IRON_SIGHTS := {
 	10: [-0.100, 0.170, 0.058, 0.052, 0.009, 1],   # Burst Pistol
 	11: [-0.140, 0.500, 0.065, 0.075, 0.011, 0],   # AK Rifle
 	12: [-0.055, 0.300, 0.068, 0.060, 0.009, 1],   # High-Powered Revolver
-	13: [-0.150, 0.480, 0.072, 0.065, 0.011, 0],   # Charge Rifle
-	14: [-0.060, 0.380, 0.070, 0.062, 0.012, 0],   # RPG-7
-	15: [-0.140, 0.400, 0.072, 0.068, 0.012, 0],   # Auto GL
-	16: [-0.150, 0.520, 0.070, 0.055, 0.010, 0],   # DMR
+	13: [-0.060, 0.380, 0.070, 0.062, 0.012, 0],   # RPG-7
+	14: [-0.140, 0.400, 0.072, 0.068, 0.012, 0],   # Auto GL
+	15: [-0.150, 0.520, 0.070, 0.055, 0.010, 0],   # DMR
 }
 
 func _build_iron_sights() -> void:
@@ -1071,13 +1084,13 @@ func _build_iron_sights() -> void:
 func _sight_pick() -> int:
 	# Attachment: 0 iron sights (base), 1 red dot. Scoped guns
 	# (double-barrel sniper + DMR) keep their built-in scope.
-	if cur == 8 or cur == 16:
+	if cur == 8 or cur == 15:
 		return 2
 	return int(game.settings.get("sight_%d" % cur, 0)) if game else 0
 
 func _suppressed(idx := -1) -> bool:
 	var i := cur if idx < 0 else idx
-	if i in [2, 6, 8, 9, 13, 14, 15]:
+	if i in [2, 6, 8, 9, 13, 14]:
 		return false  # no suppressor for GL / shotgun / twin-barrel sniper / heavies
 	return int(game.settings.get("supp_%d" % i, 0)) == 1 if game else false
 
@@ -1094,7 +1107,7 @@ func _mag_cap(idx := -1) -> int:
 		6: return 8    # shotgun tube +2
 		10: return 32  # burst pistol extended
 		11: return 45  # AK extended
-		16: return 20  # DMR extended
+		15: return 20  # DMR extended
 	return base
 
 func _reload_time() -> float:
@@ -1125,7 +1138,7 @@ func _build_attachments() -> void:
 				_gl_cyl(gun_model, 0.024, 0.34, Vector3(0, -0.045, 0.42), dark, 12)
 
 func _build_sight() -> void:
-	if cur == 8 or cur == 16 or cur == 7:
+	if cur == 8 or cur == 15 or cur == 7:
 		return  # built-in scope (sniper/DMR); Smart Pistol has no sight
 	if _sight_pick() == 0:
 		_build_iron_sights()
@@ -1312,10 +1325,7 @@ func _build_mag_prop() -> void:
 	elif cur == 9:  # one huge .50 BMG cartridge
 		_gl_cyl(mag_prop, 0.016, 0.075, Vector3(0, 0, 0), _vm_mat(Color(0.85,0.65,0.25)), 14)
 		_gl_cyl(mag_prop, 0.009, 0.045, Vector3(0, 0.055, 0), _vm_mat(Color(0.72,0.45,0.25)), 12)
-	elif cur == 13:  # charge cell
-		_vm_box(mag_prop, Vector3(0.05, 0.14, 0.07), Vector3.ZERO, Vector3.ZERO, dk)
-		_vm_box(mag_prop, Vector3(0.054, 0.03, 0.074), Vector3(0, -0.08, 0), Vector3.ZERO, _vm_mat(Color(0.3, 0.85, 1.0)))
-	elif cur == 14:  # RPG rocket: BIG warhead + cone + motor stick + fins.
+	elif cur == 13:  # RPG rocket: BIG warhead + cone + motor stick + fins.
 		# Origin = seated warhead-body centre; +Z is the nose. The
 		# motor stick trails -Z and slides into the tube from the front.
 		var olive15 := _vm_mat(Color(0.32, 0.38, 0.22))
@@ -1332,10 +1342,10 @@ func _build_mag_prop() -> void:
 		_gl_cyl(mag_prop, 0.038, 0.34, Vector3(0, 0, -0.33), dk, 12)  # motor stick (thickened)
 		# No fins (Logan): thick tail section at the back of the stick.
 		_gl_cyl(mag_prop, 0.058, 0.16, Vector3(0, 0, -0.46), olive15, 14)
-	elif cur == 15:  # AGL belt box
+	elif cur == 14:  # AGL belt box
 		_vm_box(mag_prop, Vector3(0.10, 0.14, 0.12), Vector3.ZERO, Vector3.ZERO, dk)
 		_vm_box(mag_prop, Vector3(0.104, 0.028, 0.124), Vector3(0, -0.082, 0), Vector3.ZERO, orng)
-	elif cur == 16:  # DMR straight mag
+	elif cur == 15:  # DMR straight mag
 		_vm_box(mag_prop, Vector3(0.042, 0.14, 0.06), Vector3.ZERO, Vector3(deg_to_rad(-6), 0, 0), dk)
 		_vm_box(mag_prop, Vector3(0.046, 0.026, 0.064), Vector3(0, -0.082, 0.008), Vector3(deg_to_rad(-6), 0, 0), orng)
 	elif cur in [3, 7, 10]:  # pistol mag (inside grip; body + orange baseplate)
@@ -1711,7 +1721,7 @@ func _build_shotgun() -> Node3D:
 # GL drum + revolver cylinder index, shotgun
 # pump racks, casings eject -- every weapon visibly cycles.
 func _build_action_parts() -> void:
-	if cur in [3, 5, 6, 8, 9, 12, 13, 14, 15]:
+	if cur in [3, 5, 6, 8, 9, 12, 13, 14]:
 		return  # slide shader / hammer pivot already built
 	bolt_node = Node3D.new()
 	var homes := {0: Vector3(-0.034, 0.032, 0.0), 1: Vector3(-0.032, 0.030, 0.02),
@@ -1720,8 +1730,8 @@ func _build_action_parts() -> void:
 		homes[10] = Vector3(-0.028, 0.030, -0.03)
 	if cur == 11:
 		homes[11] = Vector3(-0.032, 0.020, -0.02)
-	if cur == 16:
-		homes[16] = Vector3(-0.032, 0.028, -0.02)
+	if cur == 15:
+		homes[15] = Vector3(-0.032, 0.028, -0.02)
 	bolt_home = homes.get(cur, Vector3.ZERO)
 	bolt_node.position = bolt_home
 	gun_model.add_child(bolt_node)
@@ -1749,8 +1759,6 @@ func _build_viewmodel() -> void:
 	ds_breech = null
 	rpg_warhead_node = null
 	burst_left = 0
-	charge_t = 0.0
-	charge_glow = null
 	match cur:
 		4: gun_model = _build_lmg()
 		5: gun_model = _build_revolver()
@@ -1761,10 +1769,9 @@ func _build_viewmodel() -> void:
 		10: gun_model = _build_burst_pistol()
 		11: gun_model = _build_ak()
 		12: gun_model = _build_big_revolver()
-		13: gun_model = _build_charge_rifle()
-		14: gun_model = _build_rpg()
-		15: gun_model = _build_auto_gl()
-		16: gun_model = _build_dmr()
+		13: gun_model = _build_rpg()
+		14: gun_model = _build_auto_gl()
+		15: gun_model = _build_dmr()
 		_: gun_model = (load(WEAPON_MODELS[cur]) as PackedScene).instantiate()
 	gun_model.rotation.y = PI  # file forward +Z -> camera -Z
 	gun_model.scale = Vector3.ONE * VM_SCALE[cur]
@@ -1831,7 +1838,7 @@ func _build_flash() -> void:
 	flash.add_child(flash_light)
 
 func _eject_casing() -> void:
-	if cur in [2, 5, 8, 9, 12, 13, 14, 15]:
+	if cur in [2, 5, 8, 9, 12, 13, 14]:
 		return  # GL/revolver/break-action: no casing ejected per shot
 	if casing_mesh == null:
 		casing_mesh = BoxMesh.new()
@@ -2329,6 +2336,9 @@ func _physics_process(delta: float) -> void:
 	# otherwise the hang check below never sees the run end.
 	var attach_input_ok := move_input >= 0.18 or (prev_was_wall_running and move_input >= 0.10) \
 			or (prev_was_wall_running and move_input < 0.10 and wall_detach_t <= 0.05)
+	wall_reattach_block_t = maxf(wall_reattach_block_t - delta, 0.0)
+	if on_floor:
+		last_wall_key = ""
 	if not wall_candidate.is_empty() and attach_input_ok and not shield_active:
 		var n: Vector3 = wall_candidate["normal"]
 		# B5 wall bump: crouch HELD (not tapped) into a wall bumps off
@@ -2350,17 +2360,22 @@ func _physics_process(delta: float) -> void:
 		elif crouching and bump_suppress:
 			pass  # still holding crouch after a bump: don't re-attach
 		else:
-			if wall_normal != Vector3.ZERO and n.dot(wall_normal) < 0.90:
-				wallrun_t = 0.0  # different wall: fresh timer, chain runs
-			wall_normal = n
-			last_wall_normal = n
-			wall_running = true
-			wallrun_grace = 0.0
-			wall_coyote = 0.0
-			slide_boost_timer = 0.0  # wall contact resets slideboost
-			if not prev_was_wall_running:
-				_haptic(12, 0.35)
-				_net_event("wall_attach")
+			var wall_key := "%d,%d,%d" % [int(round(n.x*10)), int(round(n.z*10)), int(round(global_position.dot(n)))]
+			if not prev_was_wall_running and wall_key == last_wall_key and wall_reattach_block_t > 0.0:
+				wall_running = false  # TF2 same-wall prevention
+			else:
+				if wall_normal != Vector3.ZERO and n.dot(wall_normal) < 0.90:
+					wallrun_t = 0.0
+				last_wall_key = wall_key
+				wall_normal = n
+				last_wall_normal = n
+				wall_running = true
+				wallrun_grace = 0.0
+				wall_coyote = 0.0
+				slide_boost_timer = 0.0
+				if not prev_was_wall_running:
+					_haptic(12, 0.35)
+					_net_event("wall_attach")
 	# A2 wall coyote: leaving a wall by edge/expiry (NOT stick-release,
 	# Logan's detach rule, and not by jumping) opens a 0.14 s window
 	# where jump still wall-kicks instead of wasting the double jump.
@@ -2369,6 +2384,7 @@ func _physics_process(delta: float) -> void:
 			and last_wall_normal != Vector3.ZERO:
 		wall_coyote = 0.14
 		wall_coyote_normal = last_wall_normal
+		wall_reattach_block_t = 1.2
 	# A2 crouch kick arming: crouch pressed while wall-running.
 	if crouch_edge and wall_running:
 		crouch_kick_t = 0.10
@@ -2577,7 +2593,8 @@ func _physics_process(delta: float) -> void:
 				_look_blend_exit()  # A6 (crouch kick keeps harsh geometry)
 			_wall_jump_boost(0.06 if crouch_kick else 0.10)
 			wallrun_t = 0.0
-			walljump_cd = 0.16  # brief detach, then opposite/same wall re-grab allowed (chaining)
+			walljump_cd = 0.16
+			wall_reattach_block_t = 1.2  # TF2 same-wall prevention
 			wallrun_grace = 0.0
 			was_wall_running = false
 			wall_coyote = 0.0
@@ -2851,11 +2868,27 @@ func _weapons(delta: float, t: Dictionary) -> void:
 	# counts when captured (desktop); on the phone emulate_mouse_from_touch
 	# is on for menu Buttons, and an emulated/stale mouse button must never
 	# hold ADS (it previously had no capture check, unlike fire).
-	ads = holding_throw == "" and ((Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED) \
+	var ads_raw: bool = holding_throw == "" and ((Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED) \
 		or game.pad_pressed("ads") or (bool(t.get("ads", false)) and not game.pad_mode()))
-	get_tree().call_group("hud", "set_scope", (cur == 8 or cur == 16) and ads)
+	# Hybrid ADS: quick tap toggles, hold is momentary. Touch/pad/mouse all use it.
+	if ads_raw and not hybrid_ads_prev_raw:
+		hybrid_ads_press_t = 0.0
+	elif ads_raw:
+		hybrid_ads_press_t += delta
+	elif hybrid_ads_prev_raw:
+		if hybrid_ads_press_t >= 0.0 and hybrid_ads_press_t < 0.25:
+			hybrid_ads_on = not hybrid_ads_on
+		elif hybrid_ads_press_t >= 0.25:
+			hybrid_ads_on = false
+		hybrid_ads_press_t = -1.0
+	hybrid_ads_prev_raw = ads_raw
+	ads = ads_raw or hybrid_ads_on
+	if sliding > 0.0 or is_wall_running_now:
+		ads = false  # Logan: no ADS while sliding/wall-running
+		hybrid_ads_on = false
+	get_tree().call_group("hud", "set_scope", (cur == 8 or cur == 15) and ads)
 	if gun_model:
-		gun_model.visible = not ((cur == 8 or cur == 16) and ads)  # scope view replaces gun
+		gun_model.visible = not ((cur == 8 or cur == 15) and ads)  # scope view replaces gun
 	var target_fov := base_fov() / float(weapons[cur]["zoom"]) if ads else cam.fov
 	cam.fov = lerpf(cam.fov, target_fov, delta * 12.0)
 	# Hip/ADS lerp (recoil kick in _shoot decays through this), plus
@@ -2965,33 +2998,9 @@ func _weapons(delta: float, t: Dictionary) -> void:
 	# edge/hold rules via want_fire/prev_fire below.
 	var fire_now: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 		or game.pad_pressed("fire") or (bool(t.get("fire", false)) and not game.pad_mode()) \
-		or (bool(_s("fire_on_ads", false)) and bool(t.get("ads", false)) and not game.pad_mode())
+		or (_fire_on_ads_class() and ads and not game.pad_mode())
 	var want_fire: bool = fire_now if weapons[cur]["auto"] else (fire_now and not prev_fire)
 	prev_fire = fire_now
-	# Charge Rifle: hold fire 0.9 s to charge, beam fires at full
-	# charge; releasing early cancels. Glow coils + HUD bar show it.
-	if cur == 13:
-		if fire_now and fire_cd <= 0.0 and reload_t <= 0.0 and holding_throw == "":
-			if ammo[cur] > 0:
-				if charge_t <= 0.0:
-					game.play_sfx("charge_up", 0.0)
-				charge_t += delta
-				if charge_t >= 0.9:
-					charge_t = 0.0
-					_shoot()
-			else:
-				charge_t = 0.0
-				fire_cd = 0.3
-				game.play_sfx("dry", 0.03)
-				if reserve[cur] > 0:
-					_start_reload()
-		else:
-			charge_t = 0.0
-		if charge_glow:
-			var ck := clampf(charge_t / 0.9, 0.0, 1.0)
-			charge_glow.visible = ck > 0.02
-			charge_glow.scale = Vector3.ONE * (0.6 + ck * 0.9)
-		get_tree().call_group("hud", "set_charge", clampf(charge_t / 0.9, 0.0, 1.0))
 	# Burst pistol: one trigger pull = 3-round burst, then it stops
 	# until the trigger is released and pulled again.
 	if cur == 10 and want_fire and burst_left <= 0 and reload_t <= 0.0:
@@ -3006,7 +3015,7 @@ func _weapons(delta: float, t: Dictionary) -> void:
 			game.play_sfx("dry", 0.03)
 			if reserve[cur] > 0:
 				_start_reload()
-	elif cur != 13 and want_fire and fire_cd <= 0.0 and reload_t <= 0.0 and holding_throw == "":
+	elif want_fire and fire_cd <= 0.0 and reload_t <= 0.0 and holding_throw == "":
 		if ammo[cur] > 0:
 			_shoot()
 		else:
@@ -3068,6 +3077,7 @@ func _start_reload() -> void:
 		reload_rounds = 0
 		reload_start_ammo = ammo[cur]
 		reload_dur = float(_reload_time())
+	if _weapon_mod() == 3: reload_dur *= 0.72  # Speedloader
 	reload_t = reload_dur
 	# Recorded reloads (CC0, see CREDITS.md): AR is one full-sequence
 	# sample fitted to the 1.6s reload; SMG mag-out now, mag-in/rack at
@@ -3079,7 +3089,7 @@ func _start_reload() -> void:
 		game.play_sfx("lmg_reload", 0.0)  # full belt/box sequence fitted to 3.4s
 	elif cur == 5 or cur == 12:
 		game.play_sfx("revolver_reload", 0.0)
-	elif cur in [13, 14, 15]:
+	elif cur in [13, 14]:
 		game.play_sfx("lmg_reload", 0.0, 0.0, 1.15)  # break/speedloader/close fitted to 2.8s
 	# Double-barrel sniper: break-open reload, natural-speed sound segments at beats.
 	# Pistol: NO start click (the old synthesized 3-click "reload" sample
@@ -3150,7 +3160,7 @@ func _reload_pose() -> Array:
 		return _double_sniper_reload_pose(p)
 	if cur == 9:
 		return _thunder_reload_pose(p)
-	if cur == 14:
+	if cur == 13:
 		return _rpg_reload_pose(p)
 	if cur in [3, 7, 10]:
 		return _pistol_reload_pose(p)
@@ -3276,14 +3286,14 @@ func _rpg_reload_pose(p: float) -> Array:
 	var hand_target := rocket + Vector3(0.02, -0.10, -0.02)
 	var hand := _key(p, [
 		[0.0, Vector3.ZERO],
-		[0.30, hand_target - SUPPORT_POS[14]],
-		[0.86, hand_target - SUPPORT_POS[14]],
+		[0.30, hand_target - SUPPORT_POS[13]],
+		[0.86, hand_target - SUPPORT_POS[13]],
 		[0.93, Vector3(0.02, -0.06, 0.10)],
 		[1.0, Vector3.ZERO]])
 	# Recompute hand on the moving rocket during carry/insert so it
 	# never detaches (keyframe above only sets the endpoints).
 	if p > 0.30 and p <= 0.86:
-		hand = hand_target - SUPPORT_POS[14]
+		hand = hand_target - SUPPORT_POS[13]
 	_pose_support(hand, Vector3(-0.35, 0, 0.25) * clampf(p / 0.3, 0.0, 1.0) * clampf((1.0 - p) / 0.14, 0.0, 1.0))
 	if rpg_warhead_node:
 		rpg_warhead_node.visible = p >= 0.86
@@ -3631,8 +3641,11 @@ func _near_titan() -> bool:
 
 func _abilities(delta: float, t: Dictionary) -> void:
 	melee_cd -= delta
-	tactical_cd -= delta
+	tactical_cd -= delta * (1.33 if _kit2() == 0 else 1.0)  # Power Cell -25% cooldown
 	ordnance_cd -= delta
+	phase_t = maxf(phase_t - delta, 0.0)
+	holo_t = maxf(holo_t - delta, 0.0)
+	pulse_t = maxf(pulse_t - delta, 0.0)
 	if cloak_t > 0.0:
 		cloak_t -= delta
 		if cloak_t <= 0.0 and viewmodel:
@@ -3664,7 +3677,7 @@ func _abilities(delta: float, t: Dictionary) -> void:
 			else:
 				get_tree().call_group("hud", "show_message", "No axes left")
 		elif ordnance_cd <= 0.0:
-			_start_hold_throw("molotov" if lethal_pick == 2 else "frag")
+			_start_hold_throw({2:"molotov",3:"arc",4:"gravity"}.get(lethal_pick,"frag"))
 	if not tac_now and prev_tactical and holding_throw != "":
 		_release_throw()
 	prev_tactical = tac_now
@@ -3676,7 +3689,26 @@ func _abilities(delta: float, t: Dictionary) -> void:
 		grapple_buffer = 0.0
 		_try_grapple()
 	if ord_now and not prev_ordnance and tactical_cd <= 0.0:
-		match int(game.settings.get("loadout_tactical", 0)):
+		match (int(game.custom_settings.get("everyone_tactical", -1)) if game and int(game.custom_settings.get("everyone_tactical", -1)) >= 0 else int(game.settings.get("loadout_tactical", 0))):
+			4:  # Pulse Blade: sonar reveal through walls
+				tactical_cd = 25.0
+				pulse_t = 4.5
+				if game and game.has_method("pulse_reveal"): game.pulse_reveal(4.5)
+				get_tree().call_group("hud", "show_message", "Pulse Blade!")
+			5:  # Holo Pilot decoy
+				tactical_cd = 12.5
+				holo_t = 6.0
+				if game and game.has_method("spawn_holo"): game.spawn_holo(global_position, -transform.basis.z)
+				get_tree().call_group("hud", "show_message", "Holo out!")
+			7:  # A-Wall: deployable energy wall, blocks enemy fire/LOS, amps your shots through it
+				tactical_cd = 25.0
+				if game and game.has_method("spawn_awall"): game.spawn_awall(global_position + -transform.basis.z * 1.6 + Vector3(0, 1.1, 0), yaw)
+				get_tree().call_group("hud", "show_message", "A-Wall deployed!")
+			6:  # Phase Shift
+				tactical_cd = 20.0
+				phase_t = 2.0
+				velocity += -transform.basis.z * 6.0
+				get_tree().call_group("hud", "show_message", "Phase!")
 			3:  # Smoke grenade: cloud blocks enemy line of sight
 				tactical_cd = 14.0
 				var sdir := -cam.global_transform.basis.z
@@ -3955,6 +3987,18 @@ func _release_throw() -> void:
 		mg.add_collision_exception_with(self)
 		mg.linear_velocity = dir * 24.0 + Vector3.UP * 6.0
 		mg.angular_velocity = Vector3(6.0, 0, 0)
+	elif kind in ["arc", "gravity"]:
+		ordnance_cd = 10.0
+		var sg2 := RigidBody3D.new()
+		sg2.set_script(load("res://scripts/grenade.gd"))
+		sg2.process_mode = Node.PROCESS_MODE_PAUSABLE
+		sg2.position = cam.global_position + dir * 0.6
+		get_parent().add_child(sg2)
+		sg2.arc_star = kind == "arc"
+		sg2.gravity_star = kind == "gravity"
+		sg2.source_weapon = kind
+		sg2.add_collision_exception_with(self)
+		sg2.linear_velocity = dir * 30.0 + Vector3.UP * 3.0
 	elif kind == "frag":
 		ordnance_cd = 6.0
 		var g := RigidBody3D.new()
@@ -3976,6 +4020,10 @@ func _release_throw() -> void:
 # A lock may only exist on a real, living, visible opponent:
 # never a corpse, a hidden MP NPC, a dead/unseen remote pilot, a
 # teammate, or a downed Gauntlet hologram.
+func _fire_on_ads_class() -> bool:
+	if game and game.pad_mode(): return false
+	if bool(_s("fire_on_ads", false)): return true
+	return cur in [6, 2, 14, 13]  # shotgun/launchers default fire-on-ADS class
 func _smart_target_valid(d: Node) -> bool:
 	if d == null or not is_instance_valid(d) or not d.is_in_group("dummy"):
 		return false
@@ -3988,6 +4036,8 @@ func _smart_target_valid(d: Node) -> bool:
 		return not bool(d.get_meta("gauntlet_down"))
 	if float(d.get_meta("hp", 0.0)) <= 0.0:
 		return false
+	if bool(d.get_meta("cloaked", false)):
+		return false  # cloak hard-counters Smart lock
 	if game and bool(game.mp_active) and d.is_in_group("mp_player"):
 		var pid := int(d.get_meta("peer_id", -1))
 		if pid < 0 or pid == multiplayer.get_unique_id() or not game.mp_peers.has(pid):
@@ -4023,6 +4073,7 @@ func _smart_check_exhausted() -> void:
 		switch_weapon(loadout[1])
 
 func _update_smart_locks(delta: float) -> void:
+	smart_warn_t = maxf(smart_warn_t - delta, 0.0)
 	if cur != 7 or ads or cam == null:
 		if not smart_locks.is_empty():
 			smart_locks.clear()
@@ -4047,6 +4098,8 @@ func _update_smart_locks(delta: float) -> void:
 		if not smart_locks.has(dn) and smart_locks.size() >= 3:
 			continue
 		seen[dn] = true
+		if smart_warn_t <= 0.0 and game and game.has_method("smart_lock_warning"):
+			game.smart_lock_warning(dn)
 		var before := int(float(smart_locks.get(dn, 0.0)))
 		# One lock per enemy, ~0.8s to fill (Logan: slightly shorter
 		# lock-on) so holding fire doesn't
@@ -4370,7 +4423,7 @@ func _hmg_mounted_process(delta: float, t: Dictionary) -> void:
 	# Fire heavy rounds
 	var fire_now: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 		or game.pad_pressed("fire") or (bool(t.get("fire", false)) and not game.pad_mode()) \
-		or (bool(_s("fire_on_ads", false)) and bool(t.get("ads", false)) and not game.pad_mode())
+		or (_fire_on_ads_class() and ads and not game.pad_mode())
 	if fire_now and hmg_fire_cd <= 0.0:
 		if hmg_ammo > 0:
 			_hmg_shoot()
@@ -4457,7 +4510,7 @@ func _hmg_tracer(from: Vector3, to: Vector3) -> void:
 # Slower movement, no slide / wall-run while out. Shield+pistol
 # occupy the secondary slot until toggled off while out.
 # Shield is unblocked (Logan, 2026-12-17): usable with any
-# primary (including Charge Rifle / RPG-7) and any secondary.
+# primary (including RPG-7) and any secondary.
 func _shield_allowed() -> bool:
 	return true
 
@@ -4531,12 +4584,14 @@ func _update_health_regen(delta: float) -> void:
 	time_since_damage += delta
 	if game and game.get("mp_active"):
 		return
-	if hp > 0.0 and hp < 100.0 and time_since_damage >= HEALTH_REGEN_DELAY:
-		hp = minf(hp + HEALTH_REGEN_RATE * delta, 100.0)
+	if hp > 0.0 and hp < 100.0 and time_since_damage >= HEALTH_REGEN_DELAY * (0.65 if _kit2() == 1 else 1.0):
+		hp = minf(hp + HEALTH_REGEN_RATE * (1.6 if _kit2() == 1 else 1.0) * delta, 100.0)
 
 # Enemy fire / splash entry point. Shield absorbs frontal hits
 # while out; otherwise the player takes it. Death -> respawn.
 func take_damage(amount: float, from_pos: Vector3) -> void:
+	if phase_t > 0.0:
+		return
 	if amount > 0.0:
 		time_since_damage = 0.0
 	if shield_active:
@@ -4856,7 +4911,7 @@ func _double_sniper_reload_pose(p: float) -> Array:
 	return [gpos, grot]
 
 # Loadout: primary + secondary, picked in main-menu LOADOUT.
-# Charge Rifle 13, RPG-7 14, Auto GL 15 are PRIMARIES (Logan).
+# RPG-7 13, Auto GL 14 are PRIMARIES (Logan).
 # Thunder 9 stays a second-slot heavy.
 func _settings_loadout() -> Array:
 	var prim := 0
@@ -4864,7 +4919,7 @@ func _settings_loadout() -> Array:
 	if game:
 		prim = int(game.settings.get("loadout_primary", 0))
 		sec = int(game.settings.get("loadout_secondary", 3))
-	if prim not in [0, 1, 2, 4, 6, 8, 11, 12, 13, 14, 15, 16]:
+	if prim not in [0, 1, 2, 4, 6, 8, 11, 12, 13, 14, 15]:
 		prim = 0
 	if sec not in [3, 5, 9, 10]:
 		sec = 3
@@ -4888,7 +4943,8 @@ func apply_loadout() -> void:
 		shield_node.visible = false
 	hmg_cd = 0.0
 	hmg_ammo = 0
-	special_cd = 0.0
+	burn_card_active = bool(game.settings.get("burn_card_armed", false)) if game else false
+	special_cd = 0.0 if burn_card_active else 35.0
 	booster_cd = 0.0
 	shield_hp = SHIELD_MAX_HP
 	shield_throw_t = 0.0
@@ -4943,7 +4999,7 @@ func _shotgun_pellet_damage(dist: float) -> float:
 
 func _shoot() -> void:
 	var w: Dictionary = weapons[cur]
-	var snd: String = ["ar", "smg", "gl", "pistol", "lmg", "revolver", "shotgun", "smart_fire", "sniper", "sniper", "pistol", "ar", "revolver", "charge_beam", "rpg_launch", "agl_fire", "sniper"][cur]
+	var snd: String = ["ar", "smg", "gl", "pistol", "lmg", "revolver", "shotgun", "smart_fire", "sniper", "sniper", "pistol", "ar", "revolver", "rpg_launch", "agl_fire", "sniper"][cur]
 	if _suppressed():
 		game.play_sfx(snd, 0.03, -16.0, 0.82)  # suppressed: much quieter, lower thump
 	else:
@@ -5014,7 +5070,7 @@ func _shoot() -> void:
 			_update_hud()
 			_smart_check_exhausted()
 			return
-	if cur in [2, 14, 15]:
+	if cur in [2, 13, 14]:
 		if cur == 2:
 			gl_drum_spin_target -= PI / 3.0  # drum indexes to next chamber
 			_gl_update_bases(ammo[cur])
@@ -5032,10 +5088,10 @@ func _shoot() -> void:
 		# Auto GL smaller explosions
 		# (3.2 m, 50->14) at full-auto rate.
 		match cur:
-			14:
+			13:
 				g.rocket = true
 				g.blast_radius = 10.0; g.blast_damage = 195.0; g.blast_edge_damage = 65.0
-			15:
+			14:
 				g.blast_radius = 3.2; g.blast_damage = 50.0; g.blast_edge_damage = 14.0
 			_:
 				g.blast_radius = 7.5; g.blast_damage = 115.0; g.blast_edge_damage = 30.0
@@ -5056,16 +5112,14 @@ func _shoot() -> void:
 		var speed := 34.0
 		g.source_weapon = str(cur)
 		match cur:
-			14: speed = 90.0   # RPG rocket: fast, straight, no arc
-			15: speed = 42.0   # Auto GL: flatter than GL
+			13: speed = 90.0   # RPG rocket: fast, straight, no arc
+			14: speed = 42.0   # Auto GL: flatter than GL
 		var tof := dist / speed
-		var drop_comp := 0.0 if cur == 14 else minf(0.5 * 9.8 * tof, 6.0)  # rocket flies straight
+		var drop_comp := 0.0 if cur == 13 else minf(0.5 * 9.8 * tof, 6.0)  # rocket flies straight
 		g.linear_velocity = dir * speed + Vector3.UP * drop_comp
-		if cur == 14:
+		if cur == 13:
 			_spawn_backblast(dir)
 	else:
-		if cur == 13:
-			_spawn_beam()
 		# Shotgun: 10 pellets, each its own ray + damage. Wide
 		# spread plus steep per-pellet falloff: devastating point
 		# blank, weak at range. Others: 1 ray, flat damage.
@@ -5079,7 +5133,7 @@ func _shoot() -> void:
 			var hit := get_world_3d().direct_space_state.intersect_ray(query)
 			if hit and hit.collider.is_in_group("dummy"):
 				_spawn_impact(hit.position)
-				var dmg := float(w["damage"])
+				var dmg := float(w["damage"]) * (1.5 if game and game.has_method("awall_amp") and game.awall_amp(global_position, -cam.global_transform.basis.z) else 1.0)
 				if cur == 6:
 					dmg = _shotgun_pellet_damage(from.distance_to(hit.position))
 				else:
@@ -5178,16 +5232,16 @@ func _hud_state() -> Dictionary:
 		d["secondary_title"] = "SHIELD+PISTOL"
 	if hmg_mounted:
 		d["cur"] = -1
-	d["lethal_kind"] = ["axe", "frag", "molotov"][clampi(lethal_pick, 0, 2)]
+	d["lethal_kind"] = ["axe", "frag", "molotov", "arc", "gravity"][clampi(lethal_pick, 0, 4)]
 	if lethal_pick == 0:
 		d["lethal_status"] = "x%d" % axe_count
 		d["lethal_ready"] = axe_count > 0
 	else:
-		d["lethal_ready"] = ordnance_cd <= 0.0 or holding_throw in ["frag", "molotov"]
+		d["lethal_ready"] = ordnance_cd <= 0.0 or holding_throw in ["frag", "molotov", "arc", "gravity"]
 		d["lethal_status"] = "READY" if d["lethal_ready"] else "%.0fs" % ordnance_cd
-	d["tactical_kind"] = ["cloak", "stim", "grapple", "smoke"][clampi(tac_pick, 0, 3)]
+	d["tactical_kind"] = ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"][clampi(tac_pick, 0, 7)]
 	d["tactical_ready"] = tactical_cd <= 0.0
-	d["tactical_status"] = "ACTIVE" if (stim_t > 0.0 or cloak_t > 0.0 or grapple_t > 0.0) else ("READY" if tactical_cd <= 0.0 else "%.0fs" % tactical_cd)
+	d["tactical_status"] = "ACTIVE" if (stim_t > 0.0 or cloak_t > 0.0 or grapple_t > 0.0 or phase_t > 0.0 or pulse_t > 0.0) else ("READY" if tactical_cd <= 0.0 else "%.0fs" % tactical_cd)
 	d["special_kind"] = ["smart", "hmg", "shield"][clampi(spec_pick, 0, 2)]
 	# Clear 1-minute cooldown countdown on the top-right card.
 	var cd_txt := "%d:%02d" % [int(special_cd) / 60, int(special_cd) % 60]
@@ -5487,38 +5541,6 @@ func _glow_mat(c: Color) -> StandardMaterial3D:
 	m.albedo_color = c
 	return m
 
-# Charge Rifle: long sci-fi rifle, coil rings along the barrel that
-# glow while charging (charge_glow), cell magazine, skeleton stock.
-func _build_charge_rifle() -> Node3D:
-	var gun := Node3D.new()
-	var gm := _vm_mat(Color(0.32, 0.35, 0.40))
-	var dk := _vm_mat(Color(0.14, 0.15, 0.18))
-	var cyan := _glow_mat(Color(0.35, 0.85, 1.0))
-	_vm_box(gun, Vector3(0.055, 0.085, 0.30), Vector3(0, 0.005, -0.02), Vector3.ZERO, gm)
-	_vm_box(gun, Vector3(0.040, 0.014, 0.26), Vector3(0, 0.065, -0.02), Vector3.ZERO, dk)  # rail top 0.072
-	_vm_box(gun, Vector3(0.006, 0.030, 0.16), Vector3(-0.029, 0.01, 0.0), Vector3.ZERO, cyan)
-	_vm_box(gun, Vector3(0.006, 0.030, 0.16), Vector3(0.029, 0.01, 0.0), Vector3.ZERO, cyan)
-	_gl_cyl(gun, 0.016, 0.52, Vector3(0, 0.028, 0.38), dk, 16)
-	charge_glow = Node3D.new()
-	charge_glow.position = Vector3(0, 0.028, 0.38)
-	charge_glow.visible = false
-	gun.add_child(charge_glow)
-	for i in 5:
-		var z := 0.16 + i * 0.11
-		_gl_cyl(gun, 0.034, 0.028, Vector3(0, 0.028, z), gm, 18)  # coil housing
-		_gl_cyl(charge_glow, 0.038, 0.014, Vector3(0, 0, z - 0.38), cyan, 18)
-	_gl_cyl(gun, 0.026, 0.07, Vector3(0, 0.028, 0.66), dk, 16)
-	_gl_cyl(gun, 0.011, 0.008, Vector3(0, 0.028, 0.70), cyan, 12)
-	# Cell magazine + grip + skeleton stock
-	_vm_box(gun, Vector3(0.05, 0.15, 0.07), Vector3(0, -0.115, 0.02), Vector3(deg_to_rad(-6), 0, 0), dk)
-	_vm_box(gun, Vector3(0.054, 0.035, 0.074), Vector3(0, -0.185, 0.028), Vector3(deg_to_rad(-6), 0, 0), cyan)
-	_vm_limb(gun, Vector3(0, -0.04, -0.09), Vector3(0, -0.16, -0.13), 0.024, 0.027, dk)
-	_vm_ring(gun, 0.022, 0.028, Vector3(0, -0.062, -0.055), Vector3(0, PI * 0.5, 0), gm)
-	_vm_box(gun, Vector3(0.035, 0.025, 0.24), Vector3(0, 0.035, -0.28), Vector3.ZERO, gm)
-	_vm_box(gun, Vector3(0.035, 0.025, 0.24), Vector3(0, -0.055, -0.28), Vector3(deg_to_rad(10), 0, 0), gm)
-	_vm_box(gun, Vector3(0.04, 0.13, 0.025), Vector3(0, -0.01, -0.40), Vector3.ZERO, dk)
-	return gun
-
 # RPG-7: long tube, flared rear venturi, warhead loaded in front,
 # wood heat shields, two grips, flip sight.
 func _build_rpg() -> Node3D:
@@ -5546,7 +5568,7 @@ func _build_rpg() -> Node3D:
 	tip.rotation.x = PI / 2.0
 	rpg_warhead_node.add_child(tip)
 	_gl_cyl(rpg_warhead_node, 0.102, 0.035, Vector3(0, 0.03, 0.525), dk, 18)
-	rpg_warhead_node.visible = ammo.size() > 14 and ammo[14] > 0
+	rpg_warhead_node.visible = ammo.size() > 13 and ammo[13] > 0
 	# Grips + trigger + sight
 	_vm_limb(gun, Vector3(0, -0.01, -0.02), Vector3(0, -0.15, -0.06), 0.023, 0.026, wood)
 	_vm_limb(gun, Vector3(0, -0.01, 0.22), Vector3(0, -0.13, 0.20), 0.021, 0.024, wood)
@@ -5600,43 +5622,6 @@ func _build_auto_gl() -> Node3D:
 	_vm_box(gun, Vector3(0.042, 0.145, 0.028), Vector3(0, -0.018, -0.42), Vector3(deg_to_rad(6), 0, 0), dk)
 	_vm_box(gun, Vector3(0.05, 0.03, 0.09), Vector3(0, 0.045, -0.38), Vector3.ZERO, dk)  # cheek rest
 	return gun
-
-# Charge Rifle beam: bright cyan cylinder muzzle -> crosshair hit.
-func _spawn_beam() -> void:
-	var from := muzzle.global_position
-	var dir := -cam.global_transform.basis.z
-	var q := PhysicsRayQueryParameters3D.create(cam.global_position, cam.global_position + dir * 200.0)
-	q.exclude = [get_rid()]
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
-	var to: Vector3 = hit.position if hit else cam.global_position + dir * 120.0
-	var beam := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.035; cm.bottom_radius = 0.035
-	cm.height = from.distance_to(to); cm.radial_segments = 10
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.albedo_color = Color(0.45, 0.9, 1.0, 0.85)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	cm.material = m
-	beam.mesh = cm
-	get_parent().add_child(beam)
-	beam.global_position = (from + to) * 0.5
-	beam.look_at(to, Vector3.UP)
-	beam.rotate_object_local(Vector3.RIGHT, PI / 2.0)
-	var light := OmniLight3D.new()
-	light.light_color = Color(0.4, 0.85, 1.0)
-	light.light_energy = 3.0
-	light.omni_range = 8.0
-	beam.add_child(light)
-	var tw := beam.create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(m, "albedo_color:a", 0.0, 0.22)
-	tw.tween_property(beam, "scale:x", 0.2, 0.22)
-	tw.tween_property(beam, "scale:z", 0.2, 0.22)
-	beam.get_tree().create_timer(0.3).timeout.connect(func() -> void:
-		if is_instance_valid(beam):
-			beam.queue_free())
 
 # DMR primary: semi-auto marksman rifle, long barrel, scope tube,
 # bipod folded under handguard, straight magazine.

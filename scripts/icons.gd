@@ -327,18 +327,7 @@ static func _draw_weapon(img: Image, wi: int, s: float) -> void:
 			_poly(img, [Vector2(66, 68), Vector2(104, 70), Vector2(94, 99), Vector2(58, 97), Vector2(56, 80)], Color(0.62, 0.42, 0.24, 1), s)  # wood grip
 			_arc(img, Vector2(122, 74), 14.0, 0.1, PI * 0.9, 4.0, BODY, s)
 
-		13:  # Charge rifle: coil rings, cyan cell
-			_poly(img, [Vector2(8, 36), Vector2(52, 40), Vector2(52, 58), Vector2(20, 66), Vector2(6, 58)], BODY, s)
-			_rect(img, 48, 34, 104, 26, BODY, s)
-			_rect(img, 60, 42, 70, 7, Color(0.35, 0.85, 1.0, 1), s)
-			for i in 5:
-				_rect(img, 162 + i * 30, 30, 16, 34, MID, s)
-				_rect(img, 176 + i * 30, 36, 5, 22, Color(0.35, 0.85, 1.0, 1), s)
-			_rect(img, 308, 40, 34, 14, BODY, s)
-			_ellipse(img, Vector2(344, 47), 5, 5, Color(0.35, 0.85, 1.0, 1), s)
-			_grip_mag(img, s, 78, [Vector2(96, 58), Vector2(120, 58), Vector2(118, 94), Vector2(96, 94)])
-			_rect(img, 94, 84, 26, 10, Color(0.35, 0.85, 1.0, 1), s)
-		14:  # RPG-7: tube, warhead cone, wood grips
+		13:  # RPG-7: tube, warhead cone, wood grips
 			_poly(img, [Vector2(6, 28), Vector2(34, 36), Vector2(34, 58), Vector2(6, 68)], DARK, s)
 			_rect(img, 30, 38, 190, 18, Color(0.34, 0.40, 0.24, 1), s)
 			for i in 3:
@@ -347,7 +336,7 @@ static func _draw_weapon(img: Image, wi: int, s: float) -> void:
 			_rect(img, 104, 56, 14, 34, Color(0.52, 0.36, 0.20, 1), s)
 			_rect(img, 168, 56, 13, 30, Color(0.52, 0.36, 0.20, 1), s)
 			_rect(img, 120, 22, 10, 16, BODY, s)
-		15:  # Auto GL (reference): vented shroud, box mag, skeleton stock, foregrip
+		14:  # Auto GL (reference): vented shroud, box mag, skeleton stock, foregrip
 			_poly(img, [Vector2(238, 34), Vector2(330, 34), Vector2(352, 44), Vector2(352, 78), Vector2(330, 84), Vector2(268, 62), Vector2(238, 58)], BODY, s)
 			_rect(img, 150, 30, 96, 34, BODY, s)
 			_arc(img, Vector2(168, 24), 11.0, PI, TAU, 4.0, BODY, s)
@@ -361,7 +350,7 @@ static func _draw_weapon(img: Image, wi: int, s: float) -> void:
 			for i in 3:
 				_rect(img, 158, 70 + i * 10, 44, 3, MID, s)
 			_poly(img, [Vector2(216, 62), Vector2(238, 62), Vector2(228, 98), Vector2(208, 96)], BODY, s)
-		16:  # DMR: long barrel, scope, straight mag
+		15:  # DMR: long barrel, scope, straight mag
 			_poly(img, [Vector2(6, 36), Vector2(56, 40), Vector2(56, 58), Vector2(28, 64), Vector2(12, 80), Vector2(4, 58)], BODY, s)
 			_rect(img, 52, 36, 120, 22, BODY, s)
 			_rect(img, 170, 42, 150, 8, MID, s)

@@ -10,7 +10,11 @@ var blast_damage := 90.0
 var blast_edge_damage := 20.0
 var rocket := false  # RPG-7 warhead: fast, flat, smoke trail
 var molotov := false  # breaks into a burning fire zone (DoT)
-var smoke := false  # pops a smoke cloud blocking enemy LOS
+var smoke := false
+var arc_star := false
+var gravity_star := false
+var stuck := false
+var fuse_t := -1.0  # pops a smoke cloud blocking enemy LOS
 var source_weapon := "frag"  # profile kill attribution
 var direct_body: Node = null  # dummy the projectile physically hit
 var fire_t := 0.0
@@ -114,6 +118,17 @@ func _physics_process(_delta: float) -> void:
 		look_at(global_position + linear_velocity, Vector3.UP)
 
 func _process(delta: float) -> void:
+	if fuse_t > 0.0:
+		fuse_t -= delta
+		visible = int(fuse_t * 12.0) % 2 == 0
+		if fuse_t <= 0.0 and not exploded:
+			exploded = true; visible = true; _explode.call_deferred()
+		return
+	if gravity_star and not exploded:
+		for d in get_tree().get_nodes_in_group("dummy"):
+			var dd := global_position.distance_to(d.global_position)
+			if dd < 9.0 and dd > 1.2 and d is Node3D:
+				(d as Node3D).global_position += (global_position - d.global_position).normalized() * delta * 5.0
 	if fire_t > 0.0:
 		fire_t -= delta
 		fire_tick -= delta
@@ -135,6 +150,10 @@ func _process(delta: float) -> void:
 		_explode.call_deferred()
 
 func _on_body(b: Node) -> void:
+	if arc_star and not stuck:
+		stuck = true; freeze = true; fuse_t = 0.75  # stick + fuse tell
+		if b is Node3D: reparent(b)
+		return
 	if b.is_in_group("dummy"):
 		direct_body = b  # direct hit, not splash
 	# body_entered fires during the physics flush; creating the
@@ -155,6 +174,7 @@ func _explode() -> void:
 	if smoke:
 		_start_smoke()
 		return
+	if gravity_star: blast_radius = 8.0; blast_damage = 70.0
 	var game := get_tree().get_first_node_in_group("game")
 	if game:
 		game.play_sfx_3d("explosion", global_position)
@@ -172,7 +192,7 @@ func _explode() -> void:
 			# Direct GL (2) / RPG (14) hit: instant kill vs players
 			# (host-validated). Everyone else, and all splash, takes
 			# normal blast damage (PvP-scaled host-side).
-			var direct: bool = d == direct_body and source_weapon in ["2", "14"]
+			var direct: bool = d == direct_body and source_weapon in ["2", "13"]
 			game.damage_dummy(d, lerpf(blast_damage, blast_edge_damage, dist / blast_radius), false, source_weapon, direct)
 	# Brief flash + particles that fade and free themselves. The old
 	# version created the fade tween on the grenade itself, then freed
