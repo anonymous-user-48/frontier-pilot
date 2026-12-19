@@ -241,6 +241,7 @@ var lobby_wait_label: Label
 var lobby_start_btn: Button
 var lobby_map_btn: Button
 var lobby_mode_btn: Button
+var lobby_team_btn: Button
 var main_map_btn: Button
 var main_mode_btn: Button
 var main_mode_desc: Label
@@ -1862,6 +1863,19 @@ func _build() -> void:
 	lobby_mode_btn.custom_minimum_size = Vector2(520, 64)
 	lobby_mode_btn.add_theme_font_size_override("font_size", 22)
 	lobby_mode_btn.pressed.connect(func() -> void: game.mp_lobby_cycle_gamemode())
+	var lob_team_row := HBoxContainer.new()
+	lob_team_row.add_theme_constant_override("separation", 16)
+	lob.add_child(lob_team_row)
+	lobby_team_btn = _make_button("YOUR TEAM:  AUTO  >", lob_team_row)
+	lobby_team_btn.custom_minimum_size = Vector2(460, 64)
+	lobby_team_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	lobby_team_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	lobby_team_btn.add_theme_font_size_override("font_size", 22)
+	lobby_team_btn.pressed.connect(func() -> void: game.mp_cycle_team_pref())
+	var team_hint := _make_label("AUTO balances teams. Picking BLUE or RED is always respected.", 18, lob_team_row)
+	team_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	team_hint.custom_minimum_size = Vector2(480, 64)
+	team_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_make_label("PILOTS IN LOBBY", 20, lob)
 	lobby_roster_label = _make_label("", 22, lob)
 	lobby_roster_label.custom_minimum_size = Vector2(900, 218)
@@ -2655,6 +2669,18 @@ func refresh_lobby() -> void:
 	lobby_mode_btn.text = "GAMEMODE:  " + game.GAMEMODE_NAMES[mode_id] + "  >"
 	lobby_map_btn.disabled = not is_host
 	lobby_mode_btn.disabled = not is_host
+	if lobby_team_btn:
+		var pref := clampi(int(game.settings.get("mp_team_pref", -1)), -1, 1)
+		var counts := [0, 0]
+		for pid2 in game.mp_peers.keys():
+			counts[int(game.mp_peers[pid2].get("team", 0))] += 1
+		if mode_id == 8:
+			lobby_team_btn.text = "FREE FOR ALL — NO TEAMS"
+			lobby_team_btn.disabled = true
+		else:
+			lobby_team_btn.text = "YOUR TEAM:  %s  (%dv%d)  >" % [["AUTO", "BLUE", "RED"][pref + 1], counts[0], counts[1]]
+			lobby_team_btn.disabled = false
+		lobby_team_btn.add_theme_color_override("font_color", [Color(0.9, 0.9, 0.9), Color(0.45, 0.7, 1.0), Color(1.0, 0.45, 0.38)][pref + 1] if mode_id != 8 else Color(0.6, 0.6, 0.6))
 	lobby_start_btn.visible = is_host
 	var info := "%s  ·  %s" % [game.MAP_NAMES[map_id], game.GAMEMODE_NAMES[mode_id]]
 	if String(game.get("mp_transport")) == "eos":
@@ -2682,8 +2708,10 @@ func refresh_lobby() -> void:
 		var e: Dictionary = peers[pid]
 		var line := "%d.  %s" % [i + 1, String(e.get("name", "Pilot"))]
 		line += "   ·   " + String(PILOT_INFO[clampi(int(e.get("skin", 0)), 0, 3)][0])
-		if mode_id > 0:
+		if mode_id != 8:
 			line += "   ·   " + ("BLUE" if int(e.get("team", 0)) == 0 else "RED")
+			if int(e.get("team_pref", -1)) >= 0:
+				line += " ★"
 		if pid == 1:
 			line += "   (HOST) · %s" % ("🎮" if not Input.get_connected_joypads().is_empty() else "👆")
 		if pid == my_id:

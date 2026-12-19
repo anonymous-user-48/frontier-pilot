@@ -71,7 +71,7 @@ var _last_axis_event := "none"
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
 var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "speed_unit": 0, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "hitmarker_vol": 0.85, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
-	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 3, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1,
+	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 3, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "mp_team_pref": -1, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1,
 	"loadout_passive2": 0, "burn_card_armed": false, "cards_smart": 3, "cards_hmg": 2, "cards_shield": 2,
 	"burn_deck": {}, "burn_slots": ["", "", ""], "burn_v": 0, "player_lb_cache": "", "burn_next_rare": false, "burn_kill_counter": 0,
 	"xp": 0, "level": 1, "credits": 0, "calling_card": 0, "camo": 0, "weapon_mastery": {}, "challenge_progress": {}, "challenge_day": "",
@@ -210,7 +210,7 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-11"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-12"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
 const PVP_DAMAGE_SCALE := 0.65  # TTK middle (Logan #1): between 0.5 slow and 0.8 fast  # player-vs-player only (Logan: TTK up again); NPC damage unchanged
@@ -3823,7 +3823,8 @@ func mp_host() -> void:
 	mp_join_code = ""
 	_mp_join_ip = ""
 	mp_peers = {1: _mp_entry(_mp_local_name(), _mp_local_skin())}
-	mp_peers[1]["team"] = 0
+	_mp_apply_team_pref(1, _mp_local_team_pref())
+	_mp_rebalance_teams()
 	# Lobby first (Logan): wait here for pilots, host starts match.
 	state = "menu"
 	get_tree().paused = true
@@ -3896,7 +3897,8 @@ func mp_host_eos() -> void:
 	mp_join_code = EosService.join_code
 	_mp_join_ip = ""
 	mp_peers = {1: _mp_entry(_mp_local_name(), _mp_local_skin())}
-	mp_peers[1]["team"] = 0
+	_mp_apply_team_pref(1, _mp_local_team_pref())
+	_mp_rebalance_teams()
 	state = "menu"
 	get_tree().paused = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -3993,7 +3995,7 @@ func _mp_roster_dict() -> Dictionary:
 	var roster := {}
 	for pid in mp_peers.keys():
 		var e: Dictionary = mp_peers[pid]
-		roster[pid] = [e["name"], e["skin"], e["weapon"], e["hp"], e["alive"], e["kills"], e["deaths"], int(e.get("team", 0))]
+		roster[pid] = [e["name"], e["skin"], e["weapon"], e["hp"], e["alive"], e["kills"], e["deaths"], int(e.get("team", 0)), int(e.get("team_pref", -1))]
 	return roster
 
 func _mp_apply_roster(roster: Dictionary) -> void:
@@ -4005,6 +4007,7 @@ func _mp_apply_roster(roster: Dictionary) -> void:
 		e["weapon"] = int(r[2]); e["hp"] = float(r[3]); e["alive"] = bool(r[4])
 		e["kills"] = int(r[5]); e["deaths"] = int(r[6])
 		e["team"] = int(r[7]) if r.size() > 7 else 0
+		e["team_pref"] = int(r[8]) if r.size() > 8 else -1
 		if old.has(int(pid)):
 			for k in ["node", "label", "anim", "anim_state", "visual", "target_pos", "target_yaw", "seen"]:
 				if old[int(pid)].has(k):
@@ -4038,11 +4041,62 @@ func _rpc_lobby_update(roster: Dictionary, map_id: int, gamemode: int) -> void:
 	get_tree().call_group("menu", "show_panel", "lobby")
 	_mp_refresh_lobby()
 
+# Team choice (Logan): each pilot picks AUTO / BLUE / RED in the
+# lobby. BLUE/RED is always respected, even if teams end up uneven;
+# only AUTO pilots are moved to balance. FFA ignores teams entirely.
+func _mp_local_team_pref() -> int:
+	return clampi(int(settings.get("mp_team_pref", -1)), -1, 1)
+
+func _mp_apply_team_pref(id: int, pref: int) -> void:
+	if not mp_peers.has(id):
+		return
+	mp_peers[id]["team_pref"] = clampi(pref, -1, 1)
+	if int(mp_peers[id]["team_pref"]) >= 0:
+		mp_peers[id]["team"] = int(mp_peers[id]["team_pref"])
+
 func _mp_rebalance_teams() -> void:
 	var ids: Array = mp_peers.keys()
 	ids.sort()
-	for i in ids.size():
-		mp_peers[ids[i]]["team"] = i % 2  # host BLUE, then alternate
+	var counts := [0, 0]
+	for id in ids:
+		var pref := int(mp_peers[id].get("team_pref", -1))
+		if pref >= 0:
+			mp_peers[id]["team"] = pref
+			counts[pref] += 1
+	for id in ids:
+		if int(mp_peers[id].get("team_pref", -1)) < 0:
+			var team := 0 if counts[0] <= counts[1] else 1
+			mp_peers[id]["team"] = team
+			counts[team] += 1
+
+# Lobby YOUR TEAM button: AUTO -> BLUE -> RED -> AUTO. Host applies
+# locally; joiners ask the host, who owns the roster and rebroadcasts.
+func mp_cycle_team_pref() -> void:
+	if not mp_in_lobby or int(settings.get("gamemode", 0)) == 8:
+		return
+	var next := _mp_local_team_pref() + 1
+	if next > 1:
+		next = -1
+	settings["mp_team_pref"] = next
+	save_settings()
+	if mp_is_host:
+		_mp_apply_team_pref(1, next)
+		_mp_rebalance_teams()
+		_mp_broadcast_lobby()
+	else:
+		_rpc_set_team_pref.rpc_id(1, next)
+		_mp_refresh_lobby()
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_set_team_pref(pref: int) -> void:
+	if not (mp_is_host and mp_in_lobby):
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if not mp_peers.has(id):
+		return
+	_mp_apply_team_pref(id, pref)
+	_mp_rebalance_teams()
+	_mp_broadcast_lobby()
 
 func mp_lobby_cycle_map() -> void:
 	if not (mp_is_host and mp_in_lobby):
@@ -4107,7 +4161,7 @@ func _rpc_start_match(map_id: int, gamemode: int, roster: Dictionary, indices: D
 	mp_feed("Match started")
 
 func _mp_entry(pname: String, skin: int) -> Dictionary:
-	return {"name": pname, "skin": skin, "weapon": 0, "hp": 100.0, "alive": true, "team": 0,
+	return {"name": pname, "skin": skin, "weapon": 0, "hp": 100.0, "alive": true, "team": 0, "team_pref": -1,
 		"regen_delay_t": 0.0, "regen_dirty": false,
 		"kills": 0, "deaths": 0, "node": null, "label": null, "anim": null,
 		"anim_state": "", "target_pos": Vector3.ZERO, "target_yaw": 0.0, "seen": false}
@@ -4138,7 +4192,7 @@ func _mp_local_team() -> int:
 
 func _mp_spawn_local(index: int) -> void:
 	var pos: Vector3
-	if int(settings.get("gamemode", 0)) > 0:
+	if int(settings.get("gamemode", 0)) > 0 and int(settings.get("gamemode", 0)) != 8:
 		pos = _mp_team_base(_mp_local_team()) + Vector3(float(index % 3 - 1) * 2.5, 0, float(index % 2) * 2.5)
 	else:
 		var pts := _mp_spawn_points()
@@ -4155,7 +4209,7 @@ func _mp_spawn_local(index: int) -> void:
 func _mp_connected_to_server() -> void:
 	mp_set_status("Connected — entering lobby ...")
 	_rpc_hello.rpc_id(1, _mp_local_name(), _mp_local_skin(),
-		int(player_node.cur) if player_node else 0, MP_VERSION_GATE)
+		int(player_node.cur) if player_node else 0, MP_VERSION_GATE, _mp_local_team_pref())
 
 func _mp_connection_failed() -> void:
 	var msg := "Connection failed. The host may have left — try joining again." \
@@ -4188,7 +4242,7 @@ func _mp_peer_disconnected(id: int) -> void:
 		_rpc_peer_left.rpc(id)
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_hello(pname: String, skin: int, weapon: int, gate: String = "") -> void:
+func _rpc_hello(pname: String, skin: int, weapon: int, gate: String = "", team_pref: int = -1) -> void:
 	if not mp_is_host:
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -4200,7 +4254,7 @@ func _rpc_hello(pname: String, skin: int, weapon: int, gate: String = "") -> voi
 		return
 	var entry := _mp_entry(pname.substr(0, 16) if pname != "" else "Pilot", clampi(skin, 0, 3))
 	entry["weapon"] = weapon
-	entry["team"] = mp_peers.size() % 2  # host BLUE, joiners alternate
+	entry["team_pref"] = clampi(team_pref, -1, 1)
 	mp_peers[id] = entry
 	if mp_in_lobby and not mp_started:
 		# Wait in the lobby; host starts everyone together.
@@ -4208,7 +4262,13 @@ func _rpc_hello(pname: String, skin: int, weapon: int, gate: String = "") -> voi
 		mp_feed("%s joined the lobby" % entry["name"])
 		_mp_broadcast_lobby()
 		return
-	# Late join into a running match.
+	# Late join into a running match: respect their pick, AUTO
+	# fills the smaller team, nobody already playing moves.
+	var counts := [0, 0]
+	for pid in mp_peers.keys():
+		if int(pid) != id:
+			counts[int(mp_peers[pid].get("team", 0))] += 1
+	entry["team"] = int(entry["team_pref"]) if int(entry["team_pref"]) >= 0 else (0 if counts[0] <= counts[1] else 1)
 	_mp_ensure_avatar(id)
 	var spawn_index := mp_peers.size() - 1
 	_rpc_welcome.rpc_id(id, built_map, _mp_roster_dict(), spawn_index, int(settings.get("gamemode", 0)))
@@ -4227,6 +4287,7 @@ func _rpc_welcome(map_id: int, roster: Dictionary, spawn_index: int, gamemode: i
 		e["weapon"] = int(r[2]); e["hp"] = float(r[3]); e["alive"] = bool(r[4])
 		e["kills"] = int(r[5]); e["deaths"] = int(r[6])
 		e["team"] = int(r[7]) if r.size() > 7 else 0
+		e["team_pref"] = int(r[8]) if r.size() > 8 else -1
 		mp_peers[int(pid)] = e
 	var my_id := multiplayer.get_unique_id()
 	if not mp_peers.has(my_id):
@@ -6389,7 +6450,7 @@ func _oob_check() -> void:
 
 func _best_spawn(team: int) -> Vector3:
 	var candidates: Array = []
-	if int(settings.get("gamemode", 0)) > 0:
+	if int(settings.get("gamemode", 0)) > 0 and int(settings.get("gamemode", 0)) != 8:
 		var base := _mp_team_base(team)
 		for i in 6:
 			candidates.append(base + Vector3(randf_range(-6, 6), 0, randf_range(-6, 6)))
