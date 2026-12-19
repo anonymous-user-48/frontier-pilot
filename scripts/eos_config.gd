@@ -19,12 +19,12 @@ extends RefCounted
 ## server / trusted-server client here.
 
 const PRODUCT_NAME := "Frontier Pilot"
-const PRODUCT_VERSION := "0.1.11"
+const PRODUCT_VERSION := "0.1.12"
 
 const PRODUCT_ID := "168ab2253e4c422cb10ff13d46f3db0e"
 const SANDBOX_ID := "774ea595a69140dc91ede658b2ab2e9f"
 const DEPLOYMENT_ID := "adb360bef66f48afa198fb747e2dba5a"
-const CLIENT_ID := "xyza7891vfEQqiVTMdpl68uQr8azBsAg"
+const CLIENT_ID := "xyza7891vfEQqiVTMdpI68uQr8azBsAg"
 const CLIENT_SECRET := "PASTE_CLIENT_SECRET_HERE"
 
 # We pick this ourselves (64 hex chars). EOS encrypts cloud saves
