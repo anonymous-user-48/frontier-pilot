@@ -198,6 +198,19 @@ var profile_stats_label: Label
 var profile_gauntlet_label: Label
 var gauntlet_btn: Button
 var respawn_btn: Button
+var burn_header_label: Label
+var burn_slots_box: HBoxContainer
+var burn_deck_box: VBoxContainer
+var burn_pack_label: Label
+var burn_sel_slot := 0
+var burn_status_msg := ""
+var burn_pending_msg := ""
+var burn_pickers: Array = []
+var profile_player_lb_label: Label
+var profile_ach_label: Label
+var profile_account_label: Label
+var profile_code_edit: LineEdit
+var _burn_cat_script = null
 var lo_title_label: Label
 var pad_debug_label: Label
 var mp_name_edit: LineEdit
@@ -265,8 +278,8 @@ var lo_attach_title: Label
 var lo_attach_cat := "primary"
 var lo_attach_open := false
 var lo_current_cat := ""
-const LO_CATS := [["primary", "PRIMARY WEAPON"], ["secondary", "SECONDARY"], ["lethal", "LETHAL"], ["tactical", "TACTICAL"], ["special", "SPECIAL ABILITY (burn card)"], ["passive", "KIT 1"], ["passive2", "KIT 2"]]
-const LETHAL_INFO := {0: ["THROWING AXE", "x2 · hold RB, release to throw"], 1: ["FRAG GRENADE", "hold RB, release to throw"], 2: ["MOLOTOV", "fire pool · area denial · hold RB"], 3: ["ARC STAR", "sticks + 0.75s fuse tell · big blast"], 4: ["GRAVITY STAR", "pulls enemies in, then explodes"]}
+const LO_CATS := [["primary", "PRIMARY WEAPON"], ["secondary", "SECONDARY"], ["lethal", "LETHAL"], ["tactical", "TACTICAL"], ["passive", "KIT 1"], ["passive2", "KIT 2"]]
+const LETHAL_INFO := {0: ["THROWING AXE", "x2 · hold RB, release to throw"], 1: ["FRAG GRENADE", "hold RB, release to throw"], 2: ["MOLOTOV", "fire pool · area denial · hold RB"], 3: ["ARC STAR", "sticks + 0.75s fuse tell · big blast"], 4: ["GRAVITY STAR", "sticks, pulls enemies in, then expires (no explosion)"]}
 const TACTICAL_INFO := {0: ["CLOAK", "invisible · breaks Smart lock + AI sight"], 1: ["STIM", "heal + speed + FOV · LB"], 2: ["GRAPPLE HOOK", "zip to aim point · LB · 10s cooldown"], 3: ["SMOKE GRENADE", "blocks enemy sight · LB"], 4: ["PULSE BLADE", "sonar reveals enemies through walls · 25s"], 5: ["HOLO PILOT", "decoy pilot runs forward"], 6: ["PHASE SHIFT", "2s invulnerable + invisible"], 7: ["A-WALL", "energy wall: blocks enemy fire, amps your shots x1.5 · 25s"]}
 const PASSIVE_INFO := {0: ["SLIDE BOOSTERS", "much stronger slide boost"], 1: ["JUMP BOOSTERS", "higher jump + double jump"], 2: ["WALL HANGS", "hang 3s at wall-run end - jump/release drops"], 3: ["BOOSTER PACK", "double jump = forward boost, 5s recharge"]}
 const PASSIVE2_INFO := {0: ["POWER CELL", "tactical cooldown -25%"], 1: ["FAST REGEN", "health regen starts sooner + faster"], 2: ["KILL REPORT", "kills ping enemies on minimap"], 3: ["LOW PROFILE", "no minimap firing ping"]}
@@ -397,7 +410,7 @@ func _desc(parent: Container, text: String) -> Label:
 	var l := _make_label(text, 17, parent)
 	l.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.custom_minimum_size = Vector2(900, 0)
+	l.custom_minimum_size = Vector2(0, 0)
 	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return l
 
@@ -430,7 +443,7 @@ func _make_menu_item(text: String, parent: Container, primary := false) -> Butto
 	parent.add_child(b)
 	return b
 
-func _panel_box(name: String, scrollable := false) -> VBoxContainer:
+func _panel_box(name: String, scrollable := false, centered := false) -> VBoxContainer:
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 70)
@@ -445,7 +458,24 @@ func _panel_box(name: String, scrollable := false) -> VBoxContainer:
 		_style_scroll(scroll)
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		scroll.follow_focus = true  # pad/keyboard focus scrolls into view; touch drag + fat bar scroll
-		margin.add_child(scroll)
+		if centered:
+			# Settings (Logan): centered column ~62% of width, so rows
+			# don't stretch edge-to-edge and the fat scrollbar sits in
+			# a clear gutter, reachable and not under the value labels.
+			var hrow := HBoxContainer.new()
+			hrow.add_theme_constant_override("separation", 0)
+			margin.add_child(hrow)
+			for ratio in [0.19, 0.62, 0.19]:
+				var cell := Control.new()
+				cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				cell.size_flags_stretch_ratio = ratio
+				cell.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				hrow.add_child(cell)
+				if ratio > 0.5:
+					cell.add_child(scroll)
+					scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+		else:
+			margin.add_child(scroll)
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var pad := MarginContainer.new()  # keep rows clear of the fat scrollbar
 		pad.add_theme_constant_override("margin_right", 48)
@@ -457,6 +487,351 @@ func _panel_box(name: String, scrollable := false) -> VBoxContainer:
 	panels[name] = margin
 	return v
 
+# ---- Burn cards (menu side; main.gd owns deck/effects, all calls
+# guarded so the menu works before/without that API) ----
+func _gval(key: String):
+	return game.get(key) if game else null
+
+func _gint(key: String, def := 0) -> int:
+	var v = _gval(key)
+	return int(v) if v != null else def
+
+func _gstr(key: String) -> String:
+	var v = _gval(key)
+	return String(v) if v != null else ""
+
+func _burn_catalog():
+	if _burn_cat_script != null:
+		return _burn_cat_script
+	if ResourceLoader.exists("res://scripts/burn_cards.gd"):
+		_burn_cat_script = load("res://scripts/burn_cards.gd")
+	return _burn_cat_script
+
+func _burn_cards() -> Array:
+	var bc = _burn_catalog()
+	if bc == null:
+		return []
+	var cards = bc.get_script_constant_map().get("CARDS", [])
+	return cards if cards is Array else []
+
+func _burn_card(id: String) -> Dictionary:
+	var bc = _burn_catalog()
+	if bc != null and bc.has_method("by_id"):
+		var c = bc.call("by_id", id)
+		if c is Dictionary and not c.is_empty():
+			return c
+	for c in _burn_cards():
+		if c is Dictionary and String(c.get("id", "")) == id:
+			return c
+	return {}
+
+func _burn_name(id: String) -> String:
+	if id == "":
+		return "— EMPTY —"
+	var bc = _burn_catalog()
+	if bc != null and bc.has_method("display_name"):
+		var n := String(bc.call("display_name", id))
+		if n != "":
+			return n
+	var c := _burn_card(id)
+	if c.has("name"):
+		return String(c["name"])
+	return id.replace("_", " ").to_upper()
+
+func _burn_rare(id: String) -> bool:
+	var bc = _burn_catalog()
+	if bc != null and bc.has_method("is_rare"):
+		return bool(bc.call("is_rare", id))
+	return bool(_burn_card(id).get("rare", false))
+
+func _burn_deck() -> Dictionary:
+	if game == null:
+		return {}
+	var d = game.settings.get("burn_deck", {})
+	return d if d is Dictionary else {}
+
+func _burn_count(id: String) -> int:
+	if game and game.has_method("burn_count"):
+		return int(game.call("burn_count", id))
+	return int(_burn_deck().get(id, 0))
+
+func _burn_total() -> int:
+	if game and game.has_method("burn_total"):
+		return int(game.call("burn_total"))
+	var t := 0
+	for id in _burn_deck().keys():
+		t += maxi(0, int(_burn_deck()[id]))
+	return t
+
+func _burn_slots() -> Array:
+	var out := ["", "", ""]
+	if game:
+		var s = game.settings.get("burn_slots", [])
+		if s is Array:
+			for i in mini(3, s.size()):
+				out[i] = String(s[i]) if s[i] != null else ""
+	return out
+
+func _burn_level_info() -> Array:
+	var level := int(game.settings.get("level", 1)) if game else 1
+	var into := int(game.settings.get("xp", 0)) if game else 0
+	var need := 0
+	if game and game.has_method("level_progress"):
+		var p = game.call("level_progress")
+		if p is Array and p.size() >= 3:
+			into = int(p[0])
+			need = int(p[1])
+			level = int(p[2])
+	elif game and game.has_method("player_level"):
+		level = int(game.call("player_level"))
+	return [level, into, need]
+
+func _xp_bar(into: int, need: int) -> String:
+	var frac := 1.0 if need <= 0 else clampf(float(into) / float(need), 0.0, 1.0)
+	var filled := int(round(frac * 20.0))
+	return "█".repeat(filled) + "░".repeat(20 - filled)
+
+func _clear_box(box: Container) -> void:
+	for c in box.get_children():
+		box.remove_child(c)
+		c.queue_free()
+
+func _burn_btn(text: String, parent: Container, min_w := 0.0) -> Button:
+	var b := _style_loadout_btn(Button.new())
+	parent.add_child(b)
+	b.custom_minimum_size = Vector2(min_w, 52)
+	b.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	b.clip_text = true
+	b.add_theme_font_size_override("font_size", 18)
+	b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	b.text = text
+	return b
+
+func _keep_sel_focus() -> void:
+	if not panels.has(current_panel):
+		return
+	var s := sel
+	_refresh_focusables()
+	if not focusables.is_empty():
+		sel = clampi(s, 0, focusables.size() - 1)
+		_apply_selection()
+
+# Spawn picker row, shared by PLAY (first spawn) and the death
+# loadout screen. Tapping a card sets the pending burn for the
+# next spawn via main.gd; NO CARD clears it.
+func _build_burn_picker() -> VBoxContainer:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	var label := _make_label("", 18, box)
+	label.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	box.add_child(row)
+	burn_pickers.append({"label": label, "row": row})
+	return box
+
+func _refresh_burn_pickers() -> void:
+	if burn_pickers.is_empty() or game == null:
+		return
+	var burned := _gint("burn_burned", 0)
+	var choices = _gval("burn_select_choices")
+	var choice_ids: Array = choices if choices is Array else []
+	for p in burn_pickers:
+		var label: Label = p["label"]
+		var row: HBoxContainer = p["row"]
+		_clear_box(row)
+		if not choice_ids.is_empty():
+			label.text = "SELECT A BURN CARD — pick 1 of 3 for this life"
+			for cid in choice_ids:
+				var id := String(cid)
+				var b := _burn_btn(_burn_name(id), row)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				b.disabled = burned >= 3
+				if _burn_rare(id):
+					b.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
+				b.pressed.connect(func() -> void: _burn_pick_choice(id))
+		else:
+			label.text = "BURN A CARD  (%d/3 used this match)%s" % [burned, ("  ·  " + burn_pending_msg) if burn_pending_msg != "" else ""]
+			for sid_v in _burn_slots():
+				var sid := String(sid_v)
+				var cnt := _burn_count(sid) if sid != "" else 0
+				var b := _burn_btn(("%s  x%d" % [_burn_name(sid), cnt]) if sid != "" else "— EMPTY SLOT —", row)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				b.disabled = sid == "" or cnt <= 0 or burned >= 3
+				if sid != "" and _burn_rare(sid):
+					b.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
+				b.pressed.connect(func() -> void: _burn_pick(sid))
+		var nb := _burn_btn("NO CARD", row)
+		nb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nb.pressed.connect(func() -> void: _burn_pick_none())
+
+func _refresh_burn_pickers_deferred() -> void:
+	_refresh_burn_pickers()
+	if current_panel in ["play", "loadout"]:
+		_keep_sel_focus()
+
+func _burn_pick(id: String) -> void:
+	var ok := false
+	if game and game.has_method("burn_pick"):
+		ok = bool(game.call("burn_pick", id))
+	burn_pending_msg = ("Burning %s next spawn" % _burn_name(id)) if ok else ("Couldn't burn %s" % _burn_name(id))
+	_refresh_burn_pickers()
+	_keep_sel_focus()
+
+func _burn_pick_choice(id: String) -> void:
+	var ok := false
+	if game and game.has_method("burn_pick_choice"):
+		ok = bool(game.call("burn_pick_choice", id))
+	burn_pending_msg = ("Burning %s next spawn" % _burn_name(id)) if ok else ("Couldn't burn %s" % _burn_name(id))
+	_refresh_burn_pickers()
+	_keep_sel_focus()
+
+func _burn_pick_none() -> void:
+	if game and game.has_method("burn_pick_none"):
+		game.call("burn_pick_none")
+	burn_pending_msg = "No card next spawn"
+	_refresh_burn_pickers()
+	_keep_sel_focus()
+
+func _burn_assign(id: String) -> void:
+	if game and game.has_method("burn_set_slot"):
+		game.call("burn_set_slot", burn_sel_slot, id)
+	elif game:
+		var slots := _burn_slots()
+		slots[burn_sel_slot] = id
+		game.settings["burn_slots"] = slots
+		game.save_settings()
+	burn_status_msg = "%s → Slot %d" % [_burn_name(id), burn_sel_slot + 1]
+	refresh_burncards()
+	_keep_sel_focus()
+
+func _burn_sell(id: String) -> void:
+	var price := 400 if _burn_rare(id) else 100
+	var ok := false
+	if game and game.has_method("burn_sell"):
+		ok = bool(game.call("burn_sell", id))
+	elif game and _burn_count(id) > 0:
+		var deck := _burn_deck().duplicate()
+		deck[id] = int(deck.get(id, 0)) - 1
+		if int(deck[id]) <= 0:
+			deck.erase(id)
+		game.settings["burn_deck"] = deck
+		game.settings["credits"] = int(game.settings.get("credits", 0)) + price
+		game.save_settings()
+		ok = true
+	burn_status_msg = ("Sold %s (+%d cr)" % [_burn_name(id), price]) if ok else ("Couldn't sell %s" % _burn_name(id))
+	refresh_burncards()
+	_keep_sel_focus()
+
+func _burn_buy(kind: String) -> void:
+	if game == null or not game.has_method("burn_buy_pack"):
+		burn_status_msg = "Packs aren't available yet."
+	else:
+		var got = game.call("burn_buy_pack", kind)
+		if got is Array and not got.is_empty():
+			var names: Array = []
+			for id in got:
+				names.append(_burn_name(String(id)))
+			burn_status_msg = "Pack opened: " + ", ".join(PackedStringArray(names))
+		else:
+			burn_status_msg = "Couldn't buy pack — need %d credits and deck space (46 max)." % (500 if kind == "standard" else 2500)
+	refresh_burncards()
+	_keep_sel_focus()
+
+func _burn_deck_row(id: String, card: Dictionary) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	burn_deck_box.add_child(row)
+	var rare := bool(card.get("rare", false)) if not card.is_empty() else _burn_rare(id)
+	var desc := String(card.get("desc", ""))
+	var l := _make_label("%s  x%d%s%s" % [_burn_name(id), _burn_count(id), "  ★ RARE" if rare else "", ("\n" + desc) if desc != "" else ""], 19, row)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.custom_minimum_size = Vector2(0, 56)
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	if rare:
+		l.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
+	var slot_b := _burn_btn("SLOT %d" % (burn_sel_slot + 1), row, 110)
+	slot_b.pressed.connect(func() -> void: _burn_assign(id))
+	var sell_b := _burn_btn("SELL %d" % (200 if rare else 50), row, 120)
+	sell_b.pressed.connect(func() -> void: _burn_sell(id))
+
+func refresh_burncards() -> void:
+	if burn_header_label == null or game == null:
+		return
+	var info := _burn_level_info()
+	var burned := _gint("burn_burned", 0)
+	var active := _gstr("burn_active")
+	burn_header_label.text = "LEVEL %d   [%s]  %d/%d XP\nCredits %d   ·   Deck %d/46   ·   Burns left this match: %d/3%s" % [int(info[0]), _xp_bar(int(info[1]), int(info[2])), int(info[1]), int(info[2]), int(game.settings.get("credits", 0)), _burn_total(), maxi(0, 3 - burned), ("   ·   Active: " + _burn_name(active)) if active != "" else ""]
+	if burn_pack_label:
+		burn_pack_label.text = burn_status_msg
+	_clear_box(burn_slots_box)
+	var slots := _burn_slots()
+	for i in 3:
+		var sid := String(slots[i])
+		var b := _burn_btn("SLOT %d\n%s%s" % [i + 1, "▸ " if burn_sel_slot == i else "", _burn_name(sid) + (("  x%d" % _burn_count(sid)) if sid != "" else "")], burn_slots_box)
+		b.custom_minimum_size = Vector2(0, 72)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if burn_sel_slot == i:
+			b.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
+		elif sid != "" and _burn_rare(sid):
+			b.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
+		var idx := i
+		b.pressed.connect(func() -> void:
+			burn_sel_slot = idx
+			refresh_burncards()
+			_keep_sel_focus())
+	_clear_box(burn_deck_box)
+	var cards := _burn_cards()
+	if cards.is_empty():
+		var deck := _burn_deck()
+		var any_owned := false
+		for id in deck.keys():
+			if int(deck[id]) > 0:
+				any_owned = true
+				_burn_deck_row(String(id), {})
+		if not any_owned:
+			var empty_l := _make_label("No burn cards yet — earn them from matches and level-ups, or buy a pack above.", 18, burn_deck_box)
+			empty_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		return
+	var cats: Array = []
+	for c in cards:
+		if c is Dictionary:
+			var cat := String(c.get("cat", "other"))
+			if cat not in cats:
+				cats.append(cat)
+	var seen := {}
+	for cat in cats:
+		var owned_rows: Array = []
+		var unowned := 0
+		for c in cards:
+			if c is Dictionary and String(c.get("cat", "other")) == cat:
+				seen[String(c.get("id", ""))] = true
+				if _burn_count(String(c.get("id", ""))) > 0:
+					owned_rows.append(c)
+				else:
+					unowned += 1
+		var h := _make_label(String(cat).replace("_", " ").to_upper(), 22, burn_deck_box)
+		h.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
+		for c in owned_rows:
+			_burn_deck_row(String(c.get("id", "")), c)
+		if owned_rows.is_empty():
+			var none_l := _make_label("  none owned yet", 17, burn_deck_box)
+			none_l.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
+		if unowned > 0:
+			var un_l := _make_label("  +%d not owned yet" % unowned, 17, burn_deck_box)
+			un_l.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
+	var extra: Array = []
+	for id in _burn_deck().keys():
+		if not seen.has(String(id)) and int(_burn_deck()[id]) > 0:
+			extra.append(String(id))
+	if not extra.is_empty():
+		var eh := _make_label("OTHER", 22, burn_deck_box)
+		eh.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
+		for id in extra:
+			_burn_deck_row(id, {})
 func _build() -> void:
 	root = Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -521,6 +896,7 @@ func _build() -> void:
 		skin_btn.text = "SKIN:  " + PILOT_INFO[cur][0] + "  >"
 		_reset_menu_animation())
 	_make_menu_item("LOADOUT", left).pressed.connect(func() -> void: back_target = "main"; show_panel("loadout"))
+	_make_menu_item("BURN CARDS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("burncards"))
 	_make_menu_item("PROFILE", left).pressed.connect(func() -> void: back_target = "main"; show_panel("profile"))
 	_make_menu_item("SETTINGS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("settings"))
 	_make_menu_item("CONTROLS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("controls"))
@@ -627,6 +1003,7 @@ func _build() -> void:
 		game.settings["difficulty"] = cur
 		game.save_settings()
 		_refresh_play_panel())
+	play_left.add_child(_build_burn_picker())
 	var play_spacer2 := Control.new()
 	play_spacer2.custom_minimum_size = Vector2(1, 22)
 	play_left.add_child(play_spacer2)
@@ -702,10 +1079,11 @@ func _build() -> void:
 	lo_cat_view.add_theme_constant_override("separation", 6)
 	lo.add_child(lo_cat_view)
 	_make_label("Select a slot.  Y = attachments for the highlighted gun.  B = back.", 15, lo_cat_view)
+	lo_cat_view.add_child(_build_burn_picker())
 	for cat in LO_CATS:
 		var cb := _style_loadout_btn(Button.new())
 		lo_cat_view.add_child(cb)
-		cb.custom_minimum_size = Vector2(760, 72)
+		cb.custom_minimum_size = Vector2(760, 60)
 		cb.add_theme_font_size_override("font_size", 21)
 		lo_cat_buttons[cat[0]] = cb
 		var cat_key: String = cat[0]
@@ -714,13 +1092,13 @@ func _build() -> void:
 	respawn_btn.text = "▶  RESPAWN  (with this loadout)"
 	respawn_btn.visible = false
 	lo_cat_view.add_child(respawn_btn)
-	respawn_btn.custom_minimum_size = Vector2(760, 64)
+	respawn_btn.custom_minimum_size = Vector2(760, 56)
 	respawn_btn.add_theme_font_size_override("font_size", 22)
 	respawn_btn.pressed.connect(func() -> void: game.finish_respawn())
 	var lo_back := _style_loadout_btn(Button.new())
 	lo_back.text = "← BACK"
 	lo_cat_view.add_child(lo_back)
-	lo_back.custom_minimum_size = Vector2(220, 64)
+	lo_back.custom_minimum_size = Vector2(220, 56)
 	lo_back.add_theme_font_size_override("font_size", 20)
 	lo_back.pressed.connect(func() -> void: _go_back())
 	# Item view (filled per category)
@@ -760,6 +1138,37 @@ func _build() -> void:
 	lo_attach_back.custom_minimum_size = Vector2(220, 64)
 	lo_attach_back.add_theme_font_size_override("font_size", 20)
 	lo_attach_back.pressed.connect(func() -> void: _go_back())
+
+	# ---- Burn cards: deck, 3 slots, packs (scrollable, centered
+	# like Settings). Specials are burn cards now, not loadout. ----
+	var bcv := _panel_box("burncards", true, true)
+	_make_label("BURN CARDS", 44, bcv)
+	burn_header_label = _make_label("", 21, bcv)
+	burn_header_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_desc(bcv, "Slot 3 cards, then pick 1 before each spawn (max 3 burns per match). A burned card lasts one life, then it's gone. Tap a slot to select it, then tap SLOT on a card below to assign it. Rare cards are yellow and sell for 200 cr (common 50 cr).")
+	burn_slots_box = HBoxContainer.new()
+	burn_slots_box.add_theme_constant_override("separation", 12)
+	bcv.add_child(burn_slots_box)
+	var pack_row := HBoxContainer.new()
+	pack_row.add_theme_constant_override("separation", 12)
+	bcv.add_child(pack_row)
+	var std_b := _burn_btn("STANDARD PACK\n6 cards · 500 cr", pack_row)
+	std_b.custom_minimum_size = Vector2(0, 72)
+	std_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	std_b.pressed.connect(func() -> void: _burn_buy("standard"))
+	var prem_b := _burn_btn("PREMIUM PACK\n4 rares · 2500 cr", pack_row)
+	prem_b.custom_minimum_size = Vector2(0, 72)
+	prem_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	prem_b.pressed.connect(func() -> void: _burn_buy("premium"))
+	burn_pack_label = _make_label("", 19, bcv)
+	burn_pack_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	burn_pack_label.add_theme_color_override("font_color", Color(0.35, 0.9, 1.0))
+	burn_deck_box = VBoxContainer.new()
+	burn_deck_box.add_theme_constant_override("separation", 8)
+	bcv.add_child(burn_deck_box)
+	var bc_back := _make_button("Back", bcv)
+	bc_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	bc_back.pressed.connect(func() -> void: show_panel(back_target))
 
 	# ---- Multiplayer: EOS online lobbies + LAN/IP fallback ----
 	var mpv := _panel_box("multiplayer", true)
@@ -919,7 +1328,7 @@ func _build() -> void:
 	profile_email_edit.placeholder_text = "you@example.com"
 	profile_email_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_EMAIL_ADDRESS
 	prof.add_child(profile_email_edit)
-	_make_label("Saved on this device only — no account server yet, so this does not back up or recover your profile online.", 17, prof)
+	_make_label("Email is just a label here — recovery is below: Epic account link (online build) or a recovery code you email to yourself.", 17, prof)
 	var prof_save := _make_button("Save profile", prof)
 	prof_save.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	prof_save.pressed.connect(func() -> void:
@@ -929,7 +1338,42 @@ func _build() -> void:
 		_refresh_profile())
 	profile_gauntlet_label = _make_label("", 21, prof)
 	profile_gauntlet_label.add_theme_color_override("font_color", Color(0.85, 0.9, 0.95))
+	profile_player_lb_label = _make_label("", 21, prof)
+	profile_player_lb_label.add_theme_color_override("font_color", Color(0.85, 0.9, 0.95))
 	profile_stats_label = _make_label("", 22, prof)
+	_make_label("ACCOUNT RECOVERY", 30, prof)
+	_make_label("Link an Epic account (sign in with your email) so a new phone can recover this pilot: leaderboards, achievements and cloud profile. Or copy a recovery code and email it to yourself — anyone with the code can import your profile, treat it like a password.", 17, prof)
+	profile_account_label = _make_label("", 19, prof)
+	profile_account_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	profile_account_label.custom_minimum_size = Vector2(900, 0)
+	var acc_row := HBoxContainer.new()
+	acc_row.add_theme_constant_override("separation", 12)
+	prof.add_child(acc_row)
+	_make_button("LINK EPIC ACCOUNT", acc_row).pressed.connect(func() -> void: _account_action("link"))
+	_make_button("SIGN IN WITH EPIC", acc_row).pressed.connect(func() -> void: _account_action("signin"))
+	var acc_row2 := HBoxContainer.new()
+	acc_row2.add_theme_constant_override("separation", 12)
+	prof.add_child(acc_row2)
+	_make_button("CLOUD BACKUP", acc_row2).pressed.connect(func() -> void: _account_action("backup"))
+	_make_button("CLOUD RESTORE", acc_row2).pressed.connect(func() -> void: _account_action("restore"))
+	_make_button("COPY RECOVERY CODE", acc_row2).pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(game.profile_export_code())
+		profile_account_label.text = "Recovery code copied — email it to yourself somewhere safe. It restores name, level/XP, credits, burn deck, achievements and Gauntlet PB.")
+	profile_code_edit = LineEdit.new()
+	profile_code_edit.custom_minimum_size = Vector2(900, 64)
+	profile_code_edit.add_theme_font_size_override("font_size", 20)
+	profile_code_edit.placeholder_text = "Paste recovery code (FP1.…)"
+	prof.add_child(profile_code_edit)
+	var acc_row3 := HBoxContainer.new()
+	acc_row3.add_theme_constant_override("separation", 12)
+	prof.add_child(acc_row3)
+	_make_button("PASTE CODE", acc_row3).pressed.connect(func() -> void:
+		profile_code_edit.text = DisplayServer.clipboard_get().strip_edges())
+	_make_button("IMPORT CODE", acc_row3).pressed.connect(func() -> void:
+		profile_account_label.text = game.profile_import_code(profile_code_edit.text)
+		_refresh_profile())
+	profile_ach_label = _make_label("", 20, prof)
+	profile_ach_label.add_theme_color_override("font_color", Color(0.95, 0.88, 0.6))
 	var prof_back := _make_button("Back", prof)
 	prof_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	prof_back.pressed.connect(func() -> void: show_panel(back_target))
@@ -943,7 +1387,7 @@ func _build() -> void:
 	_make_button("Quit to Menu", pause).pressed.connect(func() -> void: game.quit_to_menu())
 
 	# ---- Settings ----
-	var setv := _panel_box("settings", true)
+	var setv := _panel_box("settings", true, true)
 	_make_label("SETTINGS", 44, setv)
 	_add_slider(setv, "touch_sens", "Touch look sensitivity", 0.3, 2.5, 0.05, "How fast your view turns when you drag on the screen. Higher = faster.")
 	_add_slider(setv, "pad_sens", "Controller look sensitivity", 0.3, 2.5, 0.05, "How fast your view turns with the controller right stick. Higher = faster.")
@@ -998,7 +1442,8 @@ func _build() -> void:
 	_desc(setv, "Master switch for aim help. Off means no help at any strength above.")
 	ads_hold_check = CheckBox.new()
 	ads_hold_check.text = "Hold to ADS (touch button; off = toggle)"
-	ads_hold_check.custom_minimum_size = Vector2(640, 64)
+	ads_hold_check.custom_minimum_size = Vector2(0, 64)
+	ads_hold_check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ads_hold_check.add_theme_font_size_override("font_size", 24)
 	ads_hold_check.toggled.connect(func(on: bool) -> void:
 		game.settings["ads_hold"] = on
@@ -1008,7 +1453,8 @@ func _build() -> void:
 	_desc(setv, "On: aim only while you hold the ADS button. Off: tap ADS once to aim, tap again to stop.")
 	slide_release_jump_check = CheckBox.new()
 	slide_release_jump_check.text = "Jump when releasing slide button"
-	slide_release_jump_check.custom_minimum_size = Vector2(560, 64)
+	slide_release_jump_check.custom_minimum_size = Vector2(0, 64)
+	slide_release_jump_check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	slide_release_jump_check.add_theme_font_size_override("font_size", 24)
 	slide_release_jump_check.toggled.connect(func(on: bool) -> void:
 		game.settings["slide_release_jump"] = on
@@ -1017,7 +1463,8 @@ func _build() -> void:
 	_desc(setv, "Letting go of crouch during a slide makes you jump, for slide-hopping. Off: releasing just stands you up.")
 	flick_strafe_check = CheckBox.new()
 	flick_strafe_check.text = "Stick-flick air redirect (tap-strafe)"
-	flick_strafe_check.custom_minimum_size = Vector2(640, 64)
+	flick_strafe_check.custom_minimum_size = Vector2(0, 64)
+	flick_strafe_check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	flick_strafe_check.add_theme_font_size_override("font_size", 24)
 	flick_strafe_check.toggled.connect(func(on: bool) -> void:
 		game.settings["flick_strafe_on"] = on
@@ -1066,7 +1513,8 @@ func _build() -> void:
 	for spec in [["touch_look_accel", "Touch look acceleration", "Fast screen drags turn extra fast, slow drags stay precise for aiming."], ["gyro_invert", "Invert gyro", "Flips the tilt direction for gyro aim."], ["speed_lines_on", "Speed lines", "Streaks at the screen edges when you move very fast."], ["haptics_on", "Haptics (vibration)", "Vibration for hits, landings, slides and other feedback."], ["wall_assist", "Wall-run attach assist", "Makes wall-runs start more easily when you touch a wall in mid-air."], ["slide_assist", "Slide assist (lower speed gate)", "Lets you start a slide at a slower speed than normal."], ["crouch_toggle", "Crouch toggle (off = hold)", "Tap crouch once to stay crouched, tap again to stand. Off: crouch only while held."], ["tech_button_on", "Contextual TECH touch button", "Shows one extra touch button that does the right move for the moment (wall-kick, air jump, slide)."], ["fire_on_ads", "Fire on ADS (holding touch ADS also fires)", "Holding the touch ADS button also shoots. Touch only; it does nothing with a controller."]]:
 		var chk := CheckBox.new()
 		chk.text = spec[1]
-		chk.custom_minimum_size = Vector2(640, 64)
+		chk.custom_minimum_size = Vector2(0, 64)
+		chk.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		chk.add_theme_font_size_override("font_size", 24)
 		chk.set_pressed_no_signal(bool(game.settings.get(spec[0], false)))
 		var k: String = spec[0]
@@ -1096,10 +1544,11 @@ func _build() -> void:
 	_add_slider(setv, "touch_preset", "Touch preset 0=Default 1=Claw 2=Thumbs 3=Compact", 0.0, 3.0, 1.0, "Layout presets. Your custom layout is kept until you apply one in Edit buttons.")
 	_add_slider(setv, "sens_fire_mult", "Sensitivity while firing", 0.4, 1.4, 0.05, "Look speed multiplier while shooting.")
 	_add_slider(setv, "sens_vert_mult", "Vertical sensitivity", 0.4, 1.4, 0.05, "Up/down look compared to left/right.")
-	for spec2 in [["dyn_scale_on", "Dynamic render scaling (opt-in, sharpness only)", "Lowers internal sharpness to hold FPS. Screen size, aspect and HUD never change."], ["watchdog_on", "Frame-time watchdog", "Auto steps quality down if frame times spike. Never steps up mid-match."], ["announcer_on", "Announcer voice (real human, CC0 Kenney)", "Real recorded announcer lines for objectives, wins and warnings."], ["subtitles_on", "Announcer subtitles", "Shows announcer lines as text."], ["sound_icons_on", "Gunfire direction icons", "Shows direction + distance of enemy gunfire."], ["burn_card_armed", "Arm burn card (special ready at spawn)", "Uses a burn card so your special starts ready instead of on cooldown."], ["bot_backfill", "Bot backfill in multiplayer", "Crimson AI bots fill empty slots (host simulates)."], ["mixtape_on", "Mixtape auto-advance (host)", "After a match, host auto-advances to next mode/map."]]:
+	for spec2 in [["dyn_scale_on", "Dynamic render scaling (opt-in, sharpness only)", "Lowers internal sharpness to hold FPS. Screen size, aspect and HUD never change."], ["watchdog_on", "Frame-time watchdog", "Auto steps quality down if frame times spike. Never steps up mid-match."], ["announcer_on", "Announcer voice (real human, CC0 Kenney)", "Real recorded announcer lines for objectives, wins and warnings."], ["subtitles_on", "Announcer subtitles", "Shows announcer lines as text."], ["sound_icons_on", "Gunfire direction icons", "Shows direction + distance of enemy gunfire."], ["bot_backfill", "Bot backfill in multiplayer", "Crimson AI bots fill empty slots (host simulates)."], ["mixtape_on", "Mixtape auto-advance (host)", "After a match, host auto-advances to next mode/map."]]:
 		var chk2 := CheckBox.new()
 		chk2.text = spec2[1]
-		chk2.custom_minimum_size = Vector2(640, 64)
+		chk2.custom_minimum_size = Vector2(0, 64)
+		chk2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		chk2.add_theme_font_size_override("font_size", 24)
 		chk2.set_pressed_no_signal(bool(game.settings.get(spec2[0], false)))
 		var k2: String = spec2[0]
@@ -1109,7 +1558,8 @@ func _build() -> void:
 			game.save_settings())
 		setv.add_child(chk2)
 		_desc(setv, spec2[2])
-	_make_label("What's that? — every setting above has a plain-English description under it. Burn cards: earn them from level-ups/matches, arm one to start with your special ready. A-Wall blocks enemy fire and amps your shots through it.", 18, setv)
+	var whats_label := _make_label("What's that? — every setting above has a plain-English description under it. Burn cards live in BURN CARDS on the main menu: slot 3, pick one before each spawn, and it lasts one life. The Smart Pistol / HMG / Shield specials only come from their burn cards. A-Wall blocks enemy fire and amps your shots through it.", 18, setv)
+	whats_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_make_button("Back", setv).pressed.connect(func() -> void: show_panel(back_target))
 
 	# ---- Controls ----
@@ -1170,8 +1620,6 @@ func _lo_item_name(cat: String, idx: int) -> String:
 			return LETHAL_INFO[idx][0]
 		"tactical":
 			return TACTICAL_INFO[idx][0]
-		"special":
-			return SPECIAL_INFO[idx][0]
 		"passive":
 			return PASSIVE_INFO[idx][0]
 		"passive2":
@@ -1196,8 +1644,6 @@ func _open_loadout_category(cat: String) -> void:
 			items = [0, 1, 2, 3, 4]
 		"tactical":
 			items = [0, 1, 2, 3, 4, 5, 6, 7]
-		"special":
-			items = [0, 1, 2]  # Smart Pistol / M2 HMG / ballistic shield
 		"passive":
 			items = [0, 1, 2, 3]
 		"passive2":
@@ -1207,7 +1653,7 @@ func _open_loadout_category(cat: String) -> void:
 	for cat_def in LO_CATS:
 		if cat_def[0] == cat:
 			lo_item_title.text = cat_def[1]
-	var icons := {"lethal": ["axe", "frag", "molotov", "arc", "gravity"], "tactical": ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "passive2": ["stim", "cloak", "pulse", "smoke"], "pilot": ["cloak", "stim", "grapple", "cloak"]}
+	var icons := {"lethal": ["axe", "frag", "molotov", "arc", "gravity"], "tactical": ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "passive2": ["stim", "cloak", "pulse", "smoke"], "pilot": ["cloak", "stim", "grapple", "cloak"]}
 	if cat in ["primary", "secondary"]:
 		var abtn := _style_loadout_btn(Button.new())
 		lo_items_box.add_child(abtn)
@@ -1316,10 +1762,13 @@ func refresh_loadout() -> void:
 			var cb2 := lo_cat_buttons[cat] as Button
 			cb2.text = "%s\n%s" % [cat_def[1], _lo_item_name(cat, _lo_selected(cat))]
 			var sel2 := _lo_selected(cat)
-			var cat_icons := {"lethal": ["axe", "frag", "molotov", "arc", "gravity"], "tactical": ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "passive2": ["stim", "cloak", "pulse", "smoke"], "pilot": ["cloak", "stim", "grapple"]}
+			var cat_icons := {"lethal": ["axe", "frag", "molotov", "arc", "gravity"], "tactical": ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "passive2": ["stim", "cloak", "pulse", "smoke"], "pilot": ["cloak", "stim", "grapple"]}
 			cb2.icon = _weapon_silhouette(sel2) if cat in ["primary", "secondary"] else _item_icon(cat_icons[cat][sel2])
 			cb2.expand_icon = false
 			cb2.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_refresh_burn_pickers()
+	if current_panel == "loadout":
+		_keep_sel_focus()
 	if lo_current_cat == "":
 		return
 	var sel_idx := _lo_selected(lo_current_cat)
@@ -1330,8 +1779,6 @@ func refresh_loadout() -> void:
 				info = LETHAL_INFO[idx]
 			"tactical":
 				info = TACTICAL_INFO[idx]
-			"special":
-				info = SPECIAL_INFO[idx]
 			"passive":
 				info = PASSIVE_INFO[idx]
 			"passive2":
@@ -1351,12 +1798,14 @@ func _add_slider(parent: Container, key: String, label: String, mn: float, mx: f
 	row.add_theme_constant_override("separation", 16)
 	parent.add_child(row)
 	var l := _make_label(label, 24, row)
-	l.custom_minimum_size = Vector2(360, 64)
+	l.custom_minimum_size = Vector2(290, 64)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	var s := HSlider.new()
 	s.min_value = mn
 	s.max_value = mx
 	s.step = step
-	s.custom_minimum_size = Vector2(320, 64)
+	s.custom_minimum_size = Vector2(220, 64)
 	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(s)
 	var val := _make_label("", 24, row)
@@ -1417,7 +1866,7 @@ func refresh_controls() -> void:
 			"sprint": "Sprint button for Hold/Toggle sprint modes. Auto mode sprints by pushing forward.",
 			"melee": "Melee attack up close.",
 			"interact": "Use / interact, like mounting the HMG.",
-			"special": "Use your special ability (Smart Pistol, M2 HMG or shield) when it's charged.",
+			"special": "Use your burn-card special (Smart/HMG/Shield card) when burned.",
 			"anti_titan": "Second special / anti-Titan slot.",
 			"scoreboard": "Hold to see the scoreboard.",
 			"pause": "Open the pause menu.",
@@ -1432,13 +1881,40 @@ func refresh_controls() -> void:
 func _refresh_gauntlet_btn() -> void:
 	if gauntlet_btn == null:
 		return
-	var best := float(game.settings.get("gauntlet_best", 0.0))
+	var best := float(game.settings.get("gauntlet_best_v3", 0.0))
 	gauntlet_btn.text = "GAUNTLET (time trial)" + ("   PB %.2fs" % best if best > 0.0 else "")
 
 func _profile_leaderboard_async() -> void:
 	var txt: String = await game.fetch_gauntlet_leaderboard()
 	if is_inside_tree() and profile_gauntlet_label:
 		profile_gauntlet_label.text = "\n" + game.gauntlet_pb_summary() + "\n" + txt
+
+func _player_leaderboard_async() -> void:
+	if game == null or not game.has_method("fetch_player_leaderboard"):
+		if profile_player_lb_label:
+			profile_player_lb_label.text = "\nPLAYER LEADERBOARD (level / XP)\n(unavailable offline)"
+		return
+	var txt := String(await game.fetch_player_leaderboard(false))
+	if is_inside_tree() and profile_player_lb_label and txt != "":
+		profile_player_lb_label.text = "\nPLAYER LEADERBOARD (level / XP)\n" + txt
+func _account_action(kind: String) -> void:
+	if profile_account_label:
+		profile_account_label.text = "Working… (Epic sign-in opens your browser)"
+	var msg := ""
+	match kind:
+		"link":
+			msg = await game.account_link_epic()
+		"signin":
+			msg = await game.account_sign_in_epic()
+		"backup":
+			msg = await game.account_backup_cloud()
+		"restore":
+			msg = await game.account_restore_cloud()
+	if profile_account_label:
+		profile_account_label.text = msg
+	_refresh_profile()
+	if profile_account_label and msg != "":
+		profile_account_label.text = msg
 
 func _refresh_profile() -> void:
 	if profile_name_edit == null:
@@ -1462,13 +1938,25 @@ func _refresh_profile() -> void:
 		txt += "\n  (no kills yet)"
 	for r in rows:
 		txt += "\n  %s — %d" % [game.profile_weapon_name(String(r[0])), int(r[1])]
-	txt += "\n\nLevel %d · XP %d · Credits %d\nBurn cards: Smart x%d · HMG x%d · Shield x%d\nCalling card #%d · Camo #%d" % [int(game.settings.get("level",1)), int(game.settings.get("xp",0)), int(game.settings.get("credits",0)), int(game.settings.get("cards_smart",0)), int(game.settings.get("cards_hmg",0)), int(game.settings.get("cards_shield",0)), int(game.settings.get("calling_card",0)), int(game.settings.get("camo",0))]
+	var lvl := _burn_level_info()
+	var slot_txt := ""
+	for sid_v in _burn_slots():
+		slot_txt += ((" / " if slot_txt != "" else "") + _burn_name(String(sid_v)))
+	txt += "\n\nLevel %d  [%s] %d/%d XP · Credits %d\nBurn deck: %d/46 cards · Slots: %s\nCalling card #%d · Camo #%d" % [int(lvl[0]), _xp_bar(int(lvl[1]), int(lvl[2])), int(lvl[1]), int(lvl[2]), int(game.settings.get("credits", 0)), _burn_total(), slot_txt, int(game.settings.get("calling_card", 0)), int(game.settings.get("camo", 0))]
 	profile_stats_label.text = txt
+	if profile_ach_label:
+		profile_ach_label.text = "\n" + game.achievements_summary()
+	if profile_account_label and profile_account_label.text == "":
+		profile_account_label.text = "Epic account: LINKED — sign in with Epic on a new phone to recover." if bool(game.settings.get("epic_linked", false)) else "Epic account: not linked yet."
 	_refresh_gauntlet_btn()
 	if profile_gauntlet_label:
 		var cached := String(game.settings.get("gauntlet_lb_cache", ""))
 		profile_gauntlet_label.text = "\n" + game.gauntlet_pb_summary() + "\n" + (cached if cached != "" else "GLOBAL LEADERBOARD\nLoading…")
 		_profile_leaderboard_async()
+	if profile_player_lb_label:
+		var plb_cached := _gstr("player_lb_text")
+		profile_player_lb_label.text = "\nPLAYER LEADERBOARD (level / XP)\n" + (plb_cached if plb_cached != "" else "Loading…")
+		_player_leaderboard_async()
 	var sc := profile_stats_label.get_parent().get_parent()
 	if sc is ScrollContainer:
 		(sc as ScrollContainer).scroll_vertical = 0
@@ -1701,6 +2189,7 @@ func _refresh_play_panel() -> void:
 	if play_preview_name:
 		play_preview_name.text = game.MAP_NAMES[map_id]
 		play_preview_desc.text = MAP_DESCRIPTIONS[map_id] + "  (live preview)"
+	_refresh_burn_pickers_deferred.call_deferred()
 
 func show_panel(name: String) -> void:
 	visible = true
@@ -1748,6 +2237,8 @@ func show_panel(name: String) -> void:
 		refresh_controls()
 	if name == "profile":
 		_refresh_profile()
+	if name == "burncards":
+		refresh_burncards()
 	if name == "lobby":
 		refresh_lobby()
 	if name == "multiplayer":
@@ -1763,6 +2254,10 @@ func show_panel(name: String) -> void:
 		mp_nearby_updated()
 		mp_joining_changed(bool(game.mp_is_joining()))
 	_refresh_focusables()
+	if name in ["settings", "burncards"]:  # open at top, title visible (focus-follow would scroll past it)
+		for sc in panels[name].find_children("*", "ScrollContainer", true, false):
+			(sc as ScrollContainer).set_deferred("scroll_vertical", 0)
+			break
 
 func _refresh_focusables() -> void:
 	# Collect navigable (visible) controls, select first for controller
@@ -1876,7 +2371,7 @@ func _go_back() -> void:
 	elif current_panel == "lobby":
 		game.mp_leave_lobby()
 		show_panel("multiplayer")
-	elif current_panel in ["settings", "controls", "loadout", "multiplayer", "profile", "play"]:
+	elif current_panel in ["settings", "controls", "loadout", "multiplayer", "profile", "play", "burncards"]:
 		show_panel(back_target)
 	elif current_panel == "pause":
 		game.resume_game()

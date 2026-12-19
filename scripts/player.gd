@@ -42,7 +42,7 @@ var weapons := [
 	{"name": "LMG", "damage": 17.0, "rate": 0.085, "mag": 100, "reserve": 300, "auto": true, "spread": 0.024, "reload": 3.6, "zoom": 1.25, "kick": 0.011, "range": 26.0},
 	{"name": "Revolver", "damage": 50.0, "rate": 0.36, "mag": 5, "reserve": 60, "auto": false, "spread": 0.006, "reload": 2.6, "zoom": 1.3, "kick": 0.028, "range": 22.0},
 	{"name": "Shotgun", "damage": 20.0, "rate": 0.9, "mag": 6, "reserve": 48, "auto": false, "spread": 0.085, "reload": 3.2, "zoom": 1.2, "kick": 0.045, "range": 10.0},
-	{"name": "Smart Pistol", "damage": 38.0, "rate": 0.3, "mag": 12, "reserve": 12, "auto": true, "spread": 0.004, "reload": 1.2, "zoom": 1.2, "kick": 0.008, "range": 38.0},
+	{"name": "Smart Pistol", "damage": 38.0, "rate": 0.3, "mag": 12, "reserve": 12, "auto": false, "spread": 0.004, "reload": 1.2, "zoom": 1.2, "kick": 0.008, "range": 38.0},
 	{"name": "Double-Barrel Sniper", "damage": 150.0, "rate": 0.6, "mag": 2, "reserve": 32, "auto": false, "spread": 0.002, "reload": 2.8, "zoom": 4.0, "kick": 0.055, "range": 90.0},
 	# Triple Action Thunder: Logan's mod gun -- single-shot
 	# breech-loading .50 BMG pistol, swing-down breech, huge brake.
@@ -79,6 +79,58 @@ var gravity_star_t := -1.0
 var last_wall_key := ""
 var wall_reattach_block_t := 0.0
 var burn_card_active := false
+# --- Burn cards (Logan 2026-12-19): one card per life, applied by
+# main via apply_burn_card(id) after apply_loadout() on spawn.
+# Specials are CARD-ONLY now: no loadout special, no 60s cooldown;
+# smart/hmg/shield only work when the burned card grants them.
+var burn_id := ""
+var special_kind := ""  # "" | "smart" | "hmg" | "shield"
+var amped_weapon := -1  # weapon index amped this life, -1 = none
+var base_weapons: Array = []  # snapshot at _ready, restored per life
+var dice_id := ""  # Roll the Dice current sub-effect id
+var dice_t := 0.0
+var tactical_cd_mult := 1.0  # Super Charger / Pull Rank: 0.5
+var smart_lock_time := 0.8  # seconds per smart lock (amped: 0.45)
+var ghost_break_t := 0.0  # Ghost Squad cloak broken by firing
+var sonar_t := 0.0  # amped sniper/DMR ADS sonar throttle
+var booster_extra := false  # Turbo Engine second Booster charge
+var shield_max_hp := 300.0  # SHIELD_MAX_HP, x1.6 on Amped Shield
+var shield_broken := false  # shield card spent this life
+var smart_spent := false  # smart card ammo exhausted this life
+var spectre_camo_on := false
+var burn_satchel_placed := false  # main-side satchel awaiting detonate
+var dice_amped := false  # amped_ar granted by Roll the Dice (reverted next roll)
+const AMPED_MAP := {"amped_ar": 0, "amped_smg": 1, "amped_gl": 2, "amped_pistol": 3, "amped_lmg": 4, "amped_revolver": 5, "amped_shotgun": 6, "amped_smart": 7, "amped_sniper": 8, "amped_thunder": 9, "amped_burst": 10, "amped_ak": 11, "amped_hp_revolver": 12, "amped_rpg": 13, "amped_auto_gl": 14, "amped_dmr": 15}
+const DICE_POOL := ["active_camo", "ghost_squad", "smuggled_stimulant", "adrenaline", "prosthetic_legs", "aural_implant", "super_charger", "bottomless_frags", "shock_rocks", "personal_alarm", "surplus_satchel", "turbo_engine"]
+const BURN_NAMES := {"active_camo": "Active Camo", "ghost_squad": "Ghost Squad", "smuggled_stimulant": "Smuggled Stimulant", "adrenaline": "Adrenaline Transfusion", "prosthetic_legs": "Prosthetic Legs", "aural_implant": "Aural Implant", "echo_vision": "Echo Vision", "packet_sniffer": "Packet Sniffer", "satellite_uplink": "Satellite Uplink", "map_hack": "Map Hack", "spider_sense": "Spider Sense", "conscription": "Conscription", "double_agent": "Double Agent", "wifi_virus": "WiFi Virus", "spectre_camo": "Spectre Camo", "bottomless_frags": "Bottomless Frags", "shock_rocks": "Shock Rocks", "personal_alarm": "Personal Alarm System", "surplus_satchel": "Surplus Satchels", "rematch": "Rematch", "massive_payload": "Massive Payload", "super_charger": "Super Charger", "fast_learner": "Fast Learner", "most_wanted": "Most Wanted List", "thin_ranks": "Thin the Ranks", "urban_renewal": "Urban Renewal", "outsource": "Outsource", "decisive_action": "Decisive Action", "pull_rank": "Pull Rank", "atlas_hmg": "Atlas Refurb", "ogre_shield": "Reserve Ogre", "stryder_smart": "Spare Stryder", "roll_dice": "Roll the Dice", "select_card": "Select a Burn Card", "stack_deck": "Stack the Deck", "amped_ar": "Amped Assault Rifle", "amped_smg": "Amped SMG", "amped_gl": "Amped Grenade Launcher", "amped_pistol": "Amped Pistol", "amped_lmg": "Amped LMG", "amped_revolver": "Amped Revolver", "amped_shotgun": "Amped Shotgun", "amped_smart": "Amped Smart Pistol", "amped_sniper": "Amped Double-Barrel Sniper", "amped_thunder": "Amped Triple Action Thunder", "amped_burst": "Amped Burst Pistol", "amped_ak": "Amped AK Rifle", "amped_hp_revolver": "Amped High-Powered Revolver", "amped_rpg": "Amped RPG-7", "amped_auto_gl": "Amped Auto Grenade Launcher", "amped_dmr": "Amped DMR", "amped_awall": "Amped A-Wall", "amped_shield": "Amped Shield", "amped_smoke": "Amped Smoke", "turbo_engine": "Turbo Engine"}
+
+func _burn(id: String) -> bool:
+	return burn_id == id or dice_id == id
+
+func _stim_speed() -> bool:
+	# Adrenaline = permanent stim SPEED only (regen stays stim_t).
+	return stim_t > 0.0 or _burn("adrenaline")
+
+func _legs_mult() -> float:
+	return 1.1 if _burn("prosthetic_legs") else 1.0
+
+func _burn_lethal_kind() -> String:
+	if _burn("bottomless_frags"): return "frag"
+	if _burn("shock_rocks"): return "arc"
+	if _burn("personal_alarm"): return "mine"
+	if _burn("surplus_satchel"): return "satchel"
+	return ""
+
+func _effective_tactical() -> int:
+	# Tactical-replacement cards win over loadout/everyone picks.
+	if _burn("amped_awall"): return 7
+	if _burn("amped_smoke"): return 3
+	if _burn("active_camo"): return 0
+	if _burn("smuggled_stimulant"): return 1
+	if _burn("aural_implant"): return 4
+	if game and int(game.custom_settings.get("everyone_tactical", -1)) >= 0:
+		return int(game.custom_settings.get("everyone_tactical", -1))
+	return int(game.settings.get("loadout_tactical", 0)) if game else 0
 var yaw := 0.0
 var pitch := 0.0
 var jumps := 0
@@ -97,6 +149,7 @@ const SHADOW_PILOT_SCENES := [
 	preload("res://assets/models/pilot_coat_animated.glb"),
 	preload("res://assets/models/pilot_robot_animated.glb"),
 	preload("res://assets/models/pilot_fur_animated.glb")]
+const ENEMY_PILOT_SCENE := preload("res://assets/models/pilot_enemy_red_animated.glb")
 var shadow_body: Node3D
 var shadow_anim: AnimationPlayer
 var shadow_anim_state := ""
@@ -212,7 +265,7 @@ var throw_pose := 0.0  # 0..1 gun-lowered blend while holding lethal
 var firing_arm: Node3D  # firing hand/arm (hidden while it throws)
 var smart_active := false  # Smart Pistol replacing the secondary
 var smart_prev_secondary := 3
-var smart_locks := {}  # dummy -> lock progress 0..1 (ONE lock per enemy, max 3 enemies; Logan)
+var smart_locks := {}  # dummy -> lock progress 0..3 (pilots stack 3 locks; max 3 enemies)
 # Deployable M2 Browning HMG (special ability alternative)
 var hmg_root: Node3D
 var hmg_yaw_node: Node3D
@@ -231,7 +284,7 @@ var switch_hold := 0.0
 var hmg_mount_grace := 0.0
 var hmg_switch_armed := true  # dismount hold only counts after switch released post-mount
 var hmg_mount_age := 0.0  # time since mount (input grace)
-var special_cd := 0.0  # unified special-ability cooldown (60 s)
+var special_cd := 0.0  # legacy, always 0: specials are card-only, no cooldown
 var hmg_ads := false
 var hmg_lower_t := 0.0  # own-weapon lowering blend while mounting
 # Ballistic shield special
@@ -640,6 +693,7 @@ func _apply_rotational_assist(delta: float, look_input: Vector2, moving: bool) -
 func _ready() -> void:
 	add_to_group("player")
 	game = get_tree().get_first_node_in_group("game")
+	base_weapons = weapons.duplicate(true)
 	for w in weapons:
 		ammo.append(_mag_cap(ammo.size()))
 		reserve.append(w["reserve"])
@@ -1097,6 +1151,8 @@ func _suppressed(idx := -1) -> bool:
 func _mag_cap(idx := -1) -> int:
 	var i := cur if idx < 0 else idx
 	var base := int(weapons[i]["mag"])
+	if amped_weapon == i:
+		return base  # amped mag is exact; attachments don't override
 	if not game or int(game.settings.get("mag_%d" % i, 0)) != 1:
 		return base
 	match i:
@@ -1112,7 +1168,7 @@ func _mag_cap(idx := -1) -> int:
 
 func _reload_time() -> float:
 	var t := float(weapons[cur]["reload"])
-	if cur == 4 and game and int(game.settings.get("mag_4", 0)) == 1:
+	if cur == 4 and amped_weapon != 4 and game and int(game.settings.get("mag_4", 0)) == 1:
 		t *= 0.55  # smaller LMG mag reloads much faster
 	return t
 
@@ -1968,7 +2024,7 @@ func _physics_process(delta: float) -> void:
 	_update_shadow_body()
 	var t := _touch()
 	hmg_cd = maxf(hmg_cd - delta, 0.0)
-	special_cd = maxf(special_cd - delta, 0.0)
+	_burn_tick(delta)
 	shield_hit_t = maxf(shield_hit_t - delta, 0.0)
 	hmg_mount_grace = maxf(hmg_mount_grace - delta, 0.0)
 	if hmg_mounted:
@@ -2051,16 +2107,17 @@ func _physics_process(delta: float) -> void:
 	elif sprint_mode == 2:
 		sprinting = sprinting and sprint_toggle_state
 	var speed := SPRINT if sprinting else WALK
-	if stim_t > 0.0:
+	if _stim_speed():
 		# Stim vastly stronger (Logan 2026-12-19): 2.15x ground
 		# speed -- sprint 8.6 -> 18.5 m/s, walk 5.6 -> 12.0 m/s.
 		speed *= 2.15
 	if ads:
-		speed *= 0.55
-	if cur == 4:
-		speed *= 0.88  # LMG is heavy: slightly slower movement
+		speed *= 0.70 if (cur == 4 and amped_weapon == 4) else 0.55
+	if cur == 4 and amped_weapon != 4:
+		speed *= 0.88  # LMG is heavy: slightly slower movement (amped: no penalty)
 	if shield_active:
 		speed *= 0.55  # shield out: much slower
+	speed *= _legs_mult()  # Prosthetic Legs +10%
 
 	var on_floor := is_on_floor()
 	if on_floor and not was_on_floor:
@@ -2218,9 +2275,9 @@ func _physics_process(delta: float) -> void:
 			# Stim slide (2026-12-19): +3.2 add (4.8 total before
 			# diminishing gain_scale) and 17.5 m/s floor below
 			# (20.1 with Slide Boosters passive).
-			var add := SLIDE_BOOST_ADD + (1.8 if sb else 0.0) + (3.2 if stim_t > 0.0 else 0.0)
+			var add := _legs_mult() * (SLIDE_BOOST_ADD + (1.8 if sb else 0.0) + (3.2 if _stim_speed() else 0.0))
 			var gain_scale := clampf(1.0 - (maxf(hspeed, 11.0) - 11.0) / 14.0, 0.15, 1.0)
-			var floor_speed := SLIDE_BOOST + (2.6 if sb else 0.0) + (6.5 if stim_t > 0.0 else 0.0)
+			var floor_speed := (SLIDE_BOOST + (2.6 if sb else 0.0) + (6.5 if _stim_speed() else 0.0)) * _legs_mult()
 			var boosted := maxf(floor_speed, hspeed + add * gain_scale)
 			velocity.x = d.x * boosted
 			velocity.z = d.z * boosted
@@ -2261,7 +2318,7 @@ func _physics_process(delta: float) -> void:
 		# Steering bends direction while preserving the decaying speed.
 		# Stim slides also bleed speed at ~half rate, so the
 		# bigger boost carries through the whole slide.
-		var ns := maxf(hspeed - delta * (1.1 + hspeed * 0.07) * (0.55 if stim_t > 0.0 else 1.0), 0.0)
+		var ns := maxf(hspeed - delta * (1.1 + hspeed * 0.07) * (0.55 if _stim_speed() else 1.0), 0.0)
 		if wish.length() > 0.1 and hspeed > 0.1:
 			var bent := hvel.normalized().slerp(wish.normalized(), clampf(delta * 1.6, 0.0, 1.0)).normalized()
 			velocity.x = bent.x * ns
@@ -2447,8 +2504,8 @@ func _physics_process(delta: float) -> void:
 		var cur_along := hvel.dot(along)
 		# Stim wall-runs build fast to 16.5 m/s instead of 11.2;
 		# entering faster still keeps that speed (no cap).
-		var wall_target := 16.5 if stim_t > 0.0 else WALLRUN_SPEED
-		var wall_accel := 9.0 if stim_t > 0.0 else WALLRUN_ACCEL
+		var wall_target := (16.5 if _stim_speed() else WALLRUN_SPEED) * _legs_mult()
+		var wall_accel := 9.0 if _stim_speed() else WALLRUN_ACCEL
 		var boosted := cur_along if cur_along >= wall_target else move_toward(cur_along, wall_target, wall_accel * delta)
 		# Small into-wall pressure keeps physical contact so the run holds.
 		var into := 1.0
@@ -2502,7 +2559,7 @@ func _physics_process(delta: float) -> void:
 			# Stim doubles ground accel too: with accel 50 vs friction
 			# 4.2/s the old stim sprint equilibrated at ~11.9 m/s no
 			# matter the multiplier, so the boost never showed up.
-			velocity = _accelerate(velocity, wish, speed, GROUND_ACCEL * (2.0 if stim_t > 0.0 else 1.0), delta)
+			velocity = _accelerate(velocity, wish, speed, GROUND_ACCEL * (2.0 if _stim_speed() else 1.0), delta)
 		else:
 			velocity = _air_accelerate(velocity, wish, delta)
 			# Air control (Logan): steer the horizontal velocity toward
@@ -2631,7 +2688,7 @@ func _physics_process(delta: float) -> void:
 			# then hold the buffered press briefly for attach -> wall-jump
 			# instead of wasting it as an early double jump.
 			jump_buffer = 0.0
-			if _passive() == 3 and booster_cd > 0.0:
+			if _passive() == 3 and booster_cd > 0.0 and not booster_extra:
 				pass  # Booster Pack recharging: no boost (and no double jump);
 				# air move stays unspent, HUD card shows the countdown.
 			elif _passive() == 3:
@@ -2657,7 +2714,10 @@ func _physics_process(delta: float) -> void:
 				velocity.z = perp_b.z + bdir.z * target_b
 				velocity.y = maxf(velocity.y, 1.2)
 				booster_t = 0.45
-				booster_cd = 5.0  # recharge before the next boost, even after landing
+				if booster_cd > 0.0 and booster_extra:
+					booster_extra = false  # Turbo Engine second charge spent; cd keeps running
+				else:
+					booster_cd = 5.0  # recharge before the next boost, even after landing
 				fov_punch = maxf(fov_punch, 4.5)
 				_net_event("booster_pack")
 				_haptic(30, 0.7)
@@ -2677,7 +2737,7 @@ func _physics_process(delta: float) -> void:
 	if not ads:
 		var sp := Vector3(velocity.x, 0, velocity.z).length()
 		var kick := 14.0 * smoothstep(SPRINT, 20.0, sp) * clampf(float(_s("fov_kick", 1.0)), 0.0, 1.0)
-		var fov_t := base_fov() + kick + (6.0 if stim_t > 0.0 else 0.0) + fov_punch
+		var fov_t := base_fov() + kick + (6.0 if _stim_speed() else 0.0) + fov_punch
 		var frate := 5.0 if fov_t > cam.fov else 3.0
 		cam.fov = lerpf(cam.fov, fov_t, 1.0 - exp(-frate * delta))
 
@@ -2887,6 +2947,11 @@ func _weapons(delta: float, t: Dictionary) -> void:
 		ads = false  # Logan: no ADS while sliding/wall-running
 		hybrid_ads_on = false
 	get_tree().call_group("hud", "set_scope", (cur == 8 or cur == 15) and ads)
+	# Amped sniper/DMR sonar scope: pulse while ADS, throttled.
+	sonar_t = maxf(sonar_t - delta, 0.0)
+	if ads and amped_weapon == cur and cur in [8, 15] and sonar_t <= 0.0:
+		sonar_t = 0.9
+		if game and game.has_method("pulse_reveal"): game.pulse_reveal(0.6)
 	if gun_model:
 		gun_model.visible = not ((cur == 8 or cur == 15) and ads)  # scope view replaces gun
 	var target_fov := base_fov() / float(weapons[cur]["zoom"]) if ads else cam.fov
@@ -3004,7 +3069,7 @@ func _weapons(delta: float, t: Dictionary) -> void:
 	# Burst pistol: one trigger pull = 3-round burst, then it stops
 	# until the trigger is released and pulled again.
 	if cur == 10 and want_fire and burst_left <= 0 and reload_t <= 0.0:
-		burst_left = 3
+		burst_left = 5 if amped_weapon == 10 else 3  # Amped Burst: 5-round
 	if cur == 10 and burst_left > 0 and fire_cd <= 0.0 and reload_t <= 0.0 and holding_throw == "":
 		if ammo[cur] > 0:
 			burst_left -= 1
@@ -3077,6 +3142,8 @@ func _start_reload() -> void:
 		reload_rounds = 0
 		reload_start_ammo = ammo[cur]
 		reload_dur = float(_reload_time())
+	if amped_weapon == cur and cur == 2: reload_dur *= 0.6  # Amped GL reloads faster (Logan)
+	elif amped_weapon == cur and cur == 6: reload_dur *= 0.7  # Amped Shotgun tube reload
 	if _weapon_mod() == 3: reload_dur *= 0.72  # Speedloader
 	reload_t = reload_dur
 	# Recorded reloads (CC0, see CREDITS.md): AR is one full-sequence
@@ -3641,7 +3708,7 @@ func _near_titan() -> bool:
 
 func _abilities(delta: float, t: Dictionary) -> void:
 	melee_cd -= delta
-	tactical_cd -= delta * (1.33 if _kit2() == 0 else 1.0)  # Power Cell -25% cooldown
+	tactical_cd -= delta * (1.33 if _kit2() == 0 else 1.0) / maxf(tactical_cd_mult, 0.01)  # Power Cell; Super Charger/Pull Rank halve
 	ordnance_cd -= delta
 	phase_t = maxf(phase_t - delta, 0.0)
 	holo_t = maxf(holo_t - delta, 0.0)
@@ -3654,6 +3721,7 @@ func _abilities(delta: float, t: Dictionary) -> void:
 	var melee_now: bool = Input.is_key_pressed(KEY_F) or game.pad_pressed("melee") or bool(t.get("melee", false))
 	if melee_now and not prev_melee and melee_cd <= 0.0:
 		melee_cd = 0.55
+		if _burn("ghost_squad"): ghost_break_t = 1.2; cloak_t = 0.0
 		if viewmodel:
 			var tw := create_tween()
 			tw.tween_property(viewmodel, "rotation:x", -0.9, 0.09)
@@ -3670,8 +3738,21 @@ func _abilities(delta: float, t: Dictionary) -> void:
 	# hold-to-hold, release-to-throw (touch gadget button same).
 	var tac_now: bool = Input.is_key_pressed(KEY_G) or game.pad_pressed("ordnance") or bool(t.get("gadget", false))
 	var lethal_pick := int(game.settings.get("loadout_lethal", 1))
-	if tac_now and not prev_tactical and holding_throw == "":
-		if lethal_pick == 0:
+	var burn_lethal := _burn_lethal_kind()
+	if tac_now and not prev_tactical and holding_throw == "" and burn_lethal == "satchel" and (burn_satchel_placed or (burn_satchel_placed or not get_tree().get_nodes_in_group("burn_satchel").is_empty())):
+		# Surplus Satchels: pressing lethal again detonates the charge.
+		if game and game.has_method("detonate_satchel"):
+			game.detonate_satchel()
+		for sc in get_tree().get_nodes_in_group("burn_satchel"):
+			if is_instance_valid(sc) and sc.has_method("detonate"): sc.detonate()
+		burn_satchel_placed = false
+		ordnance_cd = 1.2
+		get_tree().call_group("hud", "show_message", "Satchel detonated!")
+	elif tac_now and not prev_tactical and holding_throw == "":
+		if burn_lethal != "":
+			if ordnance_cd <= 0.0:
+				_start_hold_throw(burn_lethal)  # infinite ordnance card
+		elif lethal_pick == 0:
 			if axe_count > 0:
 				_start_hold_throw("axe")
 			else:
@@ -3683,17 +3764,18 @@ func _abilities(delta: float, t: Dictionary) -> void:
 	prev_tactical = tac_now
 	# Tactical (LB / Gadget 2): Cloak / Stim / Grapple Hook
 	var ord_now: bool = Input.is_key_pressed(KEY_X) or game.pad_pressed("tactical") or bool(t.get("gadget2", false))
-	if ord_now and not prev_ordnance and tactical_cd > 0.0 and int(game.settings.get("loadout_tactical", 0)) == 2:
+	var eff_tac := _effective_tactical()
+	if ord_now and not prev_ordnance and tactical_cd > 0.0 and eff_tac == 2:
 		grapple_buffer = _buffer_window()
-	if grapple_buffer > 0.0 and tactical_cd <= 0.0 and int(game.settings.get("loadout_tactical", 0)) == 2 and grapple_t <= 0.0:
+	if grapple_buffer > 0.0 and tactical_cd <= 0.0 and eff_tac == 2 and grapple_t <= 0.0:
 		grapple_buffer = 0.0
 		_try_grapple()
 	if ord_now and not prev_ordnance and tactical_cd <= 0.0:
-		match (int(game.custom_settings.get("everyone_tactical", -1)) if game and int(game.custom_settings.get("everyone_tactical", -1)) >= 0 else int(game.settings.get("loadout_tactical", 0))):
+		match eff_tac:
 			4:  # Pulse Blade: sonar reveal through walls
 				tactical_cd = 25.0
-				pulse_t = 4.5
-				if game and game.has_method("pulse_reveal"): game.pulse_reveal(4.5)
+				pulse_t = 9.0 if _burn("aural_implant") else 4.5  # Aural Implant: long sonar
+				if game and game.has_method("pulse_reveal"): game.pulse_reveal(pulse_t)
 				get_tree().call_group("hud", "show_message", "Pulse Blade!")
 			5:  # Holo Pilot decoy
 				tactical_cd = 12.5
@@ -3701,7 +3783,8 @@ func _abilities(delta: float, t: Dictionary) -> void:
 				if game and game.has_method("spawn_holo"): game.spawn_holo(global_position, -transform.basis.z)
 				get_tree().call_group("hud", "show_message", "Holo out!")
 			7:  # A-Wall: deployable energy wall, blocks enemy fire/LOS, amps your shots through it
-				tactical_cd = 25.0
+				tactical_cd = 20.0 if _burn("amped_awall") else 25.0
+				if game: game.set("awall_amped", _burn("amped_awall"))  # main reads for bigger/x2/longer wall
 				if game and game.has_method("spawn_awall"): game.spawn_awall(global_position + -transform.basis.z * 1.6 + Vector3(0, 1.1, 0), yaw)
 				get_tree().call_group("hud", "show_message", "A-Wall deployed!")
 			6:  # Phase Shift
@@ -3710,26 +3793,27 @@ func _abilities(delta: float, t: Dictionary) -> void:
 				velocity += -transform.basis.z * 6.0
 				get_tree().call_group("hud", "show_message", "Phase!")
 			3:  # Smoke grenade: cloud blocks enemy line of sight
-				tactical_cd = 14.0
+				tactical_cd = 10.0 if _burn("amped_smoke") else 14.0
 				var sdir := -cam.global_transform.basis.z
 				var sg := RigidBody3D.new()
 				sg.set_script(load("res://scripts/grenade.gd"))
 				sg.process_mode = Node.PROCESS_MODE_PAUSABLE
 				sg.position = cam.global_position + sdir * 0.6
-				get_parent().add_child(sg)
 				sg.smoke = true
+				sg.amped_smoke = _burn("amped_smoke")  # damages + reveals inside
+				get_parent().add_child(sg)
 				sg.add_collision_exception_with(self)
 				sg.linear_velocity = sdir * 24.0 + Vector3.UP * 5.0
 				get_tree().call_group("hud", "show_message", "Smoke out!")
 			1:  # Stim: regenerate health + massive speed + FOV kick
-				tactical_cd = 12.0
-				stim_t = 3.5
+				tactical_cd = 6.0 if _burn("turbo_engine") else 12.0  # Turbo: stim recharges twice as fast
+				stim_t = 7.0 if _burn("smuggled_stimulant") else 3.5
 				get_tree().call_group("hud", "show_message", "Stim!")
 			2:  # Grapple hook (swing physics, round 3)
 				_try_grapple()
 			_:  # Cloak (default)
-				tactical_cd = 8.0
-				cloak_t = 3.0
+				tactical_cd = 10.0 if _burn("active_camo") else 8.0
+				cloak_t = 6.0 if _burn("active_camo") else 3.0
 				if viewmodel:
 					viewmodel.visible = false
 				get_tree().call_group("hud", "show_message", "Cloak active")
@@ -3921,6 +4005,26 @@ func _start_hold_throw(kind: String) -> void:
 		throw_wrist_local = Vector3(0.045, -0.17, 0.035)
 		_build_throw_arm(glove, sleeve)
 		get_tree().call_group("hud", "show_message", "Axe ready — release to throw (%d left)" % axe_count)
+	elif kind in ["mine", "satchel", "arc"]:
+		if kind == "mine":
+			var disc := MeshInstance3D.new()
+			var dm := CylinderMesh.new()
+			dm.top_radius = 0.11; dm.bottom_radius = 0.13; dm.height = 0.05; dm.radial_segments = 16
+			dm.material = _vm_mat(Color(0.16, 0.18, 0.20))
+			disc.mesh = dm
+			throw_prop.add_child(disc)
+			_vm_ball(throw_prop, 0.028, Vector3(0, 0.04, 0), Vector3.ONE, Vector3.ZERO, _glow_mat(Color(1.0, 0.2, 0.15)))
+		elif kind == "satchel":
+			_vm_box(throw_prop, Vector3(0.20, 0.07, 0.14), Vector3.ZERO, Vector3.ZERO, _vm_mat(Color(0.30, 0.32, 0.22)))
+			_vm_box(throw_prop, Vector3(0.10, 0.03, 0.06), Vector3(0, 0.05, 0), Vector3.ZERO, _vm_mat(Color(0.85, 0.45, 0.12)))
+		else:
+			_vm_ball(throw_prop, 0.05, Vector3.ZERO, Vector3.ONE, Vector3.ZERO, _glow_mat(Color(0.35, 0.75, 1.0)))
+		_vm_box(throw_prop, Vector3(0.07, 0.05, 0.07), Vector3(0, -0.06, -0.01), Vector3.ZERO, glove)
+		for i in 4:
+			_vm_box(throw_prop, Vector3(0.02, 0.07, 0.02), Vector3(-0.033 + i * 0.022, -0.02, 0.04), Vector3(0.4, 0, 0), skin)
+		throw_wrist_local = Vector3(0.02, -0.10, -0.03)
+		_build_throw_arm(glove, sleeve)
+		get_tree().call_group("hud", "show_message", {"mine": "Arc Mine ready — release to throw", "satchel": "Satchel ready — release to throw, lethal again detonates", "arc": "Arc Star ready — release to throw"}[kind])
 	elif kind == "molotov":
 		var bottle := MeshInstance3D.new()
 		var bm := CylinderMesh.new()
@@ -3948,7 +4052,7 @@ func _start_hold_throw(kind: String) -> void:
 			_vm_box(throw_prop, Vector3(0.02, 0.07, 0.02), Vector3(-0.033 + i * 0.022, -0.01, 0.04), Vector3(0.4, 0, 0), skin)
 		throw_wrist_local = Vector3(0.02, -0.08, -0.03)
 		_build_throw_arm(glove, sleeve)
-		get_tree().call_group("hud", "show_message", "Frag ready — release to throw")
+		get_tree().call_group("hud", "show_message", "Frag ready — release to throw" if kind == "frag" else "Ready — release to throw")
 
 func _release_throw() -> void:
 	var kind := holding_throw
@@ -3987,8 +4091,42 @@ func _release_throw() -> void:
 		mg.add_collision_exception_with(self)
 		mg.linear_velocity = dir * 24.0 + Vector3.UP * 6.0
 		mg.angular_velocity = Vector3(6.0, 0, 0)
+	elif kind in ["mine", "satchel"] and game and ((kind == "mine" and game.has_method("spawn_burn_mine")) or (kind == "satchel" and game.has_method("spawn_burn_satchel"))):
+		# Main-side placed charges: drop at the aim point (or ahead).
+		ordnance_cd = 2.0 if kind == "mine" else 1.2
+		var mq := PhysicsRayQueryParameters3D.create(cam.global_position, cam.global_position + dir * 14.0)
+		mq.exclude = [get_rid()]
+		var mhit := get_world_3d().direct_space_state.intersect_ray(mq)
+		var mpos: Vector3 = (mhit.position + Vector3(0, 0.08, 0)) if mhit else (global_position + Vector3(dir.x, 0, dir.z).normalized() * 3.5 + Vector3(0, -0.8, 0))
+		if kind == "mine":
+			game.spawn_burn_mine(mpos)
+			get_tree().call_group("hud", "show_message", "Arc Mine placed")
+		else:
+			game.spawn_burn_satchel(mpos)
+			burn_satchel_placed = true
+			get_tree().call_group("hud", "show_message", "Satchel placed — lethal again detonates")
+	elif kind in ["mine", "satchel"]:
+		ordnance_cd = 2.0 if kind == "mine" else 1.2
+		var bg := RigidBody3D.new()
+		bg.set_script(load("res://scripts/grenade.gd"))
+		bg.process_mode = Node.PROCESS_MODE_PAUSABLE
+		bg.position = cam.global_position + dir * 0.6
+		bg.mine = kind == "mine"
+		bg.satchel = kind == "satchel"
+		bg.source_weapon = kind
+		if kind == "mine":
+			bg.blast_radius = 6.0; bg.blast_damage = 110.0; bg.blast_edge_damage = 30.0
+		else:
+			bg.blast_radius = 7.0; bg.blast_damage = 130.0; bg.blast_edge_damage = 40.0
+		get_parent().add_child(bg)
+		if kind == "satchel":
+			bg.add_to_group("burn_satchel")
+			burn_satchel_placed = true
+		bg.add_collision_exception_with(self)
+		bg.linear_velocity = dir * 24.0 + Vector3.UP * 5.0
+		bg.angular_velocity = Vector3(5.0, 0, 0)
 	elif kind in ["arc", "gravity"]:
-		ordnance_cd = 10.0
+		ordnance_cd = 1.5 if (kind == "arc" and _burn("shock_rocks")) else 10.0
 		var sg2 := RigidBody3D.new()
 		sg2.set_script(load("res://scripts/grenade.gd"))
 		sg2.process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -4000,22 +4138,25 @@ func _release_throw() -> void:
 		sg2.add_collision_exception_with(self)
 		sg2.linear_velocity = dir * 30.0 + Vector3.UP * 3.0
 	elif kind == "frag":
-		ordnance_cd = 6.0
+		ordnance_cd = 1.2 if _burn("bottomless_frags") else 6.0
 		var g := RigidBody3D.new()
 		g.set_script(load("res://scripts/grenade.gd"))
 		g.process_mode = Node.PROCESS_MODE_PAUSABLE
 		g.position = cam.global_position + dir * 0.6
 		get_parent().add_child(g)
 		g.source_weapon = "frag"
+		if _burn("bottomless_frags"):  # stronger frags
+			g.blast_radius = 5.5; g.blast_damage = 110.0; g.blast_edge_damage = 30.0
 		g.add_collision_exception_with(self)
 		g.linear_velocity = dir * 26.0 + Vector3.UP * 5.0
 
 # Smart Pistol MK6: replaces the secondary, two 12-round
-# magazines total. Hip: lock boxes fill on targets in view (max
-# ONE lock per enemy, max THREE enemies locked at once), firing
-# sends a homing round. 3 hits kill a player (host-fixed 34/hit)
-# or a 100 HP NPC (38/hit); ADS straight shots count the same.
-# Ammo exhausted -> revert to the real secondary.
+# magazines total. Hip: pilots stack THREE locks (0.8s per lock,
+# TF2-style; Gauntlet holograms take one), max THREE enemies at
+# once. One trigger pull looses one homing round per completed
+# lock, so a full pilot lock fires 3. 3 hits kill a player
+# (host-fixed 34/hit) or a 100 HP NPC (38/hit); ADS straight
+# shots count the same. Ammo exhausted -> revert to secondary.
 
 # A lock may only exist on a real, living, visible opponent:
 # never a corpse, a hidden MP NPC, a dead/unseen remote pilot, a
@@ -4052,9 +4193,8 @@ func _activate_smart_pistol() -> void:
 	if smart_active:
 		switch_weapon(7)
 		return
-	if special_cd > 0.0:
-		return
-	special_cd = 60.0
+	if smart_spent:
+		return  # card ammo gone: one life use
 	smart_active = true
 	smart_prev_secondary = loadout[1]
 	loadout[1] = 7
@@ -4067,10 +4207,16 @@ func _activate_smart_pistol() -> void:
 func _smart_check_exhausted() -> void:
 	if smart_active and cur == 7 and ammo[7] <= 0 and reserve[7] <= 0:
 		smart_active = false
+		smart_spent = true
 		smart_locks.clear()
 		loadout[1] = smart_prev_secondary
 		get_tree().call_group("hud", "show_message", "Smart Pistol empty")
 		switch_weapon(loadout[1])
+
+func _smart_lock_cap(d: Node) -> float:
+	# Every pilot (remote player, crimson AI, bot proxy) needs the
+	# full 3-lock stack; only 1-HP Gauntlet holograms take one.
+	return 1.0 if d.has_meta("gauntlet_target") else 3.0
 
 func _update_smart_locks(delta: float) -> void:
 	smart_warn_t = maxf(smart_warn_t - delta, 0.0)
@@ -4098,14 +4244,18 @@ func _update_smart_locks(delta: float) -> void:
 		if not smart_locks.has(dn) and smart_locks.size() >= 3:
 			continue
 		seen[dn] = true
-		if smart_warn_t <= 0.0 and game and game.has_method("smart_lock_warning"):
-			game.smart_lock_warning(dn)
+		# Victim warning is MP-only and takes a peer id. Passing the
+		# target node here type-errored and aborted lock accumulation
+		# before progress was stored (found by harness).
+		if smart_warn_t <= 0.0 and dn.is_in_group("mp_player") and game and game.has_method("smart_lock_warning"):
+			smart_warn_t = 0.9
+			game.smart_lock_warning(int(dn.get_meta("peer_id", -1)))
 		var before := int(float(smart_locks.get(dn, 0.0)))
-		# One lock per enemy, ~0.8s to fill (Logan: slightly shorter
-		# lock-on) so holding fire doesn't
-		# instantly lock.
+		# Stack locks on the same pilot: each whole lock takes 0.8s,
+		# so 1 -> 2 -> 3 over 2.4s (Logan/TF2). The old 1.0 cap here
+		# was the bug: pilots could never get locks 2 and 3.
 		var cur_prog := float(smart_locks.get(dn, 0.0))
-		var v := minf(cur_prog + delta / 0.8, 1.0)
+		var v := minf(cur_prog + delta / maxf(smart_lock_time, 0.05), _smart_lock_cap(dn))
 		smart_locks[dn] = v
 		if int(v) > before:
 			game.play_sfx("smart_lock", 0.0)
@@ -4123,7 +4273,7 @@ func _update_smart_locks(delta: float) -> void:
 	var boxes: Array = []
 	for d in seen.keys():
 		if smart_locks.has(d) and not cam.is_position_behind(_aim_point(d)):
-			boxes.append({"pos": cam.unproject_position(_aim_point(d)), "prog": float(smart_locks[d])})
+			boxes.append({"pos": cam.unproject_position(_aim_point(d)), "prog": float(smart_locks[d]), "cap": _smart_lock_cap(d)})
 	get_tree().call_group("hud", "set_smart_locks", boxes, true, true)
 
 # Procedural Smart Pistol MK6: suppressed slide, underbarrel LAM with
@@ -4161,18 +4311,19 @@ func _build_smart_pistol() -> Node3D:
 # at it. Mounted: stationary, limited traverse/elevation, heavy
 # slow auto fire. Dismount: hold switch again, or jump/crouch.
 func _activate_special() -> void:
-	match int(game.settings.get("loadout_special", 0)):
-		1:
+	# Card-only specials (Logan): nothing happens without the card.
+	match special_kind:
+		"hmg":
 			_deploy_hmg()
-		2:
+		"shield":
 			_toggle_shield()
-		_:
+		"smart":
 			_activate_smart_pistol()
 
 func _deploy_hmg() -> void:
 	if hmg_mounted:
 		return
-	if hmg_cd > 0.0 or special_cd > 0.0:
+	if hmg_cd > 0.0:
 		return
 	var fwd := -transform.basis.z
 	fwd.y = 0.0
@@ -4193,7 +4344,6 @@ func _deploy_hmg() -> void:
 	hmg_hands.visible = false
 	hmg_ammo = 50
 	hmg_cd = 60.0
-	special_cd = 60.0
 	game.play_sfx("gl_charge", 0.02)
 	get_tree().call_group("hud", "show_message", "M2 HMG deployed — hold weapon switch looking at it to mount")
 
@@ -4528,13 +4678,12 @@ func _toggle_shield() -> void:
 		shield_in_slot = false
 		shield_active = false
 		return
-	if not shield_in_slot and special_cd > 0.0:
-		return  # special still recharging (HUD card counts down)
+	if shield_broken:
+		return  # shield card spent this life
 	if shield_node == null or not is_instance_valid(shield_node):
 		_build_shield()
 	if not shield_in_slot:
-		special_cd = 60.0
-		shield_hp = SHIELD_MAX_HP
+		shield_hp = shield_max_hp
 		_update_shield_cracks()
 	shield_in_slot = true
 	sliding = 0.0
@@ -4547,7 +4696,7 @@ func _toggle_shield() -> void:
 
 # --- Shield HP / damage / break ---
 func _update_shield_cracks() -> void:
-	var frac := shield_hp / SHIELD_MAX_HP
+	var frac := shield_hp / maxf(shield_max_hp, 1.0)
 	for i in shield_cracks.size():
 		var g: Node3D = shield_cracks[i]
 		if is_instance_valid(g):
@@ -4571,7 +4720,7 @@ func _break_shield() -> void:
 	shield_pose = 0.0
 	shield_ads_pose = 0.0
 	shield_throw_t = 0.65
-	special_cd = 60.0
+	shield_broken = true
 	game.play_sfx("explosion", 0.05, -14.0, 1.6)
 	if shield_node and is_instance_valid(shield_node):
 		shield_node.visible = true
@@ -4601,6 +4750,17 @@ func take_damage(amount: float, from_pos: Vector3) -> void:
 		fwd.y = 0.0
 		if to_src.length() > 0.1 and fwd.normalized().dot(to_src.normalized()) > 0.05:
 			damage_shield(amount * 2.2)  # shield HP pool is bigger than player HP
+			if _burn("amped_shield") and game:
+				# Amped Shield fires caught bullets back at the attacker
+				# (nearest dummy to the shot origin; skip if none found).
+				var best: Node = null
+				var best_d := 3.0
+				for d in get_tree().get_nodes_in_group("dummy"):
+					var dd: float = from_pos.distance_to((d as Node3D).global_position)
+					if dd < best_d:
+						best_d = dd; best = d
+				if best:
+					game.damage_dummy(best, amount, false, "shield_reflect")
 			return
 	if game and game.get("mp_active"):
 		# Host owns HP/death/respawn in multiplayer.
@@ -4926,6 +5086,31 @@ func _settings_loadout() -> Array:
 	return [prim, sec]
 
 func apply_loadout() -> void:
+	# Fresh life: restore base weapons, clear last life's burn card.
+	if not base_weapons.is_empty():
+		weapons = base_weapons.duplicate(true)
+	amped_weapon = -1
+	burn_id = ""
+	dice_id = ""
+	dice_t = 0.0
+	special_kind = ""
+	special_cd = 0.0
+	tactical_cd_mult = 1.0
+	smart_lock_time = 0.8
+	ghost_break_t = 0.0
+	booster_extra = false
+	shield_max_hp = SHIELD_MAX_HP
+	shield_broken = false
+	smart_spent = false
+	spectre_camo_on = false
+	burn_satchel_placed = false
+	dice_amped = false
+	cloak_t = 0.0
+	tactical_cd = 0.0
+	ordnance_cd = 0.0
+	if game:
+		game.set("awall_amped", false)
+		game.set("spectre_camo", false)
 	loadout = _settings_loadout()
 	axe_count = 2
 	hp = 100.0
@@ -4943,10 +5128,9 @@ func apply_loadout() -> void:
 		shield_node.visible = false
 	hmg_cd = 0.0
 	hmg_ammo = 0
-	burn_card_active = bool(game.settings.get("burn_card_armed", false)) if game else false
-	special_cd = 0.0 if burn_card_active else 35.0
+	burn_card_active = false
 	booster_cd = 0.0
-	shield_hp = SHIELD_MAX_HP
+	shield_hp = shield_max_hp
 	shield_throw_t = 0.0
 	wall_hanging = false
 	wall_hang_used = false
@@ -4961,6 +5145,156 @@ func apply_loadout() -> void:
 	for wi in loadout:
 		ammo[wi] = _mag_cap(wi)  # attachment changes refill to new capacity
 	switch_weapon(loadout[0])
+
+# Called by main after apply_loadout() on spawn with the burned
+# card id ("" = no card). Intel/AI/economy/rematch/payload cards
+# are main-side; here we only expose burn_id for them.
+func apply_burn_card(id: String) -> void:
+	# Roll the Dice: main re-calls apply_burn_card(dice_id) every
+	# 20s. Treat as a sub-effect: keep burn_id/loadout, revert any
+	# dice-granted amp, never wipe the life's card state.
+	if burn_id == "roll_dice" and id != "roll_dice" and id != "":
+		_apply_dice_effect(id)
+		_update_hud()
+		return
+	burn_id = id
+	burn_card_active = id != ""
+	if id == "":
+		_update_hud()
+		return
+	if AMPED_MAP.has(id):
+		_apply_amped(id)
+		_update_hud()
+		return
+	match id:
+		"active_camo":
+			cloak_t = 6.0
+			if viewmodel: viewmodel.visible = false
+		"ghost_squad":
+			cloak_t = 0.6  # refreshed by _burn_tick; firing breaks it
+		"smuggled_stimulant":
+			stim_t = 7.0
+		"aural_implant":
+			pulse_t = 9.0
+			if game and game.has_method("pulse_reveal"): game.pulse_reveal(9.0)
+		"super_charger":
+			tactical_cd = 0.0
+			tactical_cd_mult = 0.5
+		"decisive_action":
+			tactical_cd = 0.0
+		"pull_rank":
+			tactical_cd = 0.0
+			tactical_cd_mult = 0.5
+		"atlas_hmg":
+			special_kind = "hmg"
+			hmg_cd = 0.0
+		"ogre_shield":
+			special_kind = "shield"
+			hp = 125.0  # bonus HP this life (regen still caps at 100)
+		"stryder_smart":
+			special_kind = "smart"
+			stim_t = 3.5  # stim burst on spawn
+		"amped_shield":
+			special_kind = "shield"
+			shield_max_hp = SHIELD_MAX_HP * 1.6
+			shield_hp = shield_max_hp
+		"amped_awall":
+			if game: game.set("awall_amped", true)
+			tactical_cd = 0.0
+		"amped_smoke":
+			tactical_cd = 0.0
+		"turbo_engine":
+			booster_cd = 0.0
+			booster_extra = true
+		"spectre_camo":
+			spectre_camo_on = true
+			if game: game.set("spectre_camo", true)  # main: remote look/no nametag
+			_build_shadow_body()  # local shadow swaps to crimson enemy pilot
+		"roll_dice":
+			dice_id = ""  # main rolls every 20s via apply_burn_card(dice_id)
+	_update_hud()
+
+func _apply_amped(id: String) -> void:
+	var wi := int(AMPED_MAP[id])
+	if amped_weapon == wi:
+		if wi != 7 and wi in loadout:
+			switch_weapon(wi)
+		return  # already amped: re-entrant call, don't compound stats
+	amped_weapon = wi
+	var w: Dictionary = weapons[wi]
+	match wi:
+		0: w["damage"] = float(w["damage"]) * 1.25; w["mag"] = 40; w["spread"] = float(w["spread"]) * 0.65; w["reload"] = float(w["reload"]) * 0.85; w["rate"] = float(w["rate"]) * 0.95
+		1: w["damage"] = float(w["damage"]) * 1.25; w["mag"] = 42; w["spread"] = float(w["spread"]) * 0.7; w["reload"] = float(w["reload"]) * 0.65
+		2: w["mag"] = 8; w["rate"] = float(w["rate"]) * 0.6; w["reload"] = float(w["reload"]) * 0.6; w["reserve"] = 32  # bigger blast in _shoot; shoots+reloads faster (Logan)
+		3: w["auto"] = true; w["rate"] = 0.12; w["mag"] = 18; w["damage"] = float(w["damage"]) * 1.15; w["reload"] = float(w["reload"]) * 0.8
+		4: w["damage"] = float(w["damage"]) * 1.2; w["mag"] = 150; w["spread"] = float(w["spread"]) * 0.85; w["reload"] = float(w["reload"]) * 0.8
+		5: w["rate"] = 0.18; w["mag"] = 6; w["damage"] = float(w["damage"]) * 1.15; w["reload"] = float(w["reload"]) * 0.8  # fan-fire
+		6: w["auto"] = true; w["rate"] = 0.45; w["mag"] = 8; w["reload"] = float(w["reload"]) * 0.7  # full-auto; pellet +15% in _shotgun_pellet_damage
+		7: w["rate"] = 0.25  # lock 0.45s below; damage/3-shot unchanged
+		8: w["rate"] = 0.4; w["reload"] = float(w["reload"]) * 0.8  # sonar ADS in _weapons; direct instant unchanged
+		9: w["mag"] = 2; w["rate"] = float(w["rate"]) * 0.7; w["reload"] = float(w["reload"]) * 0.6
+		10: w["damage"] = float(w["damage"]) * 1.2; w["mag"] = 25; w["reload"] = float(w["reload"]) * 0.85  # 5-round burst in _weapons
+		11: w["damage"] = float(w["damage"]) * 1.2; w["mag"] = 40; w["kick"] = float(w["kick"]) * 0.6; w["spread"] = float(w["spread"]) * 0.8; w["reload"] = float(w["reload"]) * 0.85
+		12: w["damage"] = float(w["damage"]) * 1.15; w["rate"] = float(w["rate"]) * 0.65; w["reload"] = float(w["reload"]) * 0.8  # small splash in _shoot
+		13: w["rate"] = float(w["rate"]) * 0.6; w["reload"] = float(w["reload"]) * 0.6; w["reserve"] = int(w["reserve"]) + 2  # bigger splash/faster rocket in _shoot
+		14: w["rate"] = float(w["rate"]) * 0.6; w["reload"] = float(w["reload"]) * 0.6; w["mag"] = 24  # magnetised grenades in grenade.gd
+		15: w["damage"] = float(w["damage"]) * 1.15; w["rate"] = float(w["rate"]) * 0.7; w["reload"] = float(w["reload"]) * 0.85
+	if wi == 7:
+		special_kind = "smart"
+		smart_lock_time = 0.45
+		_activate_smart_pistol()  # replaces secondary, 12+12 cap, switches to it
+		return
+	# TF1 style: card gives the gun, replacing its loadout slot.
+	if wi in [3, 5, 9, 10]:
+		loadout[1] = wi
+	else:
+		loadout[0] = wi
+	ammo[wi] = _mag_cap(wi)
+	reserve[wi] = int(w["reserve"])
+	switch_weapon(wi)
+
+func _apply_dice_effect(id: String) -> void:
+	# Revert a dice-granted amp before the new sub-effect lands.
+	if dice_amped:
+		dice_amped = false
+		amped_weapon = -1
+		if not base_weapons.is_empty():
+			weapons = base_weapons.duplicate(true)
+		loadout = _settings_loadout()
+		if cur not in loadout:
+			switch_weapon(loadout[0])
+	dice_id = id
+	tactical_cd_mult = 1.0
+	match id:
+		"active_camo":
+			cloak_t = 6.0
+			if viewmodel: viewmodel.visible = false
+		"ghost_squad":
+			cloak_t = 0.6
+			if viewmodel: viewmodel.visible = true
+		"smuggled_stimulant":
+			stim_t = 7.0
+		"aural_implant":
+			pulse_t = 9.0
+			if game and game.has_method("pulse_reveal"): game.pulse_reveal(9.0)
+		"super_charger":
+			tactical_cd = 0.0
+			tactical_cd_mult = 0.5
+		"turbo_engine":
+			booster_cd = 0.0
+			booster_extra = true
+		"amped_ar":
+			dice_amped = true
+			_apply_amped(id)
+		# prosthetic_legs / bottomless_frags / shock_rocks /
+		# personal_alarm / surplus_satchel / adrenaline act via
+		# _burn(); fast_learner / echo_vision / spider_sense /
+		# double_agent are main-side.
+
+func _burn_tick(delta: float) -> void:
+	ghost_break_t = maxf(ghost_break_t - delta, 0.0)
+	if _burn("ghost_squad") and ghost_break_t <= 0.0:
+		cloak_t = maxf(cloak_t, 0.6)  # always-on cloak; own gun stays visible
 
 func switch_weapon(i: int) -> void:
 	if i not in loadout:
@@ -4988,16 +5322,20 @@ func switch_weapon(i: int) -> void:
 # All 10 pellets connecting: 200 at <=6 m, 120 at 12 m,
 # 70 at 20 m, 30 at >=30 m (spread means fewer connect far).
 func _shotgun_pellet_damage(dist: float) -> float:
-	var pts := [[6.0, 20.0], [12.0, 12.0], [20.0, 7.0], [30.0, 3.0]]
+	var amp := 1.15 if amped_weapon == 6 else 1.0
+	var pts := [[6.0, 20.0 * amp], [12.0, 12.0 * amp], [20.0, 7.0 * amp], [30.0, 3.0 * amp]]
 	if dist <= pts[0][0]:
 		return pts[0][1]
 	for i in range(1, pts.size()):
 		if dist <= pts[i][0]:
 			var t: float = (dist - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0])
 			return lerpf(pts[i - 1][1], pts[i][1], t)
-	return 3.0
+	return 3.0 * amp
 
 func _shoot() -> void:
+	if _burn("ghost_squad"):
+		ghost_break_t = 1.2  # firing breaks Ghost Squad cloak briefly
+		cloak_t = 0.0
 	var w: Dictionary = weapons[cur]
 	var snd: String = ["ar", "smg", "gl", "pistol", "lmg", "revolver", "shotgun", "smart_fire", "sniper", "sniper", "pistol", "ar", "revolver", "rpg_launch", "agl_fire", "sniper"][cur]
 	if _suppressed():
@@ -5037,16 +5375,22 @@ func _shoot() -> void:
 		pump_t = 0.55  # pump action between shots
 		pump_snd_t = 0.22
 	if cur == 7 and not ads and not smart_locks.is_empty():
-		# Homing round: consume the strongest lock that is STILL a
-		# real visible target in cone/range/LOS right now. A stale
-		# lock (target died, hid, or left view) never fires a homing
-		# round at nothing -- the shot falls through straight.
-		var best: Node3D = null
-		var best_v := 0.0
+		# Homing volley: one trigger pull looses one round per
+		# COMPLETED lock on targets STILL real/visible in cone/
+		# range/LOS right now -- a full 3-lock pilot gets 3 homing
+		# rounds. Stale locks (died/hid/left view) never fire at
+		# nothing; with no complete lock the shot falls through
+		# straight. Partial progress past the last whole lock is
+		# kept, and rounds are limited by ammo actually loaded
+		# (the first round was already deducted above).
+		var volley: Array = []  # [target, whole_locks, dist]
 		var fwd7 := -cam.global_transform.basis.z
 		for d in smart_locks.keys():
 			if not _smart_target_valid(d):
 				smart_locks.erase(d)
+				continue
+			var whole := int(floor(float(smart_locks[d]) + 0.0001))
+			if whole < 1:
 				continue
 			var to7 := _aim_point(d) - cam.global_position
 			var dist7 := to7.length()
@@ -5054,19 +5398,38 @@ func _shoot() -> void:
 				continue
 			if not _aim_los(_aim_point(d), d):
 				continue
-			if float(smart_locks[d]) > best_v:
-				best_v = float(smart_locks[d])
-				best = d
-		if best and best_v >= 1.0:
-			smart_locks[best] = best_v - 1.0
-			if float(smart_locks[best]) < 0.05:
-				smart_locks.erase(best)
-			var sr := Node3D.new()
-			sr.set_script(load("res://scripts/smart_round.gd"))
-			sr.position = muzzle.global_position
-			get_parent().add_child(sr)
-			sr.target = best
-			sr.vel = -cam.global_transform.basis.z * 40.0
+			volley.append([d, whole, dist7])
+		if not volley.is_empty():
+			# Strongest stack first if ammo cannot cover every lock.
+			volley.sort_custom(func(a, b): return int(a[1]) > int(b[1]) or (int(a[1]) == int(b[1]) and float(a[2]) < float(b[2])))
+			var rounds_left: int = int(ammo[cur]) + 1  # +1: first round deducted above
+			var fired := 0
+			for entry in volley:
+				if rounds_left <= 0:
+					break
+				var tgt: Node3D = entry[0]
+				var shots := mini(int(entry[1]), rounds_left)
+				rounds_left -= shots
+				var left := float(smart_locks[tgt]) - float(shots)
+				if left < 0.05:
+					smart_locks.erase(tgt)
+				else:
+					smart_locks[tgt] = left
+				for i in shots:
+					var sr := Node3D.new()
+					sr.set_script(load("res://scripts/smart_round.gd"))
+					# Fan the volley slightly so all 3 tracers read on
+					# screen instead of overlapping into one.
+					var side := float(fired % 3 - 1)
+					sr.position = muzzle.global_position + cam.global_transform.basis.x * side * 0.05 + Vector3.UP * absf(side) * 0.03
+					get_parent().add_child(sr)
+					sr.target = tgt
+					sr.vel = (-cam.global_transform.basis.z + cam.global_transform.basis.x * side * 0.06 + Vector3.UP * 0.03).normalized() * (40.0 + float(fired) * 2.0)
+					fired += 1
+			ammo[cur] -= maxi(fired - 1, 0)  # extra volley rounds
+			if fired > 1 and game:
+				for i in range(1, fired):
+					game.play_sfx("smart_fire", 0.06, -3.0, 1.0 + float(i) * 0.05)
 			_update_hud()
 			_smart_check_exhausted()
 			return
@@ -5091,10 +5454,17 @@ func _shoot() -> void:
 			13:
 				g.rocket = true
 				g.blast_radius = 10.0; g.blast_damage = 195.0; g.blast_edge_damage = 65.0
+				if amped_weapon == 13:  # bigger splash; direct hit still instant, no more
+					g.blast_radius = 12.0; g.blast_damage = 220.0; g.blast_edge_damage = 80.0
 			14:
 				g.blast_radius = 3.2; g.blast_damage = 50.0; g.blast_edge_damage = 14.0
+				if amped_weapon == 14:  # magnetised grenades (slight homing)
+					g.homing = true
+					g.blast_radius = 3.8; g.blast_damage = 58.0; g.blast_edge_damage = 18.0
 			_:
 				g.blast_radius = 7.5; g.blast_damage = 115.0; g.blast_edge_damage = 30.0
+				if amped_weapon == 2:  # bigger blast; direct hit still instant
+					g.blast_radius = 9.5; g.blast_damage = 130.0; g.blast_edge_damage = 40.0
 		g.add_collision_exception_with(self)
 		# Converge on the crosshair: the muzzle sits right of the
 		# camera, so firing parallel to the camera ray landed every
@@ -5112,7 +5482,7 @@ func _shoot() -> void:
 		var speed := 34.0
 		g.source_weapon = str(cur)
 		match cur:
-			13: speed = 90.0   # RPG rocket: fast, straight, no arc
+			13: speed = 110.0 if amped_weapon == 13 else 90.0   # RPG rocket: fast, straight, no arc (amped: faster)
 			14: speed = 42.0   # Auto GL: flatter than GL
 		var tof := dist / speed
 		var drop_comp := 0.0 if cur == 13 else minf(0.5 * 9.8 * tof, 6.0)  # rocket flies straight
@@ -5133,7 +5503,7 @@ func _shoot() -> void:
 			var hit := get_world_3d().direct_space_state.intersect_ray(query)
 			if hit and hit.collider.is_in_group("dummy"):
 				_spawn_impact(hit.position)
-				var dmg := float(w["damage"]) * (1.5 if game and game.has_method("awall_amp") and game.awall_amp(global_position, -cam.global_transform.basis.z) else 1.0)
+				var dmg := float(w["damage"]) * (float(game.awall_amp_mult(global_position, -cam.global_transform.basis.z)) if game and game.has_method("awall_amp_mult") else 1.0)
 				if cur == 6:
 					dmg = _shotgun_pellet_damage(from.distance_to(hit.position))
 				else:
@@ -5150,13 +5520,29 @@ func _shoot() -> void:
 				# instant kill vs players (host-validated, any range --
 				# falloff bypassed); NPCs take normal damage (150/175).
 				game.damage_dummy(hit.collider, dmg, hs, str(cur), cur in [8, 9])
+				if cur == 12 and amped_weapon == 12:
+					_hp_splash(hit.position, hit.collider)
 			elif hit:
 				_spawn_impact(hit.position)
+				if cur == 12 and amped_weapon == 12:
+					_hp_splash(hit.position, null)
 	_update_hud()
 	_smart_check_exhausted()
 
 # RPG backblast: cone of smoke/flame venting BACKWARD from the
 # tube on launch (what makes it a rocket, not a grenade launcher).
+# Amped HP Revolver explosive rounds: small splash around impact,
+# never instant vs players (flat chip damage only).
+func _hp_splash(pos: Vector3, exclude: Node) -> void:
+	if not game:
+		return
+	for d in get_tree().get_nodes_in_group("dummy"):
+		if d == exclude:
+			continue
+		var dist: float = pos.distance_to((d as Node3D).global_position)
+		if dist < 2.5:
+			game.damage_dummy(d, lerpf(28.0, 10.0, dist / 2.5), false, "12")
+
 func _spawn_backblast(dir: Vector3) -> void:
 	var fx := Node3D.new()
 	get_parent().add_child(fx)
@@ -5215,8 +5601,6 @@ func _spawn_impact(pos: Vector3) -> void:
 
 func _hud_state() -> Dictionary:
 	var lethal_pick := int(game.settings.get("loadout_lethal", 1)) if game else 1
-	var tac_pick := int(game.settings.get("loadout_tactical", 0)) if game else 0
-	var spec_pick := int(game.settings.get("loadout_special", 0)) if game else 0
 	var d := {"primary": loadout[0], "secondary": loadout[1], "cur": cur,
 		"ammo": [ammo[loadout[0]], ammo[loadout[1]]],
 		"reserve": [reserve[loadout[0]], reserve[loadout[1]]],
@@ -5232,47 +5616,50 @@ func _hud_state() -> Dictionary:
 		d["secondary_title"] = "SHIELD+PISTOL"
 	if hmg_mounted:
 		d["cur"] = -1
-	d["lethal_kind"] = ["axe", "frag", "molotov", "arc", "gravity"][clampi(lethal_pick, 0, 4)]
-	if lethal_pick == 0:
+	var burn_lethal := _burn_lethal_kind()
+	d["lethal_kind"] = burn_lethal if burn_lethal != "" else ["axe", "frag", "molotov", "arc", "gravity"][clampi(lethal_pick, 0, 4)]
+	if burn_lethal != "":
+		d["lethal_ready"] = ordnance_cd <= 0.0 or holding_throw == burn_lethal or (burn_lethal == "satchel" and (burn_satchel_placed or not get_tree().get_nodes_in_group("burn_satchel").is_empty()))
+		d["lethal_status"] = "DETONATE" if (burn_lethal == "satchel" and (burn_satchel_placed or not get_tree().get_nodes_in_group("burn_satchel").is_empty()) and holding_throw == "") else ("READY" if d["lethal_ready"] else "%.0fs" % ordnance_cd)
+	elif lethal_pick == 0:
 		d["lethal_status"] = "x%d" % axe_count
 		d["lethal_ready"] = axe_count > 0
 	else:
-		d["lethal_ready"] = ordnance_cd <= 0.0 or holding_throw in ["frag", "molotov", "arc", "gravity"]
+		d["lethal_ready"] = ordnance_cd <= 0.0 or holding_throw in ["frag", "molotov", "arc", "gravity", "mine", "satchel"]
 		d["lethal_status"] = "READY" if d["lethal_ready"] else "%.0fs" % ordnance_cd
-	d["tactical_kind"] = ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"][clampi(tac_pick, 0, 7)]
+	d["tactical_kind"] = ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"][clampi(_effective_tactical(), 0, 7)]
 	d["tactical_ready"] = tactical_cd <= 0.0
 	d["tactical_status"] = "ACTIVE" if (stim_t > 0.0 or cloak_t > 0.0 or grapple_t > 0.0 or phase_t > 0.0 or pulse_t > 0.0) else ("READY" if tactical_cd <= 0.0 else "%.0fs" % tactical_cd)
-	d["special_kind"] = ["smart", "hmg", "shield"][clampi(spec_pick, 0, 2)]
-	# Clear 1-minute cooldown countdown on the top-right card.
-	var cd_txt := "%d:%02d" % [int(special_cd) / 60, int(special_cd) % 60]
-	d["special_cd"] = special_cd
+	d["special_kind"] = special_kind  # "" unless a card grants a special
+	d["burn_id"] = burn_id
+	d["burn_name"] = String(BURN_NAMES.get(burn_id, ""))
+	d["amped_weapon"] = amped_weapon
+	d["special_cd"] = 0.0  # specials are card-only; no cooldown
 	d["passive_kind"] = ["slide_boost", "jump_boost", "wall_hang", "booster_pack"][_passive()]
-	d["passive_ready"] = not (_passive() == 3 and (booster_cd > 0.0 or jumps >= 2))
+	d["passive_ready"] = not (_passive() == 3 and ((booster_cd > 0.0 and not booster_extra) or jumps >= 2))
 	if wall_hanging:
 		d["passive_status"] = "HANG %.1fs" % wall_hang_t
 	elif _passive() == 3:
-		if booster_cd > 0.0:
+		if booster_cd > 0.0 and booster_extra:
+			d["passive_status"] = "BOOST READY +1"
+		elif booster_cd > 0.0:
 			d["passive_status"] = "BOOST %.0fs" % ceilf(booster_cd)
 		else:
 			d["passive_status"] = "BOOST READY" if jumps < 2 else "BOOST USED"
 	else:
 		d["passive_status"] = "PASSIVE"
 	d["wave"] = int(game.get("wave")) if game else 1
-	match spec_pick:
-		1:
-			d["special_ready"] = special_cd <= 0.0
-			d["special_status"] = ("%d rds" % hmg_ammo if hmg_root else "READY") if special_cd <= 0.0 else ("%d · %s" % [hmg_ammo, cd_txt] if hmg_root else cd_txt)
-		2:
-			d["special_ready"] = shield_active or special_cd <= 0.0
-			if shield_active or shield_in_slot:
-				d["special_status"] = "HP %d" % int(shield_hp)
-			elif special_cd > 0.0:
-				d["special_status"] = cd_txt
-			else:
-				d["special_status"] = "READY"
+	# Card-only special: status is the burned card's name.
+	d["special_status"] = String(BURN_NAMES.get(burn_id, "NO CARD")) if burn_id != "" else "NO CARD"
+	match special_kind:
+		"hmg":
+			d["special_ready"] = hmg_cd <= 0.0 and not hmg_mounted
+		"shield":
+			d["special_ready"] = shield_active or (not shield_broken and not shield_in_slot)
+		"smart":
+			d["special_ready"] = not smart_spent
 		_:
-			d["special_ready"] = not smart_active and special_cd <= 0.0
-			d["special_status"] = ("ACTIVE " + cd_txt) if smart_active and special_cd > 0.0 else ("ACTIVE" if smart_active else (cd_txt if special_cd > 0.0 else "READY"))
+			d["special_ready"] = false
 	return d
 
 func _update_hud() -> void:
@@ -5665,7 +6052,7 @@ func _no_shadow(n: Node) -> void:
 		_no_shadow(c)
 
 func _build_shadow_body() -> void:
-	var skin := clampi(int(game.settings.get("loadout_pilot", 0)), 0, 3) if game else 0
+	var skin := -2 if spectre_camo_on else (clampi(int(game.settings.get("loadout_pilot", 0)), 0, 3) if game else 0)
 	if shadow_body and is_instance_valid(shadow_body) and shadow_skin == skin:
 		return
 	shadow_skin = skin
@@ -5674,7 +6061,7 @@ func _build_shadow_body() -> void:
 	shadow_body = Node3D.new()
 	shadow_body.name = "ShadowBody"
 	add_child(shadow_body)
-	var pilot: Node3D = SHADOW_PILOT_SCENES[skin].instantiate()
+	var pilot: Node3D = (ENEMY_PILOT_SCENE if skin == -2 else SHADOW_PILOT_SCENES[skin]).instantiate()  # Spectre Camo: crimson AI look
 	pilot.scale = Vector3.ONE * 0.93
 	pilot.position = Vector3(0, -0.90, 0)
 	shadow_body.add_child(pilot)
@@ -5708,8 +6095,8 @@ func _update_shadow_body() -> void:
 	if shadow_body == null or not is_instance_valid(shadow_body):
 		_build_shadow_body()
 		return
-	# Rebuild if skin changed in menu/loadout
-	var skin := clampi(int(game.settings.get("loadout_pilot", 0)), 0, 3) if game else 0
+	# Rebuild if skin changed in menu/loadout (or Spectre Camo toggled)
+	var skin := -2 if spectre_camo_on else (clampi(int(game.settings.get("loadout_pilot", 0)), 0, 3) if game else 0)
 	if skin != shadow_skin:
 		_build_shadow_body()
 		return

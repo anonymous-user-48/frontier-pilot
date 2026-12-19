@@ -17,21 +17,18 @@ var joy_knob: Panel
 const Icons = preload("res://scripts/icons.gd")
 var slot_panels: Array = []
 # Proper FPS HUD cards: bottom-center weapons flanked by lethal
-# (left) and tactical (right); special ability top-right.
+# (left) and tactical (right); burn-card chip under the minimap.
 var weapon_cards: Array = []  # {panel, icon, name, ammo}
 var lethal_card := {}
 var tactical_card := {}
 var special_card := {}
 var passive_card := {}
-var hp_panel: Panel
 # Screen-edge vignettes (Logan): red tinge deepens as health
 # lowers; green tinge while stim is active.
 var _vignette_red: ColorRect
 var _vignette_green: ColorRect
 var _vignette_red_strength := 0.0
 var _vignette_green_strength := 0.0
-var hp_fill: Panel
-var hp_label: Label
 var hud_weapon_rects: Array = [Rect2(), Rect2()]
 var _hud_state_key := ""
 var prompt_label: Label
@@ -43,6 +40,8 @@ var score_label: Label
 var announce_label: Label
 var death_card_label: Label
 var smart_warn_label: Label
+var ach_label
+var _ach_t := 0.0
 var oob_label: Label
 var score_bar_label: Label
 var objective_label: Label
@@ -110,10 +109,13 @@ var joy_center := Vector2.ZERO
 var settings_rows: Array = [] # {rect, action, label}
 
 
-# TF2 Smart Pistol HUD: red lock-zone brackets, diamond lock markers
-# with pips, curving red lines from the gun to each lock (the paths
-# the rounds will take) plus lines connecting the locks. The normal
-# crosshair at all while the Smart Pistol is equipped.
+# TF2 Smart Pistol HUD (researched 2026-12-19): wide frame-like
+# reticle -- keep targets inside the red brackets to lock; thin
+# curving red lines from the pistol to each lock show the rounds'
+# paths; diamond lock markers shrink as locks stack, yellow while
+# acquiring, red when enough locks to kill (TF Mk5/Mk6 colour rule);
+# diamond pips under each marker = completed locks (pilots 3).
+# No normal crosshair while the Smart Pistol is equipped.
 class SmartOverlay:
 	extends Control
 	var boxes: Array = []
@@ -121,6 +123,9 @@ class SmartOverlay:
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		set_anchors_preset(Control.PRESET_FULL_RECT)
+	func _process(_d: float) -> void:
+		if active and visible:
+			queue_redraw()  # animate line pulse / marker settle
 	func _diamond(c: Vector2, r: float) -> PackedVector2Array:
 		return PackedVector2Array([c + Vector2(0, -r), c + Vector2(r, 0), c + Vector2(0, r), c + Vector2(-r, 0), c + Vector2(0, -r)])
 	func _draw() -> void:
@@ -130,59 +135,100 @@ class SmartOverlay:
 		if vp.x <= 0.0:
 			vp = get_viewport_rect().size
 		var center := vp * 0.5
-		var red := Color(1.0, 0.18, 0.12, 0.9)
-		var orange := Color(1.0, 0.55, 0.15, 0.95)
-		var cyan := Color(0.35, 0.95, 1.0, 0.9)
-		# Lock-zone corner brackets (keep targets inside to lock)
-		var zw := vp.x * 0.27
-		var zh := vp.y * 0.34
-		var cl := vp.y * 0.055
-		for sx in [-1.0, 1.0]:
-			for sy in [-1.0, 1.0]:
-				var corner := center + Vector2(sx * zw, sy * zh)
-				draw_line(corner, corner - Vector2(sx * cl, 0), red, 3.0, true)
-				draw_line(corner, corner - Vector2(0, sy * cl), red, 3.0, true)
-		# Lines connecting the locks (chain, left to right)
-		var pts: Array = []
+		var t := float(Time.get_ticks_msec()) / 1000.0
+		var any_lock := false
+		var any_full := false
 		for b in boxes:
-			pts.append(b["pos"])
-		pts.sort_custom(func(a, b): return a.x < b.x)
-		for i in range(pts.size() - 1):
-			draw_line(pts[i], pts[i + 1], Color(1.0, 0.35, 0.15, 0.55), 2.0, true)
-		# Curving red lines from the pistol to each lock
-		var origin := Vector2(vp.x * 0.62, vp.y * 0.76)
+			if float(b["prog"]) >= 1.0: any_lock = true
+			if float(b["prog"]) >= float(b.get("cap", 3.0)): any_full = true
+		# Frame colour rule: pale idle, yellow locked, red lethal stack
+		var frame := Color(1.0, 0.30, 0.22, 0.95) if any_full else (Color(1.0, 0.78, 0.20, 0.95) if any_lock else Color(1.0, 0.45, 0.35, 0.75))
+		var red := Color(1.0, 0.16, 0.10, 0.95)
+		var yellow := Color(1.0, 0.80, 0.22, 0.95)
+		# Wide frame reticle: thin edges, heavy corner brackets,
+		# mid-edge ticks (TF2 lock zone)
+		var zw := vp.x * 0.26
+		var zh := vp.y * 0.33
+		var cl := vp.y * 0.075
+		var tl := center + Vector2(-zw, -zh)
+		var tr := center + Vector2(zw, -zh)
+		var br := center + Vector2(zw, zh)
+		var bl := center + Vector2(-zw, zh)
+		var edge := Color(frame.r, frame.g, frame.b, 0.35)
+		draw_line(tl + Vector2(cl, 0), tr - Vector2(cl, 0), edge, 2.0, true)
+		draw_line(bl + Vector2(cl, 0), br - Vector2(cl, 0), edge, 2.0, true)
+		draw_line(tl + Vector2(0, cl), bl - Vector2(0, cl), edge, 2.0, true)
+		draw_line(tr + Vector2(0, cl), br - Vector2(0, cl), edge, 2.0, true)
+		for c in [tl, tr, br, bl]:
+			var sx := 1.0 if c.x < center.x else -1.0
+			var sy := 1.0 if c.y < center.y else -1.0
+			draw_line(c, c + Vector2(sx * cl, 0), frame, 4.0, true)
+			draw_line(c, c + Vector2(0, sy * cl), frame, 4.0, true)
+		# Mid-edge ticks pointing inward
+		for p in [center + Vector2(0, -zh), center + Vector2(0, zh)]:
+			var dir := 1.0 if p.y < center.y else -1.0
+			draw_line(p, p + Vector2(0, dir * vp.y * 0.028), frame, 3.0, true)
+		for p in [center + Vector2(-zw, 0), center + Vector2(zw, 0)]:
+			var dir := 1.0 if p.x < center.x else -1.0
+			draw_line(p, p + Vector2(dir * vp.y * 0.028, 0), frame, 3.0, true)
+		# Curving red lines from the pistol to each lock (bullet paths),
+		# glow pass + core pass, pulse travelling toward the target
+		var origin := Vector2(vp.x * 0.62, vp.y * 0.78)
 		for b in boxes:
 			var target: Vector2 = b["pos"]
 			var prog: float = float(b["prog"])
-			var ctrl := (origin + target) * 0.5 + Vector2((target.x - center.x) * 0.25, -vp.y * 0.10)
+			var cap: float = float(b.get("cap", 3.0))
+			var ctrl := (origin + target) * 0.5 + Vector2((target.x - center.x) * 0.30, -vp.y * 0.12)
 			var line := PackedVector2Array()
-			for i in 25:
-				var t := float(i) / 24.0
-				line.append(origin.lerp(ctrl, t).lerp(ctrl.lerp(target, t), t))
-			var a := 0.30 + 0.65 * clampf(prog / 3.0, 0.0, 1.0)
+			for i in 33:
+				var u := float(i) / 32.0
+				line.append(origin.lerp(ctrl, u).lerp(ctrl.lerp(target, u), u))
+			var a := 0.35 + 0.60 * clampf(prog / cap, 0.0, 1.0)
+			draw_polyline(line, Color(1.0, 0.15, 0.08, a * 0.35), 6.0, true)
 			draw_polyline(line, Color(1.0, 0.20, 0.12, a), 2.5, true)
-		# Lock markers: shrinking diamond + corner brackets + pips
+			var pu := fmod(t * 0.9 + prog * 0.13, 1.0)
+			var pp := origin.lerp(ctrl, pu).lerp(ctrl.lerp(target, pu), pu)
+			draw_circle(pp, 3.0, Color(1.0, 0.55, 0.30, a))
+		# Lock markers: shrinking diamond, yellow acquiring -> red full;
+		# completed locks also shown as filled diamonds stacked in pips
 		for b in boxes:
 			var pos: Vector2 = b["pos"]
 			var prog: float = float(b["prog"])
-			var col := orange if prog >= 1.0 else cyan
-			var r := lerpf(vp.y * 0.075, vp.y * 0.048, clampf(prog / 3.0, 0.0, 1.0))
+			var cap: float = float(b.get("cap", 3.0))
+			var full := prog >= cap
+			var col := red if full else yellow
+			var settle := clampf(prog / cap, 0.0, 1.0)
+			var r := lerpf(vp.y * 0.082, vp.y * 0.046, settle)
+			if full:
+				r *= 1.0 + 0.06 * sin(t * 9.0)  # lethal-stack pulse
+			# Outer acquisition diamond + inner diamond per whole lock
 			draw_polyline(_diamond(pos, r), col, 3.0, true)
-			var bs := r * 1.25
-			var bl := r * 0.45
+			for i in int(floor(prog)):
+				var ir := r * (0.68 - 0.20 * float(i))
+				if ir > 3.0:
+					draw_polyline(_diamond(pos, ir), red, 2.5, true)
+			draw_circle(pos, 3.0, col)
+			# Corner brackets around the marker, closing in as it locks
+			var bs := r * lerpf(1.55, 1.22, settle)
+			var bll := r * 0.42
 			for sx in [-1.0, 1.0]:
 				for sy in [-1.0, 1.0]:
 					var corner := pos + Vector2(sx * bs, sy * bs)
-					draw_line(corner, corner - Vector2(sx * bl, 0), col, 2.5, true)
-					draw_line(corner, corner - Vector2(0, sy * bl), col, 2.5, true)
-			draw_circle(pos, 3.5, col)
-			# Lock pips under the marker (filled = locked rounds)
-			for i in 3:
-				var pip := pos + Vector2((i - 1) * vp.y * 0.028, r + vp.y * 0.030)
+					draw_line(corner, corner - Vector2(sx * bll, 0), col, 2.5, true)
+					draw_line(corner, corner - Vector2(0, sy * bll), col, 2.5, true)
+			# Pips: filled red diamond = completed lock, hollow = pending;
+			# partial lock fills its pip from the bottom via a small bar
+			for i in int(cap):
+				var pip := pos + Vector2((float(i) - (cap - 1.0) * 0.5) * vp.y * 0.034, bs + vp.y * 0.034)
+				var pr := vp.y * 0.013
 				if prog >= float(i + 1):
-					draw_colored_polygon(_diamond(pip, vp.y * 0.011), orange)
+					draw_colored_polygon(_diamond(pip, pr), red)
+				elif prog > float(i):
+					draw_polyline(_diamond(pip, pr), yellow, 2.0, true)
+					var frac := prog - float(i)
+					draw_line(pip + Vector2(-pr, pr + 4.0), pip + Vector2(lerpf(-pr, pr, frac), pr + 4.0), yellow, 3.0, true)
 				else:
-					draw_polyline(_diamond(pip, vp.y * 0.011), Color(1, 1, 1, 0.45), 1.5, true)
+					draw_polyline(_diamond(pip, pr), Color(1, 1, 1, 0.40), 1.5, true)
 
 # Real minimap (Logan): actual map footprints scanned from the built
 # map geometry, player arrow with facing cone. Multiplayer: teammates
@@ -385,12 +431,15 @@ func _mk_label(txt: String, size_px: int, col: Color) -> Label:
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; l.visible = false; add_child(l); return l
 func _build_extra_hud() -> void:
 	announce_label = _mk_label("", 30, Color(1,0.85,0.4))
+	ach_label = _mk_label("", 26, Color(1,0.85,0.25))
 	death_card_label = _mk_label("", 24, Color(1,0.55,0.45))
 	smart_warn_label = _mk_label("⚠ SMART LOCK ON YOU — BREAK LINE OF SIGHT / CLOAK", 24, Color(1,0.25,0.2))
 	oob_label = _mk_label("oops you shouldn't be there", 34, Color(1,0.8,0.3))
 	score_bar_label = _mk_label("", 20, Color(0.9,0.95,1))
 	objective_label = _mk_label("", 22, Color(1,0.8,0.3))
 	sound_label = _mk_label("", 20, Color(1,0.6,0.4))
+func show_achievement(txt: String) -> void:
+	if ach_label: ach_label.text = txt; ach_label.visible = true; _ach_t = 4.5
 func show_announcer(txt: String) -> void:
 	if announce_label: announce_label.text = txt; announce_label.visible = true; _announce_t = 3.2
 func show_death_card(txt: String) -> void:
@@ -403,7 +452,7 @@ func show_oob() -> void:
 	if oob_label: oob_label.visible = true; _oob_t = 2.2
 func _layout_extra() -> void:
 	var vp := get_viewport().get_visible_rect().size
-	for pair in [[announce_label,0.16],[smart_warn_label,0.24],[oob_label,0.30],[death_card_label,0.62],[score_bar_label,0.035],[objective_label,0.09],[sound_label,0.13]]:
+	for pair in [[announce_label,0.16],[ach_label,0.20],[smart_warn_label,0.24],[oob_label,0.30],[death_card_label,0.62],[score_bar_label,0.035],[objective_label,0.09],[sound_label,0.13]]:
 		var l: Label = pair[0]
 		if l: l.position = Vector2(vp.x*0.15, vp.y*float(pair[1])); l.size = Vector2(vp.x*0.7, 44)
 
@@ -481,10 +530,6 @@ func _process(_delta: float) -> void:
 			continue
 		for k in ["panel", "icon", "title", "status"]:
 			c[k].visible = show_cards
-	if hp_panel:
-		hp_panel.visible = show_cards
-		hp_fill.visible = show_cards
-		hp_label.visible = show_cards
 	# Scoped ADS: fade cards/minimap/score so they don't clutter the glass
 	# (the black surround covers them outside the circle anyway).
 	var scope_dim := 0.3 if scope_active else 1.0
@@ -493,10 +538,6 @@ func _process(_delta: float) -> void:
 			continue
 		for k in ["panel", "icon", "title", "status"]:
 			c[k].modulate.a = scope_dim
-	if hp_panel:
-		hp_panel.modulate.a = scope_dim
-		hp_fill.modulate.a = scope_dim
-		hp_label.modulate.a = scope_dim
 	if minimap:
 		minimap.modulate.a = scope_dim
 	if score_panel:
@@ -504,8 +545,9 @@ func _process(_delta: float) -> void:
 		score_label.modulate.a = scope_dim
 	_update_vignettes(game, show_cards, _delta)
 	_layout_extra()
-	_announce_t -= _delta; _oob_t -= _delta; _smart_warn_t -= _delta
+	_announce_t -= _delta; _ach_t -= _delta; _oob_t -= _delta; _smart_warn_t -= _delta
 	if announce_label and _announce_t <= 0.0: announce_label.visible = false
+	if ach_label and _ach_t <= 0.0: ach_label.visible = false
 	if oob_label and _oob_t <= 0.0: oob_label.visible = false
 	if smart_warn_label and _smart_warn_t <= 0.0: smart_warn_label.visible = false
 	if not show_cards:
@@ -590,11 +632,11 @@ func _update_vignettes(game: Node, playing: bool, delta: float) -> void:
 		var player: Node = game.get("player_node")
 		if player:
 			hp_frac = clampf(float(player.get("hp")) / 100.0, 0.0, 1.0)
-			if hp_frac >= 0.60:
-				red_target = pow(1.0 - hp_frac, 2.0) * 0.35
-			elif hp_frac > 0.0:
-				# Noticeable below 50%, heavy below 25% (Logan)
-				red_target = clampf(0.30 + (0.50 - hp_frac) * 1.45, 0.30, 0.92)
+			if hp_frac > 0.0 and hp_frac < 1.0:
+				# Vignette IS the health bar (Logan 2026-12-19): faint
+				# tinge when scratched, clearly red by half health,
+				# heavy closing-in red when critical.
+				red_target = clampf(pow(1.0 - hp_frac, 1.35) * 0.95, 0.0, 0.95)
 			if float(player.get("stim_t")) > 0.0:
 				green_target = 0.50
 	_vignette_red_strength = lerpf(_vignette_red_strength, red_target, 1.0 - exp(-delta * 6.0))
@@ -976,27 +1018,15 @@ func _build_hud_cards() -> void:
 	tactical_card = _make_card()
 	special_card = _make_card()
 	passive_card = _make_card()
-	hp_panel = Panel.new()
-	hp_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hp_panel.add_theme_stylebox_override("panel", _card_style(false))
-	add_child(hp_panel)
-	hp_fill = Panel.new()
-	hp_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var fs := StyleBoxFlat.new()
-	fs.bg_color = Color(0.25, 0.85, 0.45, 0.9)
-	fs.set_corner_radius_all(5)
-	hp_fill.add_theme_stylebox_override("panel", fs)
-	add_child(hp_fill)
-	hp_label = _make_label("HP 100", 16)
-	hp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	# No health bar (Logan 2026-12-19): red vignette is the health indicator.
 	# Legacy center labels replaced by the cards.
 	weapon_label.visible = false
 	ammo_label.visible = false
 	set_hud_state({"primary": 0, "secondary": 3, "cur": 0, "ammo": [30, 12],
 		"reserve": [180, 96], "lethal_kind": "axe", "lethal_status": "x2",
 		"lethal_ready": true, "tactical_kind": "cloak", "tactical_status": "READY",
-		"tactical_ready": true, "special_kind": "smart", "special_status": "READY",
-		"special_ready": true, "hp": 100})
+		"tactical_ready": true, "special_kind": "", "special_status": "",
+		"special_ready": false, "burn_id": "", "burn_name": "", "hp": 100})
 
 func _layout_card(c: Dictionary, rect: Rect2, icon_h_frac: float = 0.58, status_frac: float = 0.26, status_top: bool = false) -> void:
 	c["panel"].position = rect.position
@@ -1096,35 +1126,15 @@ func _layout_hud_cards(vp: Vector2) -> void:
 		_layout_card(weapon_cards[i], hud_weapon_rects[i])
 		x += ww + gap
 	_layout_card(tactical_card, Rect2(Vector2(x, y), Vector2(sw, wh)), 0.52, 0.19, true)
-	# Special + passive cards under the minimap (top-left, Logan)
+	# Burn-card chip + passive card under the minimap (top-left, Logan)
 	var spw := 238.0 * sc
 	var card_x := vp.x * 0.018
 	var card_y := vp.y * 0.035 + vp.y * 0.27 + 8.0 * sc
 	_layout_card(special_card, Rect2(Vector2(card_x, card_y), Vector2(spw, wh)))
-	# Passive indicator under the special card (smaller)
+	# Passive indicator under the burn-card chip (smaller)
 	_layout_card(passive_card, Rect2(Vector2(card_x, card_y + wh + 6.0 * sc), Vector2(spw, 52.0 * sc)), 0.62, 0.24, true)
-	# HP bar bottom-left
-	var hpw := 190.0 * sc
-	hp_panel.position = Vector2(16.0 * sc, vp.y - 40.0 * sc)
-	hp_panel.size = Vector2(hpw, 26.0 * sc)
-	hp_label.position = hp_panel.position + Vector2(8, 0)
-	hp_label.size = Vector2(80.0 * sc, 26.0 * sc)
-	_update_hp_fill()
-
-var _hp_frac := 1.0
 var charge_bg: Panel
 var charge_fill: Panel
-func _update_hp_fill() -> void:
-	if hp_panel == null:
-		return
-	var sc := clampf(get_viewport().get_visible_rect().size.y / 720.0, 0.75, 1.25)
-	var inner := hp_panel.size - Vector2(76.0 * sc, 10.0 * sc)
-	hp_fill.position = hp_panel.position + Vector2(72.0 * sc, 5.0 * sc)
-	hp_fill.size = Vector2(maxf(inner.x * _hp_frac, 0.0), inner.y)
-	var st := hp_fill.get_theme_stylebox("panel") as StyleBoxFlat
-	if st:
-		st.bg_color = Color(0.25, 0.85, 0.45, 0.9) if _hp_frac > 0.45 else (Color(0.95, 0.7, 0.2, 0.95) if _hp_frac > 0.22 else Color(0.95, 0.3, 0.2, 0.95))
-
 const WEAPON_TITLES := {0: "ASSAULT RIFLE", 1: "SMG", 2: "GRENADE LNCHR", 3: "PISTOL",
 	4: "LMG", 5: "REVOLVER", 6: "SHOTGUN", 7: "SMART PISTOL", 8: "DBL-BARREL SNIPER",
 	9: "THUNDER .50", 10: "BURST PISTOL", 11: "AK RIFLE", 12: "HI-PWR REVOLVER",
@@ -1165,7 +1175,7 @@ func set_hud_state(d: Dictionary) -> void:
 		c["panel"].add_theme_stylebox_override("panel", _card_style(selected))
 		c["title"].add_theme_color_override("font_color", Color(0.95, 0.62, 0.18) if selected else Color(0.82, 0.85, 0.9))
 		c["icon"].modulate = Color(1, 1, 1, 1) if selected else Color(0.75, 0.78, 0.84, 0.9)
-	for pair in [[lethal_card, "lethal"], [tactical_card, "tactical"], [special_card, "special"]]:
+	for pair in [[lethal_card, "lethal"], [tactical_card, "tactical"]]:
 		var c2: Dictionary = pair[0]
 		var kind := str(d.get(pair[1] + "_kind", ""))
 		if kind != "":
@@ -1177,6 +1187,35 @@ func set_hud_state(d: Dictionary) -> void:
 		c2["icon"].modulate = Color(1, 1, 1, 1) if ready else Color(0.55, 0.58, 0.64, 0.85)
 		c2["status"].add_theme_color_override("font_color", Color(0.35, 0.9, 1.0) if ready else Color(0.75, 0.78, 0.84))
 		c2["title"].add_theme_color_override("font_color", Color(0.82, 0.85, 0.9))
+	# Burn-card chip (was the special card): active card name for
+	# this life; status/icon come from its special (Smart/HMG/Shield)
+	# when it has one. No card burned = dimmed NO BURN CARD.
+	if not special_card.is_empty():
+		var burn_id := str(d.get("burn_id", ""))
+		var burn_name := str(d.get("burn_name", ""))
+		var spec_kind := str(d.get("special_kind", ""))
+		var spec_status := str(d.get("special_status", ""))
+		var spec_ready: bool = bool(d.get("special_ready", false))
+		if burn_name == "" and burn_id != "":
+			burn_name = str(ITEM_TITLES.get(burn_id, burn_id.replace("_", " ").to_upper()))
+		special_card["title"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		if burn_id == "" and burn_name == "":
+			special_card["icon"].texture = null
+			special_card["title"].text = "NO BURN CARD"
+			special_card["status"].text = ""
+			special_card["panel"].add_theme_stylebox_override("panel", _card_style(false, false))
+			special_card["icon"].modulate = Color(1, 1, 1, 0.35)
+			special_card["title"].add_theme_color_override("font_color", Color(0.5, 0.54, 0.6))
+			special_card["status"].add_theme_color_override("font_color", Color(0.5, 0.54, 0.6))
+		else:
+			special_card["icon"].texture = Icons.item_texture(spec_kind if spec_kind != "" else burn_id)
+			special_card["title"].text = burn_name
+			special_card["status"].text = spec_status if spec_status != "" and spec_status != burn_name and spec_status != "NO CARD" else "ACTIVE"
+			var chip_ready: bool = spec_ready or spec_kind == ""
+			special_card["panel"].add_theme_stylebox_override("panel", _card_style(false, chip_ready))
+			special_card["icon"].modulate = Color(1, 1, 1, 1) if chip_ready else Color(0.55, 0.58, 0.64, 0.85)
+			special_card["title"].add_theme_color_override("font_color", Color(1.0, 0.85, 0.25) if bool(d.get("burn_rare", false)) else Color(0.95, 0.62, 0.18))
+			special_card["status"].add_theme_color_override("font_color", Color(0.35, 0.9, 1.0) if chip_ready else Color(0.75, 0.78, 0.84))
 	if not passive_card.is_empty() and d.has("passive_kind"):
 		var pk := str(d["passive_kind"])
 		passive_card["icon"].texture = Icons.item_texture(pk)
@@ -1187,9 +1226,6 @@ func set_hud_state(d: Dictionary) -> void:
 		passive_card["icon"].modulate = Color(1, 1, 1, 1) if passive_ready else Color(0.55, 0.58, 0.64, 0.85)
 		passive_card["status"].add_theme_color_override("font_color", Color(0.35, 0.9, 1.0) if passive_ready else Color(0.75, 0.78, 0.84))
 		passive_card["title"].add_theme_color_override("font_color", Color(0.82, 0.85, 0.9))
-	_hp_frac = clampf(float(d.get("hp", 100)) / 100.0, 0.0, 1.0)
-	hp_label.text = "HP %d  W%d" % [int(d.get("hp", 100)), int(d.get("wave", 1))]
-	_update_hp_fill()
 
 func _place_knob(offset: Vector2) -> void:
 	var vp := get_viewport().get_visible_rect().size

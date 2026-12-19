@@ -13,21 +13,73 @@ var molotov := false  # breaks into a burning fire zone (DoT)
 var smoke := false
 var arc_star := false
 var gravity_star := false
+var gravity_t := -1.0  # stuck gravity well timer; expires, never explodes
 var stuck := false
 var fuse_t := -1.0  # pops a smoke cloud blocking enemy LOS
 var source_weapon := "frag"  # profile kill attribution
 var direct_body: Node = null  # dummy the projectile physically hit
+# Burn-card ordnance / amps (Logan 2026-12-19)
+var mine := false  # Personal Alarm: sticks, proximity trigger
+var satchel := false  # Surplus Satchels: sticks, remote detonate
+var amped_smoke := false  # Amped Smoke: cloud damages + reveals
+var homing := false  # Amped Auto GL magnetised grenades
+var arm_t := 0.0  # mine arming delay after sticking
+var smoke_t := 0.0
+var smoke_tick := 0.0
+var smoke_pos := Vector3.ZERO
 var fire_t := 0.0
 var fire_tick := 0.0
 var fire_pos := Vector3.ZERO
 
 func _ready() -> void:
+	if mine or satchel:
+		life = 60.0  # placed charges persist; expiry detonates
+	if satchel:
+		add_to_group("burn_satchel")
 	var col := CollisionShape3D.new()
 	var shape := SphereShape3D.new()
 	shape.radius = 0.09
 	col.shape = shape
 	add_child(col)
-	if molotov or smoke:
+	if mine:
+		var disc := MeshInstance3D.new()
+		var dm := CylinderMesh.new()
+		dm.top_radius = 0.16; dm.bottom_radius = 0.19; dm.height = 0.07; dm.radial_segments = 16
+		var dmat := StandardMaterial3D.new()
+		dmat.albedo_color = Color(0.16, 0.18, 0.20)
+		dm.material = dmat
+		disc.mesh = dm
+		add_child(disc)
+		var eye := MeshInstance3D.new()
+		var em := SphereMesh.new()
+		em.radius = 0.04; em.height = 0.08
+		var emat := StandardMaterial3D.new()
+		emat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		emat.albedo_color = Color(1.0, 0.2, 0.15)
+		em.material = emat
+		eye.mesh = em
+		eye.position = Vector3(0, 0.06, 0)
+		add_child(eye)
+	elif satchel:
+		var pack := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(0.30, 0.10, 0.21)
+		var pmat := StandardMaterial3D.new()
+		pmat.albedo_color = Color(0.30, 0.32, 0.22)
+		pm.material = pmat
+		pack.mesh = pm
+		add_child(pack)
+		var charge := MeshInstance3D.new()
+		var cm2 := BoxMesh.new()
+		cm2.size = Vector3(0.15, 0.05, 0.09)
+		var cmat := StandardMaterial3D.new()
+		cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		cmat.albedo_color = Color(0.95, 0.45, 0.12)
+		cm2.material = cmat
+		charge.mesh = cm2
+		charge.position = Vector3(0, 0.07, 0)
+		add_child(charge)
+	elif molotov or smoke:
 		var bottle := MeshInstance3D.new()
 		var bm := CylinderMesh.new()
 		bm.top_radius = 0.03; bm.bottom_radius = 0.045; bm.height = 0.22; bm.radial_segments = 12
@@ -113,9 +165,24 @@ func _ready() -> void:
 	max_contacts_reported = 4
 	body_entered.connect(_on_body)
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if rocket and linear_velocity.length() > 3.0:
 		look_at(global_position + linear_velocity, Vector3.UP)
+	if homing and not exploded and not stuck:
+		# Magnetised grenade: slight steer toward nearest enemy
+		# dummy/peer within 12m, speed preserved.
+		var best: Node3D = null
+		var best_d := 12.0
+		for d in get_tree().get_nodes_in_group("dummy"):
+			var dn := d as Node3D
+			if dn == null or not dn.is_visible_in_tree():
+				continue
+			var dd := global_position.distance_to(dn.global_position)
+			if dd < best_d:
+				best_d = dd; best = dn
+		if best and linear_velocity.length() > 3.0:
+			var want := (best.global_position + Vector3(0, 0.4, 0) - global_position).normalized() * linear_velocity.length()
+			linear_velocity = linear_velocity.lerp(want, clampf(delta * 1.6, 0.0, 1.0))
 
 func _process(delta: float) -> void:
 	if fuse_t > 0.0:
@@ -124,11 +191,23 @@ func _process(delta: float) -> void:
 		if fuse_t <= 0.0 and not exploded:
 			exploded = true; visible = true; _explode.call_deferred()
 		return
-	if gravity_star and not exploded:
-		for d in get_tree().get_nodes_in_group("dummy"):
-			var dd := global_position.distance_to(d.global_position)
-			if dd < 9.0 and dd > 1.2 and d is Node3D:
-				(d as Node3D).global_position += (global_position - d.global_position).normalized() * delta * 5.0
+	if gravity_star:
+		# Gravity Star (Logan 2026-12-19): sticks on impact, pulls
+		# enemies in for a few seconds, then expires. NO explosion,
+		# no blast damage, no explosion boost -- ever.
+		if stuck:
+			for d in get_tree().get_nodes_in_group("dummy"):
+				var dd := global_position.distance_to(d.global_position)
+				if dd < 9.0 and dd > 1.2 and d is Node3D:
+					(d as Node3D).global_position += (global_position - d.global_position).normalized() * delta * 5.0
+			gravity_t -= delta
+			if gravity_t <= 0.0:
+				queue_free()  # pull done: expire harmlessly
+			return
+		life -= delta
+		if life <= 0.0:
+			queue_free()  # never stuck: fizzle, do not explode
+		return
 	if fire_t > 0.0:
 		fire_t -= delta
 		fire_tick -= delta
@@ -144,12 +223,50 @@ func _process(delta: float) -> void:
 		if fire_t <= 0.0:
 			queue_free()
 		return
+	if smoke_t > 0.0:
+		# Amped Smoke cloud: damages + reveals enemies inside.
+		smoke_t -= delta
+		smoke_tick -= delta
+		if smoke_tick <= 0.0:
+			smoke_tick = 0.5
+			var sgame := get_tree().get_first_node_in_group("game")
+			for d in get_tree().get_nodes_in_group("dummy"):
+				if smoke_pos.distance_to(d.global_position) < 5.0 and sgame:
+					sgame.damage_dummy(d, 12.0, false, "smoke")
+			if sgame and sgame.has_method("pulse_reveal"):
+				sgame.pulse_reveal(0.7)
+		if smoke_t <= 0.0:
+			queue_free()
+		return
+	if mine and stuck and not exploded:
+		arm_t = maxf(arm_t - delta, 0.0)
+		if arm_t <= 0.0:
+			for d in get_tree().get_nodes_in_group("dummy"):
+				var dn := d as Node3D
+				if dn and dn.is_visible_in_tree() and global_position.distance_to(dn.global_position) < 3.5:
+					exploded = true
+					_explode.call_deferred()
+					break
 	life -= delta
 	if life <= 0.0 and not exploded:
 		exploded = true
 		_explode.call_deferred()
 
+func detonate() -> void:
+	# Surplus Satchels remote trigger (player lethal press).
+	if not exploded:
+		exploded = true
+		_explode.call_deferred()
+
 func _on_body(b: Node) -> void:
+	if (mine or satchel) and not stuck:
+		stuck = true; freeze = true; arm_t = 0.6
+		linear_velocity = Vector3.ZERO; angular_velocity = Vector3.ZERO
+		return
+	if gravity_star and not stuck:
+		stuck = true; freeze = true; gravity_t = 2.5  # stick + pull, no explosion on impact
+		linear_velocity = Vector3.ZERO; angular_velocity = Vector3.ZERO
+		return
 	if arc_star and not stuck:
 		stuck = true; freeze = true; fuse_t = 0.75  # stick + fuse tell
 		if b is Node3D: reparent(b)
@@ -174,7 +291,8 @@ func _explode() -> void:
 	if smoke:
 		_start_smoke()
 		return
-	if gravity_star: blast_radius = 8.0; blast_damage = 70.0
+	if gravity_star:
+		queue_free(); return  # defense: gravity stars never explode
 	var game := get_tree().get_first_node_in_group("game")
 	if game:
 		game.play_sfx_3d("explosion", global_position)
@@ -329,6 +447,12 @@ func _start_fire() -> void:
 # checks treat it as a blocker.
 func _start_smoke() -> void:
 	var pos := global_position
+	if amped_smoke:
+		smoke_pos = pos
+		smoke_t = 8.0
+		smoke_tick = 0.0
+		freeze = true
+		visible = false
 	var game := get_tree().get_first_node_in_group("game")
 	if game and game.has_method("add_smoke"):
 		game.add_smoke(pos, 5.0, 8.0)
@@ -356,4 +480,5 @@ func _start_smoke() -> void:
 	fx.get_tree().create_timer(8.2).timeout.connect(func() -> void:
 		if is_instance_valid(fx):
 			fx.queue_free())
-	queue_free()
+	if not amped_smoke:
+		queue_free()  # amped: node lives on ticking damage/reveal, frees at smoke_t end

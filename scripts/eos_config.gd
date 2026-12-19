@@ -19,7 +19,7 @@ extends RefCounted
 ## server / trusted-server client here.
 
 const PRODUCT_NAME := "Frontier Pilot"
-const PRODUCT_VERSION := "0.1.13"
+const PRODUCT_VERSION := "0.1.14"
 
 const PRODUCT_ID := "168ab2253e4c422cb10ff13d46f3db0e"
 const SANDBOX_ID := "774ea595a69140dc91ede658b2ab2e9f"
@@ -36,7 +36,7 @@ const ENCRYPTION_KEY := "a72d10ca5b068e8272ba3722d06ab03c567a25bce0d075bd7a62eca
 # build has a different value cannot join each other's lobbies.
 # Bump it whenever the multiplayer protocol (RPCs) changes.
 const GAME_ID := "frontier-pilot"
-const GAME_VERSION := "fp-eos-10"
+const GAME_VERSION := "fp-eos-11"
 const BUCKET_ID := "frontier-pilot"
 const SOCKET_NAME := "FrontierPilot"
 
@@ -49,6 +49,16 @@ const SOCKET_NAME := "FrontierPilot"
 # message instead of failing.
 const GAUNTLET_LEADERBOARD_ID := "GAUNTLET_BEST_TIME"
 const GAUNTLET_STAT_NAME := "GAUNTLET_TIME_MS"
+
+# Pilot XP global leaderboard (Epic Developer Portal definitions,
+# see eos-test/EOS_NOTES.md "Pilot XP leaderboard setup"):
+# stat PLAYER_XP (aggregation MAX, integer lifetime XP, so EOS
+# itself keeps each player's highest total) + leaderboard
+# PLAYER_XP_LEADERBOARD on that stat (aggregation MAX, sort
+# descending, never expire). Until those exist in the portal the
+# game shows local level/XP and a "not set up yet" message.
+const PLAYER_XP_STAT := "PLAYER_XP"
+const PLAYER_LEADERBOARD_ID := "PLAYER_XP_LEADERBOARD"
 
 
 static func is_configured() -> bool:

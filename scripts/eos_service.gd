@@ -123,9 +123,9 @@ func ensure_login(pilot_name: String) -> bool:
 			return _timeout_fail("Step 1/3 (starting Epic)", SETUP_TIMEOUT)
 		if not setup.value:
 			return _fail("Step 1/3 failed: could not start Epic Online Services", HPlatform.last_result)
-	_set_status("Step 2/3: logging in to Epic (anonymous, no account)...")
+	_set_status("Step 2/3: logging in to Epic...")
 	var login := await _with_timeout(
-		func() -> bool: return await HAuth.login_anonymous_async(name),
+		func() -> bool: return await HAuth.login_auto_async(name),
 		LOGIN_TIMEOUT)
 	if not login.done:
 		return _timeout_fail("Step 2/3 (Epic login)", LOGIN_TIMEOUT)
@@ -451,3 +451,201 @@ func gauntlet_leaderboard(pilot_name: String, submit_ms: int = 0) -> Dictionary:
 	out.state = "ok"
 	out.message = "Global leaderboard (top %d). New times can take a little while to appear." % entries.size()
 	return out
+
+# --- Pilot XP global leaderboard ---
+# Stat PLAYER_XP (portal aggregation MAX, so EOS itself keeps each
+# player's highest lifetime XP) ranked by leaderboard
+# PLAYER_XP_LEADERBOARD (aggregation MAX, descending, never
+# expire). Both must be created in the Epic Developer Portal (see
+# EOS_NOTES.md); until then every call returns state "not_set_up"
+# and the game falls back to local level/XP. Never blocks/crashes.
+# Returns {state, entries:[{rank, score, name, is_me}], my_rank,
+# my_score, message}; score = lifetime XP. submit_xp > 0 ingests
+# that total first (MAX aggregation keeps the highest, which also
+# restores a total after a reinstall).
+func player_leaderboard(pilot_name: String, submit_xp: int = 0) -> Dictionary:
+	var out := {"state": "error", "entries": [], "my_rank": 0,
+		"my_score": 0, "message": ""}
+	if not is_configured():
+		out.state = "not_set_up"
+		out.message = "Global leaderboard not set up yet (Epic IDs missing)."
+		return out
+	if not await ensure_login(pilot_name):
+		out.state = "offline"
+		out.message = "Global leaderboard unavailable — could not reach Epic. Your level/XP are saved on this device."
+		return out
+	# Is the leaderboard defined in the portal yet?
+	var definitions := await HLeaderboards.get_leaderboard_definitions_async()
+	var found := false
+	for d in definitions:
+		if d.leaderboard_id == EosConfig.PLAYER_LEADERBOARD_ID:
+			found = true
+	if not found:
+		out.state = "not_set_up"
+		out.message = "Global leaderboard not set up yet — create stat %s (MAX) + leaderboard %s (MAX, descending, never expire) in the Epic Developer Portal. Your level/XP are saved on this device." % [EosConfig.PLAYER_XP_STAT, EosConfig.PLAYER_LEADERBOARD_ID]
+		return out
+	if submit_xp > 0:
+		var ok := await HStats.ingest_stat_async(EosConfig.PLAYER_XP_STAT, submit_xp)
+		if not ok:
+			out.state = "error"
+			out.message = "Could not submit your XP to Epic (%s). Level/XP saved on this device." % EOS.result_str(HStats.last_result)
+			return out
+	var records := await HLeaderboards.get_leaderboard_records_async(EosConfig.PLAYER_LEADERBOARD_ID, 25)
+	if HLeaderboards.last_result != EOS.Result.Success:
+		out.state = "error"
+		out.message = "Global leaderboard unavailable (%s). Level/XP saved on this device." % EOS.result_str(HLeaderboards.last_result)
+		return out
+	var entries: Array = []
+	for r in records:
+		var is_me: bool = r.product_user_id == HAuth.product_user_id
+		entries.append({"rank": r.rank, "score": r.score,
+			"name": r.display_name if r.display_name != "" else "Pilot",
+			"is_me": is_me})
+		if is_me:
+			out.my_rank = r.rank
+			out.my_score = r.score
+	out.entries = entries
+	if int(out.my_rank) == 0:
+		# Outside the returned ranks (or score not recalculated yet):
+		# still show own score if EOS has one.
+		var mine := await HLeaderboards.get_user_rank_async(EosConfig.PLAYER_LEADERBOARD_ID)
+		if mine != null:
+			out.my_rank = mine.rank
+			out.my_score = mine.score
+	out.state = "ok"
+	out.message = "Global leaderboard (top %d). New XP can take a little while to appear." % entries.size()
+	return out
+
+# --- Achievements sync (portal definitions: EOS_NOTES.md) ---
+# Returns the ids EOS accepted; [] keeps them queued locally.
+func unlock_achievements(pilot_name: String, ids: Array) -> Array:
+	if ids.is_empty() or not is_configured():
+		return []
+	if not await ensure_login(pilot_name):
+		return []
+	var packed := PackedStringArray()
+	for id in ids:
+		packed.append(String(id))
+	var ok: bool = await HAchievements.unlock_achievements_async(packed)
+	return ids.duplicate() if ok else []
+
+# --- Account recovery: Epic account link + cloud profile ---
+# Linking attaches the Epic account (email sign-in) to THIS
+# device's anonymous product user via EOS_Connect_LinkAccount,
+# so leaderboards/achievements/cloud backup survive a new
+# phone: sign in with Epic there and the same product user
+# comes back. Prerequisites (portal, EOS_NOTES.md): Epic
+# Account Services application + brand settings, and a
+# GameClient policy linked to it — the Peer2Peer policy alone
+# cannot do Auth login, so until that exists this returns a
+# plain portal-setup message and nothing is changed.
+const PROFILE_CLOUD_FILE := "frontier_pilot_profile.dat"
+
+func _account_fail(msg: String) -> Dictionary:
+	_set_status(msg)
+	return {"ok": false, "message": msg}
+
+func link_epic_account(pilot_name: String) -> Dictionary:
+	if busy:
+		return _account_fail("Already working on it — wait for it to finish.")
+	if not is_configured():
+		return _account_fail(NOT_SET_UP)
+	busy = true
+	var out := await _link_epic_account(pilot_name)
+	busy = false
+	return out
+
+func _link_epic_account(pilot_name: String) -> Dictionary:
+	if not await ensure_login(pilot_name):
+		return _account_fail(status)
+	var device_puid := HAuth.product_user_id
+	if HAuth.has_epic_account():
+		return {"ok": true, "message": "Epic account already linked to this pilot. Sign in with Epic on a new phone to recover."}
+	_set_status("Opening Epic sign-in in your browser — sign in with your email there, then come back.")
+	var opts := EOS.Auth.LoginOptions.new()
+	opts.credentials = EOS.Auth.Credentials.new()
+	opts.credentials.type = EOS.Auth.LoginCredentialType.AccountPortal
+	opts.scope_flags = EOS.Auth.AuthScopeFlags.BasicProfile
+	var auth_ret: Dictionary = await EOS.Auth.AuthInterface.login(opts).completed
+	if not EOS.is_success(auth_ret):
+		return _account_fail("Epic sign-in failed (%s). If it keeps failing, Epic Account Services probably isn't set up in the portal yet (see EOS_NOTES.md) — your pilot is unchanged; the recovery code below works today." % EOS.result_str(auth_ret.result_code))
+	var epic_id := String(auth_ret.get("local_user_id", ""))
+	var token_ret: Dictionary = EOS.Auth.AuthInterface.copy_user_auth_token(
+		EOS.Auth.CopyUserAuthTokenOptions.new(), epic_id)
+	if not EOS.is_success(token_ret):
+		return _account_fail("Epic sign-in worked but no token came back (%s). Pilot unchanged." % EOS.result_str(token_ret.result_code))
+	var login_opts := EOS.Connect.LoginOptions.new()
+	login_opts.credentials = EOS.Connect.Credentials.new()
+	login_opts.credentials.type = EOS.ExternalCredentialType.Epic
+	login_opts.credentials.token = token_ret.user_auth_token.access_token
+	var connect_ret: Dictionary = await EOS.Connect.ConnectInterface.login(login_opts).completed
+	if EOS.is_success(connect_ret):
+		if String(connect_ret.get("local_user_id", "")) == device_puid:
+			return {"ok": true, "message": "Epic account linked! Sign in with Epic on a new phone to recover this pilot."}
+		# Epic account already owns a different product user.
+		# Never merge/delete either side silently: restore the
+		# device login and explain. (TransferDeviceIdAccount is
+		# destructive, so it is deliberately not used.)
+		await _restore_device_login(pilot_name)
+		return _account_fail("That Epic account already has its own Frontier Pilot identity, so it can't also link this device's pilot. Nothing was merged or deleted. Use the recovery code to move this profile, or sign in with Epic to play as that identity.")
+	if connect_ret.result_code == EOS.Result.InvalidUser and connect_ret.get("continuance_token") != null:
+		var link_opts := EOS.Connect.LinkAccountOptions.new()
+		link_opts.local_user_id = device_puid
+		link_opts.continuance_token = connect_ret.continuance_token
+		var link_ret: Dictionary = await EOS.Connect.ConnectInterface.link_account(link_opts).completed
+		if EOS.is_success(link_ret):
+			_set_status("Epic account linked.")
+			return {"ok": true, "message": "Epic account linked! Sign in with Epic on a new phone to recover this pilot (leaderboards, achievements, cloud profile)."}
+		return _account_fail("Linking failed (%s). Pilot unchanged; recovery code below still works." % EOS.result_str(link_ret.result_code))
+	return _account_fail("Epic link check failed (%s). Pilot unchanged." % EOS.result_str(connect_ret.result_code))
+
+func _restore_device_login(pilot_name: String) -> void:
+	await HAuth.logout_async()
+	await ensure_login(pilot_name)
+
+# New-phone recovery: sign in with Epic (email). If that Epic
+# account was linked, the same product user returns.
+func sign_in_epic_account() -> Dictionary:
+	if busy:
+		return _account_fail("Already working on it — wait for it to finish.")
+	if not is_configured():
+		return _account_fail(NOT_SET_UP)
+	busy = true
+	if HAuth.is_logged_in() and not HAuth.has_epic_account():
+		await HAuth.logout_async()
+	if not HPlatform.is_ready():
+		var setup := await _with_timeout(
+			func() -> bool: return await HPlatform.setup_eos_async(EosConfig.make_credentials()),
+			SETUP_TIMEOUT)
+		if not setup.done or not setup.value:
+			busy = false
+			return _account_fail("Could not start Epic Online Services. Check your connection and try again.")
+	_set_status("Opening Epic sign-in in your browser — sign in with your email there, then come back.")
+	var ok: bool = await HAuth.login_account_portal_async()
+	busy = false
+	if ok and HAuth.has_epic_account():
+		return {"ok": true, "message": "Signed in with Epic as %s. Tap CLOUD RESTORE to pull your backed-up profile." % HAuth.display_name}
+	return _account_fail("Epic sign-in failed (%s). If it keeps failing, Epic Account Services probably isn't set up in the portal yet (see EOS_NOTES.md). A recovery code still works." % EOS.result_str(HAuth.last_result))
+
+func backup_profile(pilot_name: String, data: Dictionary) -> bool:
+	if not is_configured():
+		_set_status(NOT_SET_UP)
+		return false
+	if not await ensure_login(pilot_name):
+		return false
+	var ok: bool = await HStorage.save_async(PROFILE_CLOUD_FILE, data)
+	if not ok:
+		_set_status("Cloud backup failed (%s). Recovery code below still works." % EOS.result_str(HStorage.last_result))
+	return ok
+
+func restore_profile(pilot_name: String) -> Dictionary:
+	if not is_configured():
+		_set_status(NOT_SET_UP)
+		return {}
+	if not await ensure_login(pilot_name):
+		return {}
+	var data = await HStorage.load_async(PROFILE_CLOUD_FILE)
+	if data is Dictionary:
+		return data
+	_set_status("No cloud profile found for this identity (%s). Back up first on the old phone, or use a recovery code." % EOS.result_str(HStorage.last_result))
+	return {}

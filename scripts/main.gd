@@ -73,12 +73,13 @@ const TRIG_RELEASE := 0.45
 var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "speed_unit": 0, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "hitmarker_vol": 0.85, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
 	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 3, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1,
 	"loadout_passive2": 0, "burn_card_armed": false, "cards_smart": 3, "cards_hmg": 2, "cards_shield": 2,
+	"burn_deck": {}, "burn_slots": ["", "", ""], "burn_v": 0, "player_lb_cache": "", "burn_next_rare": false, "burn_kill_counter": 0,
 	"xp": 0, "level": 1, "credits": 0, "calling_card": 0, "camo": 0, "weapon_mastery": {}, "challenge_progress": {}, "challenge_day": "",
 	"fps_cap": 1, "dyn_scale_on": false, "watchdog_on": true, "announcer_on": true, "subtitles_on": true, "sound_icons_on": true,
 	"touch_preset": 0, "sens_fire_mult": 0.85, "sens_ads_mult": 0.75, "sens_vert_mult": 0.8, "sens_shape": 0, "gyro_mode_v2": 0,
 	"custom_health": 100, "custom_respawn": 3, "custom_score_mult": 1.0, "custom_time_mult": 1.0, "custom_tacticals": true,
 	"custom_nitro": false, "everyone_tactical": -1, "mixtape_on": false, "bot_backfill": true, "telemetry_on": true,
-	"gauntlet_best_v2": 0.0, "gauntlet_splits_v2": [], "stats_all": {}, "blocked_peers": [], "layout_code": ""}
+	"gauntlet_best_v2": 0.0, "gauntlet_splits_v2": [], "gauntlet_best_v3": 0.0, "gauntlet_splits_v3": [], "achievements": {}, "ach_stats": {}, "ach_pending_sync": [], "epic_linked": false, "stats_all": {}, "blocked_peers": [], "layout_code": ""}
 var state := "menu"  # menu / playing / paused
 var kills := 0
 var wave := 1
@@ -137,6 +138,7 @@ var enemies: Array = []  # enemy pilot AI state dicts
 var _enemy_shot_snd_t := 0.0
 var _enemy_cull_t := 0.0
 const PilotRigid = preload("res://scripts/pilot_rigid.gd")
+const BurnCards = preload("res://scripts/burn_cards.gd")
 const ENEMY_PILOT_SCENE := preload("res://assets/models/pilot_enemy_red_animated.glb")
 const ENEMY_RIFLE_SCENE := preload("res://assets/models/weapon_assault_rifle.glb")
 var needs_reset := false
@@ -208,7 +210,7 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-10"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-11"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
 const PVP_DAMAGE_SCALE := 0.65  # TTK middle (Logan #1): between 0.5 slow and 0.8 fast  # player-vs-player only (Logan: TTK up again); NPC damage unchanged
@@ -261,7 +263,10 @@ var gauntlet_ghost: Node3D
 var gauntlet_record: Array = []
 var gauntlet_ghost_data: Array = []
 var gauntlet_rec_t := 0.0
-var gauntlet_checkpoint := Vector3(-88, 2, 0)
+var gauntlet_checkpoint := Vector3(51.7, 2, -5.4)
+var gauntlet_checkpoint_yaw := PI
+var gauntlet_prev_angle := 0.0
+var gauntlet_progress := 0.0
 var gauntlet_results: PanelContainer
 var gauntlet_results_label: Label
 var gauntlet_cp_idx := 0
@@ -272,9 +277,26 @@ var gauntlet_prev_best := 0.0
 var gauntlet_new_pb := false
 var gauntlet_lb_text := ""  # formatted global leaderboard / fallback
 var gauntlet_lb_busy := false
-# TF2-style target scoring (Logan 2026-12-18): 15 hologram targets
-# along the course, +2.0 s per missed target added to the raw time.
-# PB / medals / leaderboard all use the FINAL (raw + penalty) time.
+# Burn cards (catalogue scripts/burn_cards.gd; deck/slots in settings)
+var burn_active: String = ""       # card burning this life
+var burn_pending: String = ""      # picked on death screen, burns on respawn
+var burn_burned: int = 0           # burns this match (max 3)
+var burn_last_death_pos: Vector3 = Vector3.ZERO
+var burn_select_choices: Array = []  # Select a Burn Card wild choices
+var burn_dice_effect: String = ""  # Roll the Dice current sub-effect
+var player_lb_text: String = ""    # formatted pilot XP leaderboard / fallback
+var player_lb_busy := false
+var _burn_has_death_pos := false
+var _burn_dead_flag := false
+var _burn_intel_t := 0.0
+var _burn_spider_t := 0.0
+var _burn_dice_t := 0.0
+var _burn_mines: Array = []
+var _burn_satchel: Node3D = null
+# TF2-style target scoring: 18 hologram targets around the
+# circle loop, +2.0 s per missed target. PB / medals /
+# leaderboard use the FINAL (raw + penalty) time. PB versioned
+# gauntlet_best_v3 (circle, Logan 2026-12-19); v2 stays saved.
 var gauntlet_targets: Array = []
 var gauntlet_targets_hit := 0
 var gauntlet_final_t := 0.0
@@ -282,32 +304,24 @@ var gauntlet_speed_sum := 0.0
 var gauntlet_speed_max := 0.0
 var gauntlet_high_t := 0.0
 var gauntlet_high_kills := 0
-const GAUNTLET_TARGET_TOTAL := 15
+const GAUNTLET_TARGET_TOTAL := 18
 const GAUNTLET_MISS_PENALTY := 2.0
-const GAUNTLET_HIGH_SPEED := 9.72  # 35 km/h, TF2 high-speed line
-# Medals re-based for target shooting on touch (design call):
-# old 23/29/36 was movement-only. Gold now needs a fast clean run.
-const GAUNTLET_MEDALS := [30.0, 38.0, 48.0]  # v2 course re-based  # gold / silver / bronze (final time)
-# Target spots mirror TF2 grouping: 3-cluster, wall singles,
-# 3-cluster, single, pair, single, wall singles, final single.
-const GAUNTLET_TARGET_POS := [
-	Vector3(-70, 1.3, -2.4), Vector3(-70, 1.3, 0), Vector3(-70, 1.3, 2.4),
-	Vector3(-44, 2.6, 2.2), Vector3(-34, 2.6, -2.2),
-	Vector3(-16, 7.3, -3.2), Vector3(-16, 7.3, 0), Vector3(-16, 7.3, 3.2),
-	Vector3(18, 2.0, 3.0),
-	Vector3(36, 4.3, 3.2), Vector3(36, 4.3, 6.8),
-	Vector3(49, 1.6, 3.2),
-	Vector3(82, 3.0, 2.2), Vector3(94, 3.0, -2.2),
-	Vector3(112, 2.6, 0),
+const GAUNTLET_HIGH_SPEED := 9.72
+# Medals for ~327 m circle (design call, needs playtest).
+const GAUNTLET_MEDALS := [34.0, 44.0, 58.0]
+const GAUNTLET_TARGET_SPOTS := [
+	[24.0, 49.6, 1.3], [24.0, 52.0, 1.3], [24.0, 54.4, 1.3],
+	[66.0, 54.2, 2.6], [84.0, 49.8, 2.6],
+	[120.0, 48.8, 4.6], [120.0, 52.0, 4.6], [120.0, 55.2, 4.6],
+	[150.0, 55.0, 2.0], [172.0, 48.0, 4.3],
+	[196.0, 55.2, 1.6], [210.0, 48.8, 3.4],
+	[252.0, 54.2, 3.0], [272.0, 49.8, 3.0],
+	[300.0, 49.6, 1.3], [300.0, 54.4, 1.3],
+	[322.0, 52.0, 2.0], [345.0, 52.0, 2.6],
 ]
-# [x trigger, respawn point, split name]
 const GAUNTLET_CPS := [
-	[-56.0, Vector3(-56, 2, 0), "wall chain"],
-	[-14.0, Vector3(-18, 8, 0), "slant"],
-	[12.0, Vector3(12, 2, 0), "crouch kick"],
-	[48.0, Vector3(48, 2, 0), "slide gate"],
-	[70.0, Vector3(72, 7, 0), "wall chain 2"],
-	[104.0, Vector3(104, 2, 0), "boost pad"],
+	[50.0, "wall chain"], [100.0, "slant"], [140.0, "crouch kick"],
+	[190.0, "slide gate"], [230.0, "wall chain 2"], [290.0, "boost pad"],
 ]
 var _mp_rtt_ms := 0.0
 var _mp_ping_t := 0.0
@@ -403,6 +417,7 @@ func _physics_process(delta: float) -> void:
 			get_tree().call_group("hud", "show_oob")
 		_oob_check()
 		pulse_reveal_t = maxf(pulse_reveal_t - delta, 0.0)
+		_burn_tick(delta)
 		spawn_protect_t = maxf(spawn_protect_t - delta, 0.0)
 		_sound_icon_t -= delta
 		if _sound_icon_t <= 0.0: sound_icon_text = ""
@@ -471,6 +486,7 @@ func start_game(dev := false) -> void:
 	if gauntlet_active:
 		_gauntlet_reset()
 	_setup_gamemode()
+	burn_match_start()  # reset burn cap; burn pre-picked card (off in Gauntlet)
 	state = "playing"
 	clear_input_state()
 	get_tree().paused = false
@@ -523,6 +539,7 @@ func _clear_match_hud() -> void:
 
 func quit_to_menu() -> void:
 	awaiting_respawn = false
+	burn_reset_match()
 	_mp_pending_respawn = Vector3.INF
 	save_settings()  # persist profile time/stats
 	if mp_active:
@@ -662,6 +679,8 @@ func _load_settings() -> void:
 			settings["profile_deaths"] = 0
 			settings["weapon_kills"] = {}
 		settings["profile_pvp_v"] = 1
+	_burn_migrate()
+	ach_check_all(true)
 
 func _save_all() -> void:
 	var cfg := ConfigFile.new()
@@ -2991,7 +3010,7 @@ func _update_enemies(delta: float) -> void:
 		var los: bool = e["los"]
 		if int(e.get("tier", 0)) == 1 and not bool(e.get("hacked", false)) and dist < 3.0 and Input.is_key_pressed(KEY_F):
 			e["hacked"] = true; mp_feed("Stalker hacked — it fights for you!"); announce("Objective achieved", "objective")
-		if bool(e.get("hacked", false)):
+		if bool(e.get("hacked", false)) or _burn_has("double_agent") or _burn_has("spectre_camo"):
 			los = false
 		e["hurt_t"] = maxf(float(e["hurt_t"]) - delta, 0.0)
 		# --- Brain: memory, state, goal ---
@@ -3465,7 +3484,7 @@ func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := 
 					bounty_carried += 25
 				elif gm2 == 7:
 					_mode_add_score(0, 1)
-				_on_kill_reward(weapon_key)
+				_on_kill_reward(weapon_key, int(e.get("tier", 0)), false)
 				if flag_carrier[0] == "bot%d" % int(e.get("idx", -1)):
 					_flag_drop(0, d.global_position)
 			break
@@ -4763,6 +4782,7 @@ func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_
 		if player_node:
 			player_node.hp = hp
 		if not alive and not _mp_dead:
+			burn_on_death()
 			profile_record_death()
 			if not dev_mode:
 				begin_death_loadout(killer)
@@ -4775,6 +4795,7 @@ func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_
 	elif not alive:
 		if killer == _mp_local_name() and killer != "":
 			profile_record_kill("")
+			_on_kill_reward("", -1, true)
 		var victim := String(mp_peers[target_id]["name"]) if mp_peers.has(target_id) else "Pilot"
 		mp_feed("%s ▸ %s" % [killer, victim])
 		get_tree().call_group("hud", "show_hitmarker", true, false)
@@ -4812,6 +4833,7 @@ func _mp_apply_respawn(target_id: int, pos: Vector3) -> void:
 			for i in player_node.weapons.size():
 				player_node.ammo[i] = player_node._mag_cap(i)
 				player_node.reserve[i] = player_node.weapons[i]["reserve"]
+		burn_apply_pending()
 		mp_set_status("In match — %d pilot(s)" % mp_peers.size())
 
 # Self-damage in MP (own explosives etc.) goes through the host too.
@@ -4903,6 +4925,8 @@ func finish_respawn() -> void:
 	elif player_node:
 		player_node.apply_loadout()
 		player_node._do_respawn()
+	if not (mp_active and _mp_dead):
+		burn_apply_pending()  # picked card burns this life (MP waiting: _mp_apply_respawn does it)
 	if player_node and player_node.cam:
 		player_node.cam.current = true
 	if not DisplayServer.is_touchscreen_available():
@@ -4930,6 +4954,7 @@ func profile_record_kill(weapon_key := "") -> void:
 	if dev_mode or not mp_active:
 		return
 	settings["profile_kills"] = int(settings.get("profile_kills", 0)) + 1
+	ach_stat("pvp_kills", 1)
 	var key := weapon_key
 	if key == "":
 		if player_node and bool(player_node.get("hmg_mounted")):
@@ -4954,6 +4979,7 @@ func profile_record_death() -> void:
 # SP player death hook (player._respawn_player): profile + TDM score
 # for red + drop a carried flag where you died.
 func on_player_death() -> void:
+	burn_on_death()
 	profile_record_death()
 	if int(settings.get("gamemode", 0)) == 1 and not dev_mode and not mp_active:
 		_mode_add_score(1, 1)
@@ -5434,7 +5460,7 @@ func gauntlet_medal(time_s: float) -> String:
 	return "—"
 
 func gauntlet_pb_summary() -> String:
-	var best := float(settings.get("gauntlet_best_v2", 0.0))
+	var best := float(settings.get("gauntlet_best_v3", 0.0))
 	var runs := int(settings.get("gauntlet_runs", 0))
 	var last := float(settings.get("gauntlet_last", 0.0))
 	if best <= 0.0:
@@ -5481,6 +5507,65 @@ func _format_leaderboard(res: Dictionary) -> String:
 		lines.append(msg)
 	return "\n".join(lines)
 
+# Global pilot XP leaderboard via EOS (4.5 build). Stat PLAYER_XP
+# (portal aggregation MAX, so EOS keeps each player's highest
+# lifetime XP) ranked by leaderboard PLAYER_XP_LEADERBOARD (MAX,
+# descending, never expire) — see eos-test/EOS_NOTES.md. The 4.3
+# build has no EosService autoload: local level/XP fallback text.
+# Lifetime XP is always submitted when EOS is present (MAX makes
+# it idempotent; `submit` kept for call-site clarity). On error /
+# not-set-up, falls back to the cached text or the local line,
+# with the portal names in the message. Returns display text.
+func fetch_player_leaderboard(submit: bool = false) -> String:
+	if player_lb_busy:
+		return player_lb_text
+	player_lb_busy = true
+	var svc := get_node_or_null("/root/EosService")
+	if svc == null:
+		player_lb_text = _player_lb_local_text() + "\nGlobal leaderboard lives in the online (Epic) build — stat PLAYER_XP / leaderboard PLAYER_XP_LEADERBOARD."
+	else:
+		var res: Dictionary = await svc.player_leaderboard(
+			String(settings.get("player_name", "Pilot")), int(settings.get("xp", 0)))
+		player_lb_text = _format_player_leaderboard(res)
+	player_lb_busy = false
+	settings["player_lb_cache"] = player_lb_text
+	save_settings()
+	return player_lb_text
+
+func _player_lb_local_text() -> String:
+	var prog := level_progress()
+	return "GLOBAL LEADERBOARD — PILOT XP\nYou: %s · Lv %d · %d XP (%d/%d to next)" % [
+		String(settings.get("player_name", "Pilot")), int(prog[2]),
+		int(settings.get("xp", 0)), int(prog[0]), int(prog[1])]
+
+func _format_player_leaderboard(res: Dictionary) -> String:
+	var entries: Array = res.get("entries", [])
+	if String(res.get("state", "")) == "ok" and not entries.is_empty():
+		var lines := ["GLOBAL LEADERBOARD — PILOT XP"]
+		for e in entries:
+			var mark := "  <- you" if bool(e.get("is_me", false)) else ""
+			lines.append("#%d  %s  Lv %d · %d XP%s" % [int(e.get("rank", 0)),
+				String(e.get("name", "Pilot")), _level_for_xp(int(e.get("score", 0))),
+				int(e.get("score", 0)), mark])
+		var my_rank := int(res.get("my_rank", 0))
+		if my_rank > entries.size():
+			lines.append("Your rank: #%d  (Lv %d · %d XP)" % [my_rank,
+				_level_for_xp(int(res.get("my_score", 0))), int(res.get("my_score", 0))])
+		var ok_msg := String(res.get("message", ""))
+		if ok_msg != "":
+			lines.append(ok_msg)
+		return "\n".join(lines)
+	# Error / not set up / empty: cached board if we have one,
+	# else the local line; portal names always in the message.
+	var cache := String(settings.get("player_lb_cache", ""))
+	var base := cache if cache != "" else _player_lb_local_text()
+	var msg := String(res.get("message", ""))
+	if msg == "":
+		msg = "Global leaderboard not set up yet — create stat PLAYER_XP (MAX) + leaderboard PLAYER_XP_LEADERBOARD (MAX, descending, never expire) in the Epic Developer Portal."
+	if msg not in base:
+		base += "\n" + msg
+	return base
+
 func start_gauntlet() -> void:
 	settings["map"] = 4
 	settings["gamemode"] = 0
@@ -5491,9 +5576,43 @@ func _ramp_box(pos: Vector3, size: Vector3, rot_z: float, color: Color) -> void:
 	var body := _box(map_root, pos, size, color, "Ramp")
 	body.rotation.z = rot_z
 
+# --- Gauntlet v3: full circle loop (Logan 2026-12-19) ---
+# Ring radius 52 m, track ~14 m wide, start/finish at the same
+# gate (angle 0, east side); runner heads +Z and loops CCW
+# (angle atan2(z,x) increasing) back through the gate. Sections
+# by angle: slideboost straight -> wall chain -> upper platforms
+# + slant -> crouch-kick / double-jump gate -> slide gate ->
+# wall chain 2 -> boost pad -> finish straight. No ziplines, no
+# mantle/slam/bullet-jump (standing exclusions), no roof lips.
+const GAUNTLET_R := 52.0
+
+func _g_pos(deg: float, radius: float, y: float) -> Vector3:
+	var a := deg_to_rad(deg)
+	return Vector3(cos(a) * radius, y, sin(a) * radius)
+
+# Yaw facing along the tangent (direction of travel).
+func _g_yaw(deg: float) -> float:
+	var a := deg_to_rad(deg)
+	var t := Vector3(-sin(a), 0, cos(a))
+	return atan2(-t.x, -t.z)
+
+# Box on the ring: size.x = radial width, size.z = along-track.
+func _g_box(deg: float, radius: float, y: float, size: Vector3, color: Color, name := "GauntletBox") -> StaticBody3D:
+	var body := _box(map_root, _g_pos(deg, radius, y), size, color, name)
+	body.rotation.y = _g_yaw(deg)
+	return body
+
+func _g_sign(text: String, deg: float, radius: float, y: float, color: Color, font := 72) -> void:
+	_sign(text, _g_pos(deg, radius, y), _g_yaw(deg) + PI, color, font)
+
+func _g_gate(deg: float, color: Color, height := 5.0) -> void:
+	for r in [GAUNTLET_R - 7.0, GAUNTLET_R + 7.0]:
+		_g_box(deg, r, height * 0.5, Vector3(0.5, height, 0.5), color, "Gate")
+	_g_box(deg, GAUNTLET_R, height + 0.25, Vector3(14.5, 0.5, 0.5), color, "Gate")
+
 func _build_map_gauntlet() -> void:
-	player_spawn = Vector3(-88, 2, 0)
-	player_yaw = -PI / 2.0
+	player_spawn = _g_pos(-6.0, GAUNTLET_R, 2.0)
+	player_yaw = _g_yaw(-6.0)
 	enemy_spawns = []
 	cover_points = []
 	var ground := Color(0.36, 0.4, 0.46)
@@ -5501,78 +5620,59 @@ func _build_map_gauntlet() -> void:
 	var dark := Color(0.3, 0.32, 0.36)
 	var accent := Color(0.95, 0.55, 0.15)
 	var cyan := Color(0.2, 0.8, 0.95)
-	_box(map_root, Vector3(10, -0.5, 0), Vector3(260, 1, 70), ground, "Ground")
-	# 1: slideboost straight + start gate
-	_sign("GAUNTLET — slideboost!", Vector3(-88, 4.5, 0), -PI / 2.0, accent, 96)
-	_sign("SHOOT 15 TARGETS  +2s EACH MISSED", Vector3(-88, 3.2, 0), -PI / 2.0, cyan, 64)
-	# Weapon wall (TF2): rack by spawn; ammo refills every reset,
-	# shotgun / GL / frags clear the 3-target clusters fastest.
-	_box(map_root, Vector3(-90, 1.4, -7), Vector3(0.6, 2.8, 7), dark, "WeaponWall")
-	_sign("WEAPON WALL — ammo refilled each run", Vector3(-89, 3.4, -7), -PI / 2.0, accent, 56)
-	_sign("targets!", Vector3(-74, 4.2, 0), -PI / 2.0, accent, 72)
-	_box(map_root, Vector3(-84, 2.5, -4), Vector3(0.5, 5, 0.5), cyan, "Gate")
-	_box(map_root, Vector3(-84, 2.5, 4), Vector3(0.5, 5, 0.5), cyan, "Gate")
-	_box(map_root, Vector3(-84, 5.2, 0), Vector3(0.5, 0.5, 8.5), cyan, "Gate")
-	# 2: opposing wall chain (6.4 m gap)
-	_box(map_root, Vector3(-40, 3, -3.4), Vector3(34, 6, 0.6), concrete, "Wall")
-	_box(map_root, Vector3(-40, 3, 3.4), Vector3(34, 6, 0.6), concrete, "Wall")
-	_sign("wall chain", Vector3(-56, 4.5, 0), -PI / 2.0, cyan, 72)
-	# 3: platform + slant ramp down
-	_box(map_root, Vector3(-18, 3, 0), Vector3(10, 6, 12), dark, "Platform")
-	_ramp_box(Vector3(-2, 3.4, 0), Vector3(20, 1, 12), -deg_to_rad(28.0), concrete)
-	_sign("slant!", Vector3(-14, 8.5, 0), -PI / 2.0, cyan, 72)
-	# 4: long wall + crouch-kick platform
-	_box(map_root, Vector3(26, 3.5, -4.5), Vector3(34, 7, 0.6), concrete, "Wall")
-	_box(map_root, Vector3(40, 1.5, 5), Vector3(12, 3, 8), dark, "Platform")
-	_sign("crouch kick ->", Vector3(12, 5.5, 0), -PI / 2.0, cyan, 72)
-	# 5: slide gate (slide under) + slope up to the platform
-	_box(map_root, Vector3(52, 2.2, 0), Vector3(1.2, 3.0, 8), accent, "SlideGate")
-	_box(map_root, Vector3(52, 0.35, -4.2), Vector3(1.2, 0.7, 0.6), dark, "GatePost")
-	_box(map_root, Vector3(52, 0.35, 4.2), Vector3(1.2, 0.7, 0.6), dark, "GatePost")
-	_slope(Vector3(55.5, 0, 0), Vector3(65.5, 2.4, 0), 6, concrete, "CourseSlope")
-	_box(map_root, Vector3(68, 1.2, 0), Vector3(5, 2.4, 8), dark, "Platform")
-	_sign("slide under!", Vector3(48, 4.5, 0), -PI / 2.0, cyan, 72)
-	# 6: wall chain 2 (was the zipline; removed Logan 2026-12-18).
-	# Launch platform (top y=5) into opposing walls, drop to the
-	# boost pad. Same x span as the old line, so splits/PB route
-	# length is unchanged; medals +1 s for the slower section.
-	_box(map_root, Vector3(72, 2.5, 0), Vector3(6, 5, 8), dark, "Platform")
-	_box(map_root, Vector3(88, 3, -3.4), Vector3(34, 6, 0.6), concrete, "Wall")
-	_box(map_root, Vector3(88, 3, 3.4), Vector3(34, 6, 0.6), concrete, "Wall")
-	_detail(Vector3(88, 6.15, -3.4), Vector3(34, 0.3, 0.9), accent)
-	_detail(Vector3(88, 6.15, 3.4), Vector3(34, 0.3, 0.9), accent)
-	_sign("wall chain!", Vector3(70, 8.5, 0), -PI / 2.0, accent, 80)
-	# 7: explosion-boost pad + finish slide gate
-	_box(map_root, Vector3(108, 0.25, 0), Vector3(8, 0.5, 8), accent, "BoostPad")
-	_sign("frag / RPG boost! (shoot your feet)", Vector3(104, 4.5, 0), -PI / 2.0, cyan, 64)
-	_box(map_root, Vector3(118, 2.5, -4), Vector3(0.5, 5, 0.5), accent, "Gate")
-	_box(map_root, Vector3(118, 2.5, 4), Vector3(0.5, 5, 0.5), accent, "Gate")
-	_box(map_root, Vector3(118, 5.2, 0), Vector3(0.5, 0.5, 8.5), accent, "Gate")
-	_sign("FINISH", Vector3(118, 7, 0), -PI / 2.0, accent, 128)
-	# Checkpoint arches (cyan posts) + direction chevrons so the
-	# route reads at speed; splits flash at each arch.
+	_box(map_root, Vector3(0, -0.6, 0), Vector3(150, 1, 150), ground, "Ground")
+	for i in 36:
+		var deg := float(i) * 10.0 + 5.0
+		_g_box(deg, GAUNTLET_R, -0.25, Vector3(14, 0.5, 9.6),
+			concrete if i % 2 == 0 else Color(0.5, 0.51, 0.53), "Track")
+		_detail(_g_pos(deg, GAUNTLET_R, 0.06), Vector3(0.55, 0.1, 5.5),
+			cyan if i % 2 == 0 else accent, _g_yaw(deg))
+	_box(map_root, Vector3(0, 9, 0), Vector3(10, 18, 10), dark, "HubTower")
+	_box(map_root, Vector3(0, 18.4, 0), Vector3(13, 0.8, 13), accent, "HubRoof")
+	_sign("GAUNTLET", Vector3(0, 14, -5.4), 0.0, accent, 160)
+	_sign("FULL LOOP — START = FINISH", Vector3(0, 11, -5.4), 0.0, cyan, 72)
+	_g_gate(0.0, accent, 5.5)
+	_g_sign("START / FINISH", 0.0, GAUNTLET_R, 7.6, accent, 128)
+	_g_sign("PILOT CERTIFICATION — GAUNTLET v3 CIRCLE", -6.0, GAUNTLET_R, 5.6, cyan, 56)
+	_g_sign("SHOOT 18 TARGETS  +2s EACH MISSED", -6.0, GAUNTLET_R, 4.2, cyan, 56)
+	_g_box(-10.0, GAUNTLET_R - 9.5, 1.4, Vector3(0.6, 2.8, 8), dark, "WeaponWall")
+	_g_sign("WEAPON WALL — ammo refilled each run", -10.0, GAUNTLET_R - 8.6, 3.6, accent, 48)
+	_g_sign("slideboost!", 14.0, GAUNTLET_R, 4.6, accent, 88)
+	_g_sign("grenade clusters — splash clears 3!", 30.0, GAUNTLET_R + 5.0, 4.4, accent, 48)
+	for deg in range(55, 96, 8):
+		_g_box(float(deg), GAUNTLET_R - 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
+		_g_box(float(deg), GAUNTLET_R + 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
+		_detail(_g_pos(float(deg), GAUNTLET_R - 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
+		_detail(_g_pos(float(deg), GAUNTLET_R + 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
+	_g_sign("wall chain", 52.0, GAUNTLET_R, 7.4, cyan, 80)
+	for deg in [62.0, 75.0, 88.0]:
+		_g_box(deg, GAUNTLET_R, 7.5, Vector3(9, 0.5, 11), concrete, "UpperLoop")
+	_g_box(108.0, GAUNTLET_R, 3, Vector3(12, 6, 10), dark, "Platform")
+	_slope(_g_pos(114.0, GAUNTLET_R, 6.0), _g_pos(130.0, GAUNTLET_R, 0.2), 12, concrete, "CourseSlope")
+	_g_sign("slant!", 104.0, GAUNTLET_R, 8.6, cyan, 80)
+	for deg in range(145, 181, 8):
+		_g_box(float(deg), GAUNTLET_R + 4.5, 3.5, Vector3(0.6, 7, 7.6), concrete, "Wall")
+		_detail(_g_pos(float(deg), GAUNTLET_R + 4.5, 7.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
+	_g_box(168.0, GAUNTLET_R - 4.0, 1.5, Vector3(8, 3, 12), dark, "Platform")
+	_g_sign("crouch kick ->", 142.0, GAUNTLET_R, 5.6, cyan, 72)
+	_g_sign("double-jump gate", 178.0, GAUNTLET_R, 6.8, cyan, 56)
+	_g_gate(182.0, cyan, 4.2)
+	_g_box(200.0, GAUNTLET_R, 2.2, Vector3(15, 3.0, 1.2), accent, "SlideGate")
+	_g_sign("slide under!", 194.0, GAUNTLET_R, 4.8, cyan, 80)
+	_slope(_g_pos(206.0, GAUNTLET_R, 0.2), _g_pos(216.0, GAUNTLET_R, 2.4), 8, concrete, "CourseSlope")
+	_g_box(220.0, GAUNTLET_R, 1.2, Vector3(8, 2.4, 7), dark, "Platform")
+	_g_box(232.0, GAUNTLET_R, 2.5, Vector3(8, 5, 7), dark, "Platform")
+	for deg in range(240, 281, 8):
+		_g_box(float(deg), GAUNTLET_R - 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
+		_g_box(float(deg), GAUNTLET_R + 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
+		_detail(_g_pos(float(deg), GAUNTLET_R - 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
+		_detail(_g_pos(float(deg), GAUNTLET_R + 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
+	_g_sign("wall chain!", 236.0, GAUNTLET_R, 8.4, accent, 88)
+	_g_box(305.0, GAUNTLET_R, 0.25, Vector3(8, 0.5, 8), accent, "BoostPad")
+	_g_sign("frag / RPG boost! (shoot your feet)", 298.0, GAUNTLET_R, 4.8, cyan, 56)
+	_g_sign("HOME STRAIGHT — full send!", 330.0, GAUNTLET_R, 5.2, accent, 80)
 	for cp in GAUNTLET_CPS:
-		var cx := float(cp[0])
-		_box(map_root, Vector3(cx, 2.5, -4.6), Vector3(0.4, 5, 0.4), cyan, "Checkpoint")
-		_box(map_root, Vector3(cx, 2.5, 4.6), Vector3(0.4, 5, 0.4), cyan, "Checkpoint")
-	for lx in range(-80, 121, 10):
-		_detail(Vector3(float(lx), 0.06, 0), Vector3(5.5, 0.1, 0.55), cyan if (lx / 10) % 2 == 0 else accent)
-	_detail(Vector3(-40, 6.15, -3.4), Vector3(34, 0.3, 0.9), accent)
-	_detail(Vector3(-40, 6.15, 3.4), Vector3(34, 0.3, 0.9), accent)
-	_detail(Vector3(26, 7.15, -4.5), Vector3(34, 0.3, 0.9), accent)
-	# Gauntlet v2 redo (TF2-style): start room, upper loop over the
-	# wall chain, grenade-cluster alcoves, finish room. Route still
-	# runs -88 -> 118 so checkpoints/splits machinery holds; PB is
-	# versioned (gauntlet_best_v2) and medals re-based.
-	_box(map_root, Vector3(-92, 3, 0), Vector3(0.6, 6, 16), dark, "StartRoom")
-	_box(map_root, Vector3(-88, 6.2, 0), Vector3(10, 0.5, 16), dark, "StartRoof")
-	_sign("PILOT CERTIFICATION — GAUNTLET v2", Vector3(-88, 5.2, 0), -PI / 2.0, accent, 64)
-	for ux in [-52, -40, -28]:
-		_box(map_root, Vector3(ux, 7.5, 0), Vector3(10, 0.5, 9), concrete, "UpperLoop")
-	_box(map_root, Vector3(122, 3, 0), Vector3(0.6, 6, 16), dark, "FinishRoom")
-	_sign("EVALUATION COMPLETE", Vector3(120, 5.2, 0), -PI / 2.0, cyan, 64)
-	_sign("grenade clusters — splash clears 3!", Vector3(-62, 4.2, 6), -PI / 2.0, accent, 56)
-	_sign("double-jump gate", Vector3(34, 6.5, 5), -PI / 2.0, cyan, 56)
+		_g_gate(float(cp[0]), cyan, 5.0)
 	_sky_props(90.0, Color(0.32, 0.4, 0.46))
 	_spawn_gauntlet_targets()
 
@@ -5588,10 +5688,11 @@ func _spawn_gauntlet_targets() -> void:
 	var visor_mat := StandardMaterial3D.new()
 	visor_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	visor_mat.albedo_color = Color(0.3, 0.95, 1.0)
-	for pos in GAUNTLET_TARGET_POS:
+	for spot in GAUNTLET_TARGET_SPOTS:
 		var body := StaticBody3D.new()
 		body.name = "GauntletTarget"
-		body.position = pos
+		body.position = _g_pos(float(spot[0]), float(spot[1]), float(spot[2]))
+		body.rotation.y = -deg_to_rad(float(spot[0])) - PI / 2.0
 		body.collision_layer = 2
 		body.collision_mask = 0
 		body.set_meta("hp", 1.0)
@@ -5662,7 +5763,10 @@ func _gauntlet_reset() -> void:
 	gauntlet_finished = false
 	gauntlet_record = []
 	gauntlet_rec_t = 0.0
-	gauntlet_checkpoint = Vector3(-88, 2, 0)
+	gauntlet_checkpoint = player_spawn
+	gauntlet_checkpoint_yaw = player_yaw
+	gauntlet_progress = 0.0
+	gauntlet_prev_angle = atan2(player_spawn.z, player_spawn.x)
 	gauntlet_cp_idx = 0
 	gauntlet_splits_run = []
 	gauntlet_flash_text = ""
@@ -5691,8 +5795,8 @@ func _gauntlet_reset() -> void:
 
 func _load_ghost() -> void:
 	gauntlet_ghost_data = []
-	if FileAccess.file_exists("user://gauntlet_ghost.json"):
-		var f := FileAccess.open("user://gauntlet_ghost.json", FileAccess.READ)
+	if FileAccess.file_exists("user://gauntlet_ghost_v3.json"):
+		var f := FileAccess.open("user://gauntlet_ghost_v3.json", FileAccess.READ)
 		if f:
 			var parsed = JSON.parse_string(f.get_as_text())
 			if parsed is Array:
@@ -5722,7 +5826,7 @@ func _load_ghost() -> void:
 	gauntlet_ghost.visible = false
 
 func _save_ghost() -> void:
-	var f := FileAccess.open("user://gauntlet_ghost.json", FileAccess.WRITE)
+	var f := FileAccess.open("user://gauntlet_ghost_v3.json", FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(gauntlet_record))
 
@@ -5776,7 +5880,7 @@ func _update_gauntlet_label() -> void:
 		if gauntlet_results:
 			gauntlet_results.visible = false
 		return
-	var best := float(settings.get("gauntlet_best_v2", 0.0))
+	var best := float(settings.get("gauntlet_best_v3", 0.0))
 	var best_txt := "   PB %.2f (%s)" % [best, gauntlet_medal(best)] if best > 0.0 else "   no PB yet"
 	if gauntlet_finished:
 		gauntlet_label.text = ""
@@ -5800,7 +5904,7 @@ func _update_gauntlet_label() -> void:
 		gauntlet_label.text = "%.2f%s  TARGETS %d/%d%s" % [gauntlet_t, best_txt, gauntlet_targets_hit, GAUNTLET_TARGET_TOTAL, flash]
 	else:
 		gauntlet_results.visible = false
-		gauntlet_label.text = "GAUNTLET — cross the gate to start!%s\nShoot %d targets (+%.0fs each missed) · Gold %.0f  Silver %.0f  Bronze %.0f\nR / RESET = instant restart · ammo refilled" % [best_txt, GAUNTLET_TARGET_TOTAL, GAUNTLET_MISS_PENALTY, GAUNTLET_MEDALS[0], GAUNTLET_MEDALS[1], GAUNTLET_MEDALS[2]]
+		gauntlet_label.text = "GAUNTLET CIRCLE — cross the gate, full loop!%s\nShoot %d targets (+%.0fs each missed) · Gold %.0f  Silver %.0f  Bronze %.0f\nR / RESET = instant restart · ammo refilled" % [best_txt, GAUNTLET_TARGET_TOTAL, GAUNTLET_MISS_PENALTY, GAUNTLET_MEDALS[0], GAUNTLET_MEDALS[1], GAUNTLET_MEDALS[2]]
 
 func _gauntlet_tick(delta: float) -> void:
 	if player_node == null:
@@ -5811,7 +5915,8 @@ func _gauntlet_tick(delta: float) -> void:
 	if gauntlet_flash_t > 0.0:
 		gauntlet_flash_t -= delta
 	var pos: Vector3 = player_node.global_position
-	if not gauntlet_started and not gauntlet_finished and pos.x > -84.0:
+	var ang := atan2(pos.z, pos.x)
+	if not gauntlet_started and not gauntlet_finished and gauntlet_prev_angle < 0.0 and ang >= 0.0 and ang < 0.6 and Vector2(pos.x, pos.z).length() > 38.0:
 		gauntlet_started = true
 		gauntlet_t = 0.0
 		gauntlet_record = []
@@ -5820,9 +5925,12 @@ func _gauntlet_tick(delta: float) -> void:
 		gauntlet_speed_sum = 0.0
 		gauntlet_speed_max = 0.0
 		gauntlet_high_t = 0.0
+		gauntlet_progress = 0.0
 		_restore_gauntlet_targets()  # practice shots before the gate don't count
 	if gauntlet_started and not gauntlet_finished:
 		gauntlet_t += delta
+		if Vector2(pos.x, pos.z).length() > 30.0:
+			gauntlet_progress += wrapf(ang - gauntlet_prev_angle, -PI, PI)
 		var hspd := Vector2(player_node.velocity.x, player_node.velocity.z).length()
 		gauntlet_speed_sum += hspd * delta
 		gauntlet_speed_max = maxf(gauntlet_speed_max, hspd)
@@ -5840,30 +5948,30 @@ func _gauntlet_tick(delta: float) -> void:
 				gauntlet_ghost.visible = true
 				gauntlet_ghost.global_position = Vector3(float(g[0]), float(g[1]), float(g[2]))
 				gauntlet_ghost.rotation.y = float(g[3])
-		# Checkpoints + split vs PB splits
-		while gauntlet_cp_idx < GAUNTLET_CPS.size() and pos.x > float(GAUNTLET_CPS[gauntlet_cp_idx][0]):
+		while gauntlet_cp_idx < GAUNTLET_CPS.size() and gauntlet_progress >= deg_to_rad(float(GAUNTLET_CPS[gauntlet_cp_idx][0])):
 			var cp: Array = GAUNTLET_CPS[gauntlet_cp_idx]
-			gauntlet_checkpoint = cp[1]
+			gauntlet_checkpoint = _g_pos(float(cp[0]), GAUNTLET_R, 2.0)
+			gauntlet_checkpoint_yaw = _g_yaw(float(cp[0]))
 			gauntlet_splits_run.append(gauntlet_t)
-			var pb_splits: Array = settings.get("gauntlet_splits", [])
+			var pb_splits: Array = settings.get("gauntlet_splits_v3", [])
 			if gauntlet_cp_idx < pb_splits.size():
 				var d := gauntlet_t - float(pb_splits[gauntlet_cp_idx])
-				gauntlet_flash_text = "%s  %.2f  (%s%.2f vs PB)" % [String(cp[2]), gauntlet_t, "+" if d >= 0.0 else "-", absf(d)]
+				gauntlet_flash_text = "%s  %.2f  (%s%.2f vs PB)" % [String(cp[1]), gauntlet_t, "+" if d >= 0.0 else "-", absf(d)]
 			else:
-				gauntlet_flash_text = "%s  %.2f" % [String(cp[2]), gauntlet_t]
+				gauntlet_flash_text = "%s  %.2f" % [String(cp[1]), gauntlet_t]
 			gauntlet_flash_t = 2.2
 			gauntlet_cp_idx += 1
-		if pos.x >= 118.0 and absf(pos.z) < 6.0:
+		if gauntlet_progress >= TAU - 0.02 and Vector2(pos.x, pos.z).length() > 38.0:
 			gauntlet_finished = true
 			gauntlet_started = false
 			gauntlet_final_t = gauntlet_t + float(GAUNTLET_TARGET_TOTAL - gauntlet_targets_hit) * GAUNTLET_MISS_PENALTY
-			gauntlet_prev_best = float(settings.get("gauntlet_best_v2", 0.0))
+			gauntlet_prev_best = float(settings.get("gauntlet_best_v3", 0.0))
 			gauntlet_new_pb = gauntlet_prev_best <= 0.0 or gauntlet_final_t < gauntlet_prev_best
 			settings["gauntlet_runs"] = int(settings.get("gauntlet_runs", 0)) + 1
 			settings["gauntlet_last"] = gauntlet_final_t
 			if gauntlet_new_pb:
-				settings["gauntlet_best_v2"] = gauntlet_final_t
-				settings["gauntlet_splits"] = gauntlet_splits_run.duplicate()
+				settings["gauntlet_best_v3"] = gauntlet_final_t
+				settings["gauntlet_splits_v3"] = gauntlet_splits_run.duplicate()
 				_save_ghost()
 			save_settings()
 			play_sfx("kill", 0.0, 0.0, 1.2)
@@ -5871,6 +5979,11 @@ func _gauntlet_tick(delta: float) -> void:
 			# best); results panel refreshes when it returns.
 			gauntlet_lb_text = ""
 			fetch_gauntlet_leaderboard(int(round(gauntlet_final_t * 1000.0)))
+			ach_stat("gauntlet_finishes", 1)
+			if gauntlet_targets_hit >= GAUNTLET_TARGET_TOTAL:
+				ach_stat("gauntlet_clean", 1)
+			ach_check_all()
+	gauntlet_prev_angle = ang
 	_update_gauntlet_label()
 
 # ================= All-decisions bundle systems =================
@@ -5940,8 +6053,9 @@ func _rpc_holo(pos: Vector3, dir: Vector3) -> void:
 # A-Wall: deployable energy wall (TF2). Blocks enemy LOS/fire
 # (AI + Smart locks via _enemy_los), amplifies owner's shots x1.5
 # fired through it. 25s cooldown (player), lasts 15s.
+var awall_amped := false  # set by player when Amped A-Wall card burned
 func spawn_awall(pos: Vector3, yaw: float) -> void:
-	_build_awall(pos, yaw)
+	_build_awall(pos, yaw, awall_amped)
 	if mp_active:
 		_rpc_awall.rpc(pos, yaw)
 
@@ -5949,16 +6063,17 @@ func spawn_awall(pos: Vector3, yaw: float) -> void:
 func _rpc_awall(pos: Vector3, yaw: float) -> void:
 	_build_awall(pos, yaw)
 
-func _build_awall(pos: Vector3, yaw: float) -> void:
+func _build_awall(pos: Vector3, yaw: float, amped := false) -> void:
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = yaw
 	root.add_to_group("awall")
 	root.set_meta("normal", Vector3(-sin(yaw), 0, -cos(yaw)))
+	root.set_meta("amped", amped)
 	add_child(root)
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(4.2, 2.6, 0.08)
+	bm.size = Vector3(6.0, 3.2, 0.08) if amped else Vector3(4.2, 2.6, 0.08)
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color(0.25, 0.75, 1.0, 0.32)
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -5969,7 +6084,7 @@ func _build_awall(pos: Vector3, yaw: float) -> void:
 	mi.mesh = bm
 	root.add_child(mi)
 	# frame + base emitter
-	for sx in [-2.1, 2.1]:
+	for sx in ([-3.0, 3.0] if amped else [-2.1, 2.1]):
 		var post := MeshInstance3D.new()
 		var pb := BoxMesh.new()
 		pb.size = Vector3(0.12, 2.7, 0.16)
@@ -5985,25 +6100,30 @@ func _build_awall(pos: Vector3, yaw: float) -> void:
 	base.position = Vector3(0, -1.35, 0)
 	root.add_child(base)
 	play_sfx_3d("smart_lock", pos, 2.0, 0.7)
-	get_tree().create_timer(15.0).timeout.connect(func() -> void:
+	get_tree().create_timer(25.0 if amped else 15.0).timeout.connect(func() -> void:
 		if is_instance_valid(root):
 			root.queue_free())
 
 func awall_amp(from_pos: Vector3, dir: Vector3) -> bool:
+	return awall_amp_mult(from_pos, dir) > 1.0
+
+func awall_amp_mult(from_pos: Vector3, dir: Vector3) -> float:
 	for aw in get_tree().get_nodes_in_group("awall"):
 		var to_aw: Vector3 = aw.global_position - from_pos
 		if to_aw.length() < 4.0 and dir.dot(to_aw.normalized()) > 0.7:
-			return true
-	return false
+			return 2.0 if bool(aw.get_meta("amped", false)) else 1.5
+	return 1.0
 
 func _oob_check() -> void:
 	if player_node == null or state != "playing":
 		return
-	var bounds := {0: Vector2(96, 42), 1: Vector2(70, 70), 2: Vector2(96, 78), 3: Vector2(42, 48), 4: Vector2(140, 42), 5: Vector2(84, 62), 6: Vector2(72, 58)}
+	var bounds := {0: Vector2(96, 42), 1: Vector2(70, 70), 2: Vector2(96, 78), 3: Vector2(42, 48), 4: Vector2(82, 82), 5: Vector2(84, 62), 6: Vector2(72, 58)}
 	var b: Vector2 = bounds.get(built_map, Vector2(96, 60))
 	var pp: Vector3 = player_node.global_position
 	if absf(pp.x) > b.x or absf(pp.z) > b.y or pp.y > 90.0:
 		player_node.teleport_to(gauntlet_checkpoint if gauntlet_active else player_spawn)
+		if gauntlet_active:
+			player_node.yaw = gauntlet_checkpoint_yaw
 		player_node.velocity = Vector3.ZERO
 		get_tree().call_group("hud", "show_oob")
 		if mp_active:
@@ -6178,37 +6298,834 @@ func _update_objective_arrow() -> void:
 		arrow = "⬇"
 	objective_arrow_text = "%s %s %dm" % [arrow, label, int(rel.length())]
 
-func _on_kill_reward(weapon_key: String) -> void:
-	# Kill-reward recovery + progression-lite + burn card earn
-	if player_node:
+func _on_kill_reward(weapon_key: String, victim_tier: int = -1, victim_is_player: bool = false) -> void:
+	# Kill-reward recovery + progression + burn card earn.
+	# victim_tier: 0 grunt / 1 Stalker / 2 Brute (-1 = pilot/none).
+	if player_node and not mp_active:
 		player_node.hp = minf(float(player_node.hp) + 12.0, 100.0)
 		if int(player_node.get("_weapon_mod")) >= 0 and player_node.has_method("_weapon_mod") and int(player_node._weapon_mod()) == 4:
 			player_node.tactical_cd = maxf(float(player_node.tactical_cd) - 4.0, 0.0)  # Tactikill
-	settings["xp"] = int(settings.get("xp", 0)) + 25
-	settings["credits"] = int(settings.get("credits", 0)) + 10
-	if int(settings["xp"]) >= int(settings.get("level", 1)) * 500:
-		settings["level"] = int(settings.get("level", 1)) + 1
-		settings["cards_smart"] = mini(int(settings.get("cards_smart", 0)) + 1, 9)
-		announce("Level up! Burn card earned", "objective")
+	var xp_gain := 25
+	var credit_gain := 10
+	# Economy burn cards (bonus on top of the base kill reward;
+	# Fast Learner doubles the XP part inside award_xp).
+	if _burn_has("most_wanted") and victim_is_player:
+		xp_gain += 25; credit_gain += 25
+		if player_node and player_node.get("tactical_cd") != null:
+			player_node.set("tactical_cd", maxf(float(player_node.get("tactical_cd")) - 5.0, 0.0))
+		if player_node and player_node.get("special_cd") != null:
+			player_node.set("special_cd", maxf(float(player_node.get("special_cd")) - 5.0, 0.0))
+	if _burn_has("thin_ranks") and victim_tier == 0:
+		xp_gain += 15; credit_gain += 10
+	if _burn_has("urban_renewal") and victim_tier >= 1:
+		xp_gain += 20; credit_gain += 15
+	if _burn_has("outsource"):
+		xp_gain += 10; credit_gain += 10
+	settings["credits"] = int(settings.get("credits", 0)) + credit_gain
+	# Kill milestone: +1 random burn card every 25 kills.
+	var kc := int(settings.get("burn_kill_counter", 0)) + 1
+	if kc >= 25:
+		kc -= 25
+		var won := burn_random_id()
+		burn_add(won)
+		announce("Kill milestone — burn card earned: %s" % BurnCards.display_name(won), "objective")
+	settings["burn_kill_counter"] = kc
 	var wm: Dictionary = settings.get("weapon_mastery", {})
 	if weapon_key != "":
 		wm[weapon_key] = int(wm.get(weapon_key, 0)) + 1
 		settings["weapon_mastery"] = wm
+	ach_stat("kills", 1)
 	telemetry.append({"t": Time.get_ticks_msec(), "ev": "kill", "w": weapon_key})
+	award_xp(xp_gain, "kill")
 	save_settings()
 
 func award_match_end() -> void:
-	settings["xp"] = int(settings.get("xp", 0)) + 100
+	ach_stat("matches", 1)
 	settings["credits"] = int(settings.get("credits", 0)) + 50
-	var spec: int = clampi(int(settings.get("loadout_special", 0)), 0, 2)
-	var key: String = ["cards_smart", "cards_hmg", "cards_shield"][spec]
-	settings[key] = mini(int(settings.get(key, 0)) + 1, 9)
+	var won := burn_random_id()
+	burn_add(won)
+	announce("Match reward — burn card earned: %s" % BurnCards.display_name(won), "objective")
 	if bool(settings.get("telemetry_on", true)):
 		var f := FileAccess.open("user://telemetry.json", FileAccess.WRITE)
 		if f:
 			f.store_string(JSON.stringify({"events": telemetry, "fps_p95_ms": benchmark_p95()}))
 	telemetry.clear()
+	award_xp(100, "match")
 	save_settings()
+
+# ================= Achievements =================
+# Catalogue scripts/achievements.gd (24). Local unlocks in
+# settings["achievements"] {id: unix}; counters in
+# settings["ach_stats"]. EOS build also unlocks via
+# HAchievements (portal definitions needed, ids identical);
+# unlocks made offline queue in ach_pending_sync and sync on
+# next Epic login / profile view. Toast + credits on unlock.
+
+func ach_stat(key: String, amount: int = 1) -> void:
+	var stats: Dictionary = settings.get("ach_stats", {})
+	stats[key] = int(stats.get(key, 0)) + amount
+	settings["ach_stats"] = stats
+	ach_check_all()
+
+func _ach_value(stat: String) -> int:
+	var stats: Dictionary = settings.get("ach_stats", {})
+	match stat:
+		"level":
+			return player_level()
+		"deck":
+			return burn_total()
+		"credits":
+			return int(settings.get("credits", 0))
+		"play_hours":
+			return int(float(settings.get("profile_time", 0.0)) / 3600.0)
+		"account_linked":
+			return 1 if bool(settings.get("epic_linked", false)) else 0
+		"gauntlet_medal":
+			var best := float(settings.get("gauntlet_best_v3", 0.0))
+			if best <= 0.0:
+				return 0
+			if best <= GAUNTLET_MEDALS[0]:
+				return 3
+			if best <= GAUNTLET_MEDALS[1]:
+				return 2
+			if best <= GAUNTLET_MEDALS[2]:
+				return 1
+			return 0
+		"gauntlet_finishes":
+			return maxi(int(stats.get(stat, 0)), int(settings.get("gauntlet_runs", 0)) if float(settings.get("gauntlet_best_v3", 0.0)) > 0.0 else int(stats.get(stat, 0)))
+		_:
+			return int(stats.get(stat, 0))
+
+func ach_unlocked_count() -> int:
+	return (settings.get("achievements", {}) as Dictionary).size()
+
+func ach_check_all(silent := false) -> Array:
+	var unlocked: Dictionary = settings.get("achievements", {})
+	var newly: Array = []
+	for a in FpAchievements.ACHIEVEMENTS:
+		var id := String(a["id"])
+		if unlocked.has(id):
+			continue
+		if _ach_value(String(a["stat"])) >= int(a["goal"]):
+			unlocked[id] = int(Time.get_unix_time_from_system())
+			settings["credits"] = int(settings.get("credits", 0)) + int(a["credits"])
+			newly.append(id)
+			var pending: Array = settings.get("ach_pending_sync", [])
+			if id not in pending:
+				pending.append(id)
+			settings["ach_pending_sync"] = pending
+			if not silent:
+				get_tree().call_group("hud", "show_achievement",
+					"🏆 %s — %s  (+%d cr)" % [String(a["name"]), String(a["desc"]), int(a["credits"])])
+				announce("Achievement unlocked: %s" % String(a["name"]), "objective")
+	if not newly.is_empty():
+		settings["achievements"] = unlocked
+		save_settings()
+		ach_sync_eos()
+	return newly
+
+# Push pending unlocks to EOS (fire-and-forget; stays queued
+# until the portal definitions exist / login succeeds).
+func ach_sync_eos() -> void:
+	var svc := get_node_or_null("/root/EosService")
+	if svc == null or not svc.has_method("unlock_achievements"):
+		return
+	var pending: Array = settings.get("ach_pending_sync", [])
+	if pending.is_empty():
+		return
+	_ach_sync_async(svc, pending.duplicate())
+
+func _ach_sync_async(svc: Node, ids: Array) -> void:
+	var done: Array = await svc.unlock_achievements(String(settings.get("player_name", "Pilot")), ids)
+	if done.is_empty():
+		return
+	var pending: Array = settings.get("ach_pending_sync", [])
+	for id in done:
+		pending.erase(id)
+	settings["ach_pending_sync"] = pending
+	save_settings()
+
+func achievements_summary() -> String:
+	ach_check_all(true)
+	var unlocked: Dictionary = settings.get("achievements", {})
+	var lines := ["ACHIEVEMENTS  %d/%d" % [unlocked.size(), FpAchievements.ACHIEVEMENTS.size()]]
+	for a in FpAchievements.ACHIEVEMENTS:
+		var id := String(a["id"])
+		if unlocked.has(id):
+			lines.append("🏆 %s — %s" % [String(a["name"]), String(a["desc"])])
+		else:
+			lines.append("🔒 %s — %s  (%d/%d)" % [String(a["name"]), String(a["desc"]),
+				mini(_ach_value(String(a["stat"])), int(a["goal"])), int(a["goal"])])
+	return "\n".join(lines)
+
+# ================= Account recovery =================
+# Three layers, honest limits:
+# 1. Epic account link (EOS build): link this device's anonymous
+#    product user to an Epic account (email sign-in). Signing in
+#    with that Epic account on a new phone recovers the SAME
+#    product user: leaderboards + EOS achievements + cloud
+#    profile backup. Needs Epic Account Services set up in the
+#    portal (see EOS_NOTES.md); until then the button explains.
+# 2. Cloud profile backup (EOS Player Data Storage, tied to the
+#    product user above).
+# 3. Export/import code (both builds, works today): copy the
+#    code, email it to yourself, paste it on the new phone.
+#    Anyone with the code can import the profile — treat it
+#    like a password. No server of ours is involved.
+
+const PROFILE_EXPORT_KEYS := ["player_name", "player_email", "xp", "level",
+	"credits", "burn_deck", "burn_slots", "achievements", "ach_stats",
+	"gauntlet_best_v3", "gauntlet_splits_v3", "gauntlet_runs", "gauntlet_last",
+	"profile_time", "profile_kills", "profile_deaths", "weapon_kills",
+	"weapon_mastery", "calling_card", "camo", "loadout_primary",
+	"loadout_secondary", "loadout_lethal", "loadout_tactical",
+	"loadout_passive", "loadout_passive2", "loadout_pilot", "epic_linked"]
+
+func profile_export_dict() -> Dictionary:
+	var out := {"v": 1, "game": "frontier-pilot"}
+	for k in PROFILE_EXPORT_KEYS:
+		if settings.has(k):
+			out[k] = settings[k]
+	return out
+
+func profile_apply_dict(data: Dictionary) -> bool:
+	if String(data.get("game", "")) != "frontier-pilot":
+		return false
+	for k in PROFILE_EXPORT_KEYS:
+		if data.has(k):
+			settings[k] = data[k]
+	save_settings()
+	ach_check_all(true)
+	return true
+
+func profile_export_code() -> String:
+	var raw := JSON.stringify(profile_export_dict())
+	var body := Marshalls.utf8_to_base64(raw)
+	var check := raw.sha256_text().substr(0, 8)
+	return "FP1." + body + "." + check
+
+func profile_import_code(code: String) -> String:
+	var parts := code.strip_edges().split(".")
+	if parts.size() != 3 or parts[0] != "FP1":
+		return "That doesn't look like a Frontier Pilot recovery code (it starts with FP1.)."
+	var raw := Marshalls.base64_to_utf8(parts[1])
+	if raw == "" or raw.sha256_text().substr(0, 8) != parts[2]:
+		return "Code is damaged or incomplete — copy the whole code and try again."
+	var data = JSON.parse_string(raw)
+	if not (data is Dictionary) or not profile_apply_dict(data):
+		return "Code didn't contain a Frontier Pilot profile."
+	return "Profile restored: %s, level %d, %d credits." % [
+		String(settings.get("player_name", "Pilot")), player_level(),
+		int(settings.get("credits", 0))]
+
+# EOS account actions (delegated; live 4.3 explains the limit).
+func account_link_epic() -> String:
+	var svc := get_node_or_null("/root/EosService")
+	if svc == null:
+		return "Epic account linking lives in the online (Epic) build. Here, use the recovery code below — email it to yourself."
+	var res: Dictionary = await svc.link_epic_account(String(settings.get("player_name", "Pilot")))
+	if bool(res.get("ok", false)):
+		settings["epic_linked"] = true
+		save_settings()
+		ach_check_all()
+		account_backup_cloud()
+	return String(res.get("message", ""))
+
+func account_sign_in_epic() -> String:
+	var svc := get_node_or_null("/root/EosService")
+	if svc == null:
+		return "Epic sign-in lives in the online (Epic) build. Here, paste a recovery code below."
+	var res: Dictionary = await svc.sign_in_epic_account()
+	if bool(res.get("ok", false)):
+		settings["epic_linked"] = true
+		save_settings()
+		ach_check_all()
+	return String(res.get("message", ""))
+
+func account_backup_cloud() -> String:
+	var svc := get_node_or_null("/root/EosService")
+	if svc == null:
+		return "Cloud backup lives in the online (Epic) build. Use the recovery code below."
+	var ok: bool = await svc.backup_profile(String(settings.get("player_name", "Pilot")), profile_export_dict())
+	return "Profile backed up to your Epic product user." if ok else String(svc.status)
+
+func account_restore_cloud() -> String:
+	var svc := get_node_or_null("/root/EosService")
+	if svc == null:
+		return "Cloud restore lives in the online (Epic) build. Paste a recovery code below."
+	var data: Dictionary = await svc.restore_profile(String(settings.get("player_name", "Pilot")))
+	if data.is_empty():
+		return String(svc.status)
+	if profile_apply_dict(data):
+		return "Cloud profile restored: %s, level %d." % [String(settings.get("player_name", "Pilot")), player_level()]
+	return "Cloud backup wasn't a Frontier Pilot profile."
+
+# ================= Leveling (lifetime XP) =================
+# settings["xp"] is the LIFETIME total; level is derived, never
+# stored as truth (settings["level"] is kept synced for old UI).
+# Curve (Logan 2026-12-19): exponential, doubling every 7 levels.
+#   xp_next(level) = 500 * 2^((level-1)/7)   (XP for level -> level+1)
+#   L1->2 = 500, L8->9 = 1000, L15->16 = 2000, L22->23 = 4000 ...
+# xp_for_level(n) = cumulative sum of xp_next(1..n-1). Cap level 50.
+const LEVEL_CAP := 50
+const XP_BASE := 500.0
+
+func xp_next(level: int) -> int:
+	if level >= LEVEL_CAP:
+		return 0
+	return int(round(XP_BASE * pow(2.0, float(maxi(level, 1) - 1) / 7.0)))
+
+func xp_for_level(n: int) -> int:
+	var total := 0
+	for l in range(1, mini(n, LEVEL_CAP)):
+		total += xp_next(l)
+	return total
+
+func _level_for_xp(xp: int) -> int:
+	var level := 1
+	while level < LEVEL_CAP and xp >= xp_for_level(level + 1):
+		level += 1
+	return level
+
+func player_level() -> int:
+	return _level_for_xp(int(settings.get("xp", 0)))
+
+# [xp into current level, xp needed for next level, level]
+func level_progress() -> Array:
+	var xp := int(settings.get("xp", 0))
+	var level := _level_for_xp(xp)
+	return [xp - xp_for_level(level), xp_next(level), level]
+
+func award_xp(amount: int, reason: String = "") -> void:
+	if amount <= 0:
+		return
+	if _burn_has("fast_learner"):
+		amount *= 2  # Fast Learner: double XP this life
+	var old_level := player_level()
+	var xp := mini(int(settings.get("xp", 0)) + amount, xp_for_level(LEVEL_CAP))
+	settings["xp"] = xp
+	var new_level := _level_for_xp(xp)
+	settings["level"] = new_level
+	if new_level > old_level:
+		for lvl in range(old_level + 1, new_level + 1):
+			settings["credits"] = int(settings.get("credits", 0)) + 100 * lvl
+			var pack := _burn_level_pack(lvl)
+			var names: Array = []
+			for cid in pack:
+				names.append(BurnCards.display_name(String(cid)))
+			announce("Level %d! +%d credits, burn cards: %s" % [lvl, 100 * lvl, ", ".join(names)], "level_up")
+	save_settings()
+	if new_level > old_level:
+		fetch_player_leaderboard(true)  # fire-and-forget submit
+
+# Level-up pack: 3 cards, a Rare guaranteed every 5 levels.
+func _burn_level_pack(lvl: int) -> Array:
+	var out: Array = []
+	for i in 3:
+		var cid := burn_random_id(lvl % 5 == 0 and i == 0)
+		burn_add(cid)
+		out.append(cid)
+	return out
+
+# ================= Burn cards =================
+# Catalogue: scripts/burn_cards.gd (55 cards). Deck = counts dict
+# in settings["burn_deck"], 3 slots in settings["burn_slots"].
+# Death screen picks 1 slotted card (burn_pick) or none; it burns
+# on respawn (burn_apply_pending) and lasts that life. Max 3 burns
+# per match. Cards are OFF in the Gauntlet. Player-side effects
+# live in player.gd apply_burn_card(id); intel/AI/economy ticks
+# live here. Specials are card-only: atlas_hmg / ogre_shield /
+# stryder_smart grant the special for that life.
+
+func _burn_deck() -> Dictionary:
+	var deck = settings.get("burn_deck", {})
+	if not (deck is Dictionary):
+		deck = {}
+		settings["burn_deck"] = deck
+	return deck
+
+func burn_count(id: String) -> int:
+	return int(_burn_deck().get(id, 0))
+
+func burn_total() -> int:
+	var total := 0
+	for k in _burn_deck().keys():
+		total += int(_burn_deck()[k])
+	return total
+
+func burn_deck_cap() -> int:
+	return 46
+
+# Add n copies. Copies over the deck cap convert to credits
+# (100 common / 400 rare) instead of vanishing. Returns how many
+# overflowed. Invalid id: everything overflows, no credits.
+func burn_add(id: String, n: int = 1) -> int:
+	if BurnCards.by_id(id).is_empty():
+		return n
+	var deck := _burn_deck()
+	var overflow := 0
+	for i in n:
+		if burn_total() < burn_deck_cap():
+			deck[id] = int(deck.get(id, 0)) + 1
+		else:
+			overflow += 1
+			settings["credits"] = int(settings.get("credits", 0)) + (200 if BurnCards.is_rare(id) else 50)
+	settings["burn_deck"] = deck
+	save_settings()
+	return overflow
+
+func burn_sell(id: String) -> bool:
+	if burn_count(id) <= 0:
+		return false
+	var deck := _burn_deck()
+	deck[id] = int(deck[id]) - 1
+	if int(deck[id]) <= 0:
+		deck.erase(id)
+	settings["burn_deck"] = deck
+	settings["credits"] = int(settings.get("credits", 0)) + (200 if BurnCards.is_rare(id) else 50)
+	save_settings()
+	return true
+
+# Random card id: ~12% Rare on a normal roll.
+func burn_random_id(rare_only: bool = false) -> String:
+	var want_rare := rare_only or randf() < 0.12
+	var pool: Array = []
+	for c in BurnCards.CARDS:
+		if bool(c["rare"]) == want_rare:
+			pool.append(String(c["id"]))
+	return String(pool[randi() % pool.size()])
+
+# Packs bought with earned credits only. standard: 6 cards / 500cr,
+# premium: 4 Rares / 2500cr. Returns the ids drawn ([] = can't
+# afford / unknown kind). Stack the Deck guarantees a Rare in the
+# next standard pack (settings["burn_next_rare"]).
+func burn_buy_pack(kind: String) -> Array:
+	var cost := 0
+	var count := 0
+	if kind == "standard":
+		cost = 500; count = 6
+	elif kind == "premium":
+		cost = 2500; count = 4
+	else:
+		return []
+	if int(settings.get("credits", 0)) < cost:
+		return []
+	settings["credits"] = int(settings.get("credits", 0)) - cost
+	var out: Array = []
+	for i in count:
+		var rare_only := kind == "premium"
+		if kind == "standard" and i == 0 and bool(settings.get("burn_next_rare", false)):
+			rare_only = true
+			settings["burn_next_rare"] = false
+		var cid := burn_random_id(rare_only)
+		burn_add(cid)
+		out.append(cid)
+	save_settings()
+	return out
+
+func burn_set_slot(i: int, id: String) -> bool:
+	if i < 0 or i > 2:
+		return false
+	if id != "" and BurnCards.by_id(id).is_empty():
+		return false
+	var slots: Array = settings.get("burn_slots", ["", "", ""])
+	while slots.size() < 3:
+		slots.append("")
+	slots[i] = id
+	settings["burn_slots"] = slots
+	save_settings()
+	return true
+
+# Death-screen pick. Consumes 1 copy, counts toward the 3-per-match
+# cap, sets burn_pending (burns on respawn). select_card instead
+# fills burn_select_choices with 3 random ids; burn_pick_choice
+# then chooses the effect for free (no extra copy, no extra burn).
+func burn_pick(id: String) -> bool:
+	if gauntlet_active or burn_burned >= 3 or burn_pending != "":
+		return false
+	if not burn_select_choices.is_empty():
+		return false
+	var slots: Array = settings.get("burn_slots", ["", "", ""])
+	if id not in slots or burn_count(id) <= 0:
+		return false
+	var deck := _burn_deck()
+	deck[id] = int(deck[id]) - 1
+	if int(deck[id]) <= 0:
+		deck.erase(id)
+	settings["burn_deck"] = deck
+	burn_burned += 1
+	ach_stat("burns", 1)
+	if id == "select_card":
+		burn_select_choices = []
+		while burn_select_choices.size() < 3:
+			var cid := burn_random_id()
+			if cid not in burn_select_choices and cid != "select_card":
+				burn_select_choices.append(cid)
+	else:
+		burn_pending = id
+	save_settings()
+	return true
+
+func burn_pick_choice(id: String) -> bool:
+	if id not in burn_select_choices:
+		return false
+	burn_select_choices = []
+	burn_pending = id
+	return true
+
+func burn_pick_none() -> void:
+	burn_pending = ""
+	burn_select_choices = []
+
+func _burn_has(id: String) -> bool:
+	return burn_active == id or burn_dice_effect == id
+
+# Respawn / match start: the pending card burns for this life.
+func burn_apply_pending() -> void:
+	_burn_dead_flag = false
+	if gauntlet_active:
+		burn_pending = ""
+		burn_select_choices = []
+		return
+	if burn_pending == "":
+		return
+	var id := burn_pending
+	burn_pending = ""
+	burn_select_choices = []
+	if burn_active == "conscription" and id != "conscription":
+		_burn_clear_conscription()
+	burn_active = id
+	burn_dice_effect = ""
+	_burn_dice_t = 0.0
+	_burn_intel_t = 0.0
+	# Instant / economy effects applied here; the rest is player.gd.
+	if id in ["decisive_action", "pull_rank", "super_charger", "atlas_hmg", "ogre_shield", "stryder_smart"]:
+		if player_node and player_node.get("tactical_cd") != null:
+			player_node.set("tactical_cd", 0.0)
+		if player_node and player_node.get("special_cd") != null:
+			player_node.set("special_cd", 0.0)
+	if id == "pull_rank":
+		settings["credits"] = int(settings.get("credits", 0)) + 500
+		save_settings()
+	elif id == "stack_deck":
+		settings["credits"] = int(settings.get("credits", 0)) + 250
+		settings["burn_next_rare"] = true
+		save_settings()
+	if player_node and player_node.has_method("apply_burn_card"):
+		player_node.apply_burn_card(id)
+	if id == "rematch" and player_node and _burn_has_death_pos:
+		var pos := burn_last_death_pos + Vector3(0, 1.0, 0)
+		if player_node.has_method("teleport_to"):
+			player_node.teleport_to(pos)
+		else:
+			player_node.global_position = pos
+		spawn_protect_t = maxf(spawn_protect_t, 2.0)
+	announce("Burn card: %s" % BurnCards.display_name(id))
+	get_tree().call_group("hud", "show_message", "BURN CARD: %s" % BurnCards.display_name(id))
+
+# Death (SP on_player_death + MP _mp_on_health; guarded so a
+# double call can't double-explode Massive Payload).
+func burn_on_death() -> void:
+	if _burn_dead_flag:
+		return
+	_burn_dead_flag = true
+	if player_node:
+		burn_last_death_pos = player_node.global_position
+		_burn_has_death_pos = true
+	if burn_active == "massive_payload" and _burn_has_death_pos:
+		_burn_explode(burn_last_death_pos, 9.0, 250.0)
+	_burn_clear_conscription()
+	_burn_clear_ordnance()
+	burn_active = ""
+	burn_dice_effect = ""
+	_burn_dice_t = 0.0
+
+func burn_reset_match() -> void:
+	burn_burned = 0
+	burn_active = ""
+	burn_pending = ""
+	burn_select_choices = []
+	burn_dice_effect = ""
+	_burn_dice_t = 0.0
+	_burn_dead_flag = false
+	_burn_clear_conscription()
+	_burn_clear_ordnance()
+
+# Match start (start_game): reset the per-match cap, then burn a
+# card picked before the match (menu) if any. Gauntlet: cards off.
+func burn_match_start() -> void:
+	if mp_active and String(get("mp_transport")) == "eos":
+		ach_stat("online_matches", 1)
+	var pending := burn_pending
+	burn_reset_match()
+	if gauntlet_active:
+		return
+	burn_pending = pending
+	burn_apply_pending()
+
+func _burn_clear_conscription() -> void:
+	for e in enemies:
+		if bool(e.get("burn_hacked", false)):
+			e["burn_hacked"] = false
+			e["hacked"] = false
+
+func _burn_clear_ordnance() -> void:
+	for m in _burn_mines:
+		if is_instance_valid(m):
+			m.queue_free()
+	_burn_mines = []
+	if _burn_satchel and is_instance_valid(_burn_satchel):
+		_burn_satchel.queue_free()
+	_burn_satchel = null
+
+# --- Burn ordnance (grenade.gd has no mine/satchel kinds, so
+# player.gd calls these main-side spawners) ---
+func spawn_burn_mine(pos: Vector3) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	add_child(root)
+	var base := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.42, 0.14, 0.42)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.16, 0.17, 0.2)
+	bm.material = mat
+	base.mesh = bm
+	root.add_child(base)
+	var eye := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.07; sm.height = 0.14
+	var em := StandardMaterial3D.new()
+	em.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	em.albedo_color = Color(1.0, 0.2, 0.1)
+	sm.material = em
+	eye.mesh = sm
+	eye.position = Vector3(0, 0.12, 0)
+	root.add_child(eye)
+	root.set_meta("arm_t", 1.0)
+	_burn_mines.append(root)
+	while _burn_mines.size() > 8:
+		var old = _burn_mines.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+	return root
+
+func spawn_burn_satchel(pos: Vector3) -> Node3D:
+	if _burn_satchel and is_instance_valid(_burn_satchel):
+		_burn_satchel.queue_free()
+	var root := Node3D.new()
+	root.position = pos
+	add_child(root)
+	var pack := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.5, 0.22, 0.36)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.3, 0.34, 0.22)
+	bm.material = mat
+	pack.mesh = bm
+	root.add_child(pack)
+	var light := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.05; sm.height = 0.1
+	var em := StandardMaterial3D.new()
+	em.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	em.albedo_color = Color(1.0, 0.55, 0.1)
+	sm.material = em
+	light.mesh = sm
+	light.position = Vector3(0, 0.15, 0)
+	root.add_child(light)
+	_burn_satchel = root
+	return root
+
+func detonate_satchel() -> bool:
+	if _burn_satchel == null or not is_instance_valid(_burn_satchel):
+		_burn_satchel = null
+		return false
+	var pos := _burn_satchel.global_position
+	_burn_satchel.queue_free()
+	_burn_satchel = null
+	_burn_explode(pos, 7.0, 200.0)
+	return true
+
+# Shared burn blast (Massive Payload / mines / satchel): visual +
+# falloff damage to enemy AI (not hacked friendlies) and, in MP,
+# enemy-team pilots via damage_dummy routing. No self/team damage.
+func _burn_explode(pos: Vector3, radius: float, damage: float) -> void:
+	play_sfx_3d("explosion", pos)
+	var flash := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 1.0; sm.height = 2.0
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = Color(1.0, 0.55, 0.15, 0.55)
+	sm.material = m
+	flash.mesh = sm
+	flash.position = pos + Vector3(0, 0.6, 0)
+	add_child(flash)
+	var tw := create_tween()
+	tw.tween_property(flash, "scale", Vector3.ONE * radius, 0.28)
+	tw.tween_callback(flash.queue_free)
+	for e in enemies:
+		if bool(e.get("dead", false)) or bool(e.get("hacked", false)):
+			continue
+		var d: Node3D = e["body"]
+		var dist := d.global_position.distance_to(pos)
+		if dist <= radius:
+			damage_dummy(d, damage * (1.0 - 0.6 * dist / radius), false, "burn_card")
+	if mp_active:
+		for pid in mp_peers.keys():
+			if int(pid) == multiplayer.get_unique_id():
+				continue
+			var pe: Dictionary = mp_peers[pid]
+			if int(pe.get("team", 0)) == _mp_local_team() or not bool(pe.get("alive", false)):
+				continue
+			var n: Node3D = pe.get("node")
+			if n and is_instance_valid(n):
+				var dist2 := n.global_position.distance_to(pos)
+				if dist2 <= radius:
+					damage_dummy(n, damage * (1.0 - 0.6 * dist2 / radius), false, "burn_card")
+
+# Per-frame burn ticks (from _physics_process while playing):
+# intel pulses, Spider Sense, Conscription / WiFi Virus hacking,
+# Roll the Dice, mine proximity. Double Agent / Spectre Camo act
+# in _update_enemies (AI los forced false).
+func _burn_tick(delta: float) -> void:
+	if gauntlet_active or player_node == null:
+		return
+	# Mines tick even if the card that placed them just ended.
+	for i in range(_burn_mines.size() - 1, -1, -1):
+		var mine = _burn_mines[i]
+		if not is_instance_valid(mine):
+			_burn_mines.remove_at(i)
+			continue
+		var arm := float(mine.get_meta("arm_t", 0.0)) - delta
+		mine.set_meta("arm_t", arm)
+		if arm > 0.0:
+			continue
+		var boom := false
+		for e in enemies:
+			if bool(e.get("dead", false)) or bool(e.get("hacked", false)):
+				continue
+			if (e["body"] as Node3D).global_position.distance_to(mine.global_position) < 3.5:
+				boom = true
+				break
+		if boom:
+			var mpos: Vector3 = mine.global_position
+			mine.queue_free()
+			_burn_mines.remove_at(i)
+			_burn_explode(mpos, 6.0, 150.0)
+	if burn_active == "":
+		return
+	var pp: Vector3 = player_node.global_position
+	# Intel pulses (pulse_reveal_t drives HUD/minimap reveal).
+	if _burn_has("map_hack"):
+		pulse_reveal_t = maxf(pulse_reveal_t, 0.5)
+	else:
+		var interval := 0.0
+		if _burn_has("echo_vision"):
+			interval = 2.0
+		elif _burn_has("packet_sniffer"):
+			interval = 6.0
+		elif _burn_has("satellite_uplink"):
+			interval = 10.0
+		if interval > 0.0:
+			_burn_intel_t += delta
+			if _burn_intel_t >= interval:
+				_burn_intel_t = 0.0
+				pulse_reveal_t = maxf(pulse_reveal_t, 1.2)
+	# Spider Sense: beep + direction icon, faster as they close in.
+	if _burn_has("spider_sense"):
+		var nearest := 18.0
+		var nearest_pos := Vector3.ZERO
+		for e in enemies:
+			if bool(e.get("dead", false)) or bool(e.get("hacked", false)):
+				continue
+			var ep: Vector3 = (e["body"] as Node3D).global_position
+			var dist := ep.distance_to(pp)
+			if dist < nearest:
+				nearest = dist
+				nearest_pos = ep
+		if nearest < 18.0:
+			_burn_spider_t -= delta
+			if _burn_spider_t <= 0.0:
+				_burn_spider_t = lerpf(0.35, 0.9, nearest / 18.0)
+				play_sfx("smart_lock", 0.0, -6.0, 1.6)
+				var rel := nearest_pos - pp
+				var ang := wrapf(atan2(-rel.x, -rel.z) - float(player_node.yaw), -PI, PI)
+				var arrow := "⬆" if absf(ang) < 0.5 else ("⬅" if ang > 0 else "➡")
+				if absf(ang) > 2.5:
+					arrow = "⬇"
+				sound_icon_text = "🕷 %s %dm" % [arrow, int(nearest)]
+				_sound_icon_t = 0.5
+	# Conscription: crimson AI near you fight for you while active
+	# (reverted on death / card change via burn_hacked marker).
+	if _burn_has("conscription"):
+		for e in enemies:
+			if bool(e.get("dead", false)) or bool(e.get("hacked", false)):
+				continue
+			if (e["body"] as Node3D).global_position.distance_to(pp) < 25.0:
+				e["hacked"] = true
+				e["burn_hacked"] = true
+	# WiFi Virus: Stalkers (tier 1) near you are captured for good.
+	if _burn_has("wifi_virus"):
+		for e in enemies:
+			if bool(e.get("dead", false)) or bool(e.get("hacked", false)):
+				continue
+			if int(e.get("tier", 0)) == 1 and (e["body"] as Node3D).global_position.distance_to(pp) < 20.0:
+				e["hacked"] = true
+				mp_feed("WiFi Virus — Stalker captured!")
+	# Roll the Dice: a fresh random effect every 20s.
+	if burn_active == "roll_dice":
+		_burn_dice_t += delta
+		if _burn_dice_t >= 20.0:
+			_burn_dice_t = 0.0
+			var pool := ["active_camo", "prosthetic_legs", "bottomless_frags",
+				"fast_learner", "echo_vision", "spider_sense", "super_charger",
+				"shock_rocks", "double_agent", "amped_ar"]
+			burn_dice_effect = String(pool[randi() % pool.size()])
+			if player_node.has_method("apply_burn_card"):
+				player_node.apply_burn_card(burn_dice_effect)
+			announce("Roll the Dice: %s" % BurnCards.display_name(burn_dice_effect))
+
+# One-time deck migration + per-load normalization. Legacy
+# cards_smart/hmg/shield counts become stryder_smart / atlas_hmg /
+# ogre_shield; an empty deck gets the starter set; slots default
+# to the first 3 owned cards. Legacy keys stay harmless.
+func _burn_migrate() -> void:
+	var deck := _burn_deck()
+	# Normalize: valid ids, positive counts only.
+	for k in deck.keys():
+		if BurnCards.by_id(String(k)).is_empty() or int(deck[k]) <= 0:
+			deck.erase(k)
+	if int(settings.get("burn_v", 0)) < 1:
+		var legacy := {"cards_smart": "stryder_smart", "cards_hmg": "atlas_hmg", "cards_shield": "ogre_shield"}
+		for old_key in legacy.keys():
+			var n := int(settings.get(old_key, 0))
+			if n > 0:
+				var cid := String(legacy[old_key])
+				deck[cid] = int(deck.get(cid, 0)) + n
+		if deck.is_empty():
+			deck = {"active_camo": 1, "prosthetic_legs": 1, "bottomless_frags": 1,
+				"amped_ar": 1, "stryder_smart": 1, "fast_learner": 1}
+		settings["burn_v"] = 1
+	settings["burn_deck"] = deck
+	var slots: Array = settings.get("burn_slots", ["", "", ""])
+	var clean: Array = ["", "", ""]
+	for i in mini(slots.size(), 3):
+		var sid := String(slots[i])
+		if sid == "" or not BurnCards.by_id(sid).is_empty():
+			clean[i] = sid
+	if clean == ["", "", ""]:
+		var fill := 0
+		for cid in BurnCards.ids():
+			if fill >= 3:
+				break
+			if int(deck.get(cid, 0)) > 0:
+				clean[fill] = cid
+				fill += 1
+	settings["burn_slots"] = clean
+	settings["level"] = player_level()
 
 func benchmark_p95() -> float:
 	if _frame_times.size() < 20:
