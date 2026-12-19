@@ -12,6 +12,7 @@ var rocket := false  # RPG-7 warhead: fast, flat, smoke trail
 var molotov := false  # breaks into a burning fire zone (DoT)
 var smoke := false  # pops a smoke cloud blocking enemy LOS
 var source_weapon := "frag"  # profile kill attribution
+var direct_body: Node = null  # dummy the projectile physically hit
 var fire_t := 0.0
 var fire_tick := 0.0
 var fire_pos := Vector3.ZERO
@@ -133,7 +134,9 @@ func _process(delta: float) -> void:
 		exploded = true
 		_explode.call_deferred()
 
-func _on_body(_b: Node) -> void:
+func _on_body(b: Node) -> void:
+	if b.is_in_group("dummy"):
+		direct_body = b  # direct hit, not splash
 	# body_entered fires during the physics flush; creating the
 	# explosion nodes (particles/light/audio) and freeing this body
 	# from inside that callback is unsafe on Android/GLES3 and can
@@ -166,7 +169,11 @@ func _explode() -> void:
 	for d in get_tree().get_nodes_in_group("dummy"):
 		var dist: float = global_position.distance_to(d.global_position)
 		if dist < blast_radius and game:
-			game.damage_dummy(d, lerpf(blast_damage, blast_edge_damage, dist / blast_radius), false, source_weapon)
+			# Direct GL (2) / RPG (14) hit: instant kill vs players
+			# (host-validated). Everyone else, and all splash, takes
+			# normal blast damage (PvP-scaled host-side).
+			var direct: bool = d == direct_body and source_weapon in ["2", "14"]
+			game.damage_dummy(d, lerpf(blast_damage, blast_edge_damage, dist / blast_radius), false, source_weapon, direct)
 	# Brief flash + particles that fade and free themselves. The old
 	# version created the fade tween on the grenade itself, then freed
 	# the grenade immediately -- killing the tween and leaving a

@@ -248,7 +248,7 @@ var lo_current_cat := ""
 const LO_CATS := [["primary", "PRIMARY WEAPON"], ["secondary", "SECONDARY"], ["lethal", "LETHAL"], ["tactical", "TACTICAL"], ["special", "SPECIAL ABILITY"], ["passive", "PASSIVE"]]
 const LETHAL_INFO := {0: ["THROWING AXE", "x2 · hold RB, release to throw"], 1: ["FRAG GRENADE", "hold RB, release to throw"], 2: ["MOLOTOV", "fire pool · area denial · hold RB"]}
 const TACTICAL_INFO := {0: ["CLOAK", "invisible 3s · LB"], 1: ["STIM", "heal + speed + FOV · LB"], 2: ["GRAPPLE HOOK", "zip to aim point · LB"], 3: ["SMOKE GRENADE", "blocks enemy sight · LB"]}
-const PASSIVE_INFO := {0: ["SLIDE BOOSTERS", "much stronger slide boost"], 1: ["JUMP BOOSTERS", "higher jump + double jump"], 2: ["WALL HANGS", "hang 3s when wall-run ends"]}
+const PASSIVE_INFO := {0: ["SLIDE BOOSTERS", "much stronger slide boost"], 1: ["JUMP BOOSTERS", "higher jump + double jump"], 2: ["WALL HANGS", "hang 3s at wall-run end - jump/release drops"], 3: ["BOOSTER PACK", "double jump becomes a forward boost"]}
 const SPECIAL_INFO := {0: ["SMART PISTOL", "lock-on · 3 shots to kill a pilot · 2 mags"], 1: ["M2 BROWNING HMG", "deployable tripod gun · hold Y to mount"], 2: ["BALLISTIC SHIELD", "shield + secondary · works with any primary"]}
 const PILOT_INFO := {0: ["FRONTIER PILOT", "standard issue"], 1: ["FREELANCER", "long yellow coat"], 2: ["ROBO PILOT", "medic unit · blade legs"], 3: ["MERCENARY", "heavy mantle · blue X"]}
 const LOADOUT_INFO := {0: ["ASSAULT RIFLE", "30 rd · auto"], 1: ["SMG", "36 rd · fast"], 2: ["GRENADE LAUNCHER", "6 rd · explosive"], 4: ["LMG", "100 rd · sustained"], 6: ["SHOTGUN", "6 rd · pump"], 8: ["DOUBLE-BARREL SNIPER", "twin barrels · 2 shots · scope"], 11: ["AK RIFLE", "30 rd · slow, hard-hitting"], 12: ["HIGH-POWERED REVOLVER", "5 rd · huge damage"], 16: ["DMR", "12 rd · semi · scoped"], 3: ["PISTOL", "12 rd · semi"], 5: ["REVOLVER", "5 rd · heavy"], 9: ["TRIPLE ACTION THUNDER", ".50 BMG · single-shot breech pistol"], 10: ["BURST PISTOL", "20 rd · 3-round burst"], 13: ["CHARGE RIFLE", "hold fire · beam · charge cells"], 14: ["RPG-7", "big warhead · front-loaded rocket"], 15: ["AUTO GRENADE LAUNCHER", "full-auto · small blasts"]}
@@ -1091,13 +1091,13 @@ func _open_loadout_category(cat: String) -> void:
 		"special":
 			items = [0, 1, 2]  # Smart Pistol / M2 HMG / ballistic shield
 		"passive":
-			items = [0, 1, 2]  # Slide / Jump Boosters / Wall Hangs
+			items = [0, 1, 2, 3]  # Slide / Jump Boosters / Wall Hangs / Booster Pack
 		"pilot":
 			items = [0, 1, 2, 3]  # Olive / Coat / Robot / Fur pilot skin
 	for cat_def in LO_CATS:
 		if cat_def[0] == cat:
 			lo_item_title.text = cat_def[1]
-	var icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang"], "pilot": ["cloak", "stim", "grapple", "cloak"]}
+	var icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "pilot": ["cloak", "stim", "grapple", "cloak"]}
 	if cat in ["primary", "secondary"]:
 		var abtn := _style_loadout_btn(Button.new())
 		lo_items_box.add_child(abtn)
@@ -1205,7 +1205,7 @@ func refresh_loadout() -> void:
 			var cb2 := lo_cat_buttons[cat] as Button
 			cb2.text = "%s\n%s" % [cat_def[1], _lo_item_name(cat, _lo_selected(cat))]
 			var sel2 := _lo_selected(cat)
-			var cat_icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang"], "pilot": ["cloak", "stim", "grapple"]}
+			var cat_icons := {"lethal": ["axe", "frag", "molotov"], "tactical": ["cloak", "stim", "grapple", "smoke"], "special": ["smart", "hmg", "shield"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "pilot": ["cloak", "stim", "grapple"]}
 			cb2.icon = _weapon_silhouette(sel2) if cat in ["primary", "secondary"] else _item_icon(cat_icons[cat][sel2])
 			cb2.expand_icon = false
 			cb2.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT

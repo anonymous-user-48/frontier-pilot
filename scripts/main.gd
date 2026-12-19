@@ -177,10 +177,14 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-7"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-8"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
-const PVP_DAMAGE_SCALE := 0.65  # player-vs-player only; NPC damage unchanged
+const PVP_DAMAGE_SCALE := 0.5  # player-vs-player only (Logan: TTK up again); NPC damage unchanged
+const SMART_PVP_DAMAGE := 34.0  # Smart Pistol vs players: exactly 3 hits (host-fixed, unscaled)
+# Direct-hit instant kill vs players, host-validated by weapon id:
+# 2 = Grenade Launcher, 14 = RPG-7, 8 = Double-Barrel Sniper.
+# Splash/blast and every other weapon take PVP_DAMAGE_SCALE.
 const MP_PILOT_SCENES := [
 	preload("res://assets/models/pilot_olive_animated.glb"),
 	preload("res://assets/models/pilot_coat_animated.glb"),
@@ -200,6 +204,7 @@ var mp_status_label: Label
 var mp_feed_label: Label
 var mp_feed_t := 0.0
 var _mp_send_t := 0.0
+var _mp_nametag_t := 0.0
 var _mp_regen_sync_t := 0.0
 var _mp_respawn_t := 0.0
 var _mp_dead := false
@@ -291,7 +296,7 @@ func _ready() -> void:
 	pad_map = DEFAULT_PAD_MAP.duplicate()
 	_load_settings()
 	settings["loadout_special"] = clampi(int(settings.get("loadout_special", 0)), 0, 2)  # 0 Smart Pistol, 1 M2 HMG, 2 shield (legacy Boost/Phase -> 0)
-	settings["loadout_passive"] = clampi(int(settings.get("loadout_passive", 0)), 0, 2)
+	settings["loadout_passive"] = clampi(int(settings.get("loadout_passive", 0)), 0, 3)  # 3 = Booster Pack
 	_build_environment()
 	map_root = Node3D.new()
 	map_root.name = "MapRoot"
@@ -2049,10 +2054,10 @@ func _build_map_vertical() -> void:
 		cover_points.append(p + Vector3(-3.6, -0.5, 0))
 		cover_points.append(p + Vector3(0, -0.5, 2.8))
 		cover_points.append(p + Vector3(0, -0.5, -2.8))
-	# Slopes up the mid towers (were stairs; run extended so the
-	# angle stays climbable, top flush just below the roof edge)
-	_slope(Vector3(-60.5, 0, 0), Vector3(-46.3, 13.6, 0), 5, concrete, "TowerSlope")
-	_slope(Vector3(60.5, 0, 0), Vector3(46.3, 13.6, 0), 5, concrete, "TowerSlope")
+	# No ramps in Verticality (Logan, 2026-12-19): mid-tower
+	# roofs are reached like every other tower -- enter the
+	# atrium and wall-climb out the roof hatch, or wall-run/
+	# climb the exterior walls.
 	_detail_vertical()
 	_sky_props(70.0, Color(0.36, 0.44, 0.55))
 
@@ -3305,13 +3310,15 @@ func play_sfx_3d(name: String, pos: Vector3, vol_add := 0.0, pitch_base := 1.0) 
 	ap.play()
 	ap.finished.connect(ap.queue_free)
 
-func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := "") -> void:
+func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := "", instant := false) -> void:
 	if d.has_meta("gauntlet_target"):
 		_gauntlet_target_down(d)
 		return
 	if mp_active and d.is_in_group("mp_player"):
-		mp_request_damage(int(d.get_meta("peer_id")), amount, headshot)
+		mp_request_damage(int(d.get_meta("peer_id")), amount, headshot, weapon_key, instant)
 		return
+	if float(d.get_meta("hp", 1.0)) <= 0.0:
+		return  # corpse: no hitmarkers / smart-round damage on the dead
 	var hp: float = d.get_meta("hp") - amount
 	d.set_meta("hp", hp)
 	get_tree().call_group("hud", "show_hitmarker", hp <= 0.0, headshot)
@@ -4123,7 +4130,10 @@ func _mp_ensure_avatar(id: int) -> void:
 	label.pixel_size = 0.006
 	label.position = Vector3(0, 1.35, 0)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.no_depth_test = true
+	# Nametags never show through obstacles (Logan): depth-tested,
+	# plus a throttled LOS/distance check in _mp_update_nametags.
+	label.no_depth_test = false
+	label.visible = false
 	label.modulate = Color(0.75, 0.95, 1.0)
 	label.outline_size = 10
 	label.outline_modulate = Color(0, 0, 0, 0.85)
@@ -4196,6 +4206,47 @@ func _mp_anim_code() -> int:
 		return 1
 	return 0
 
+# Player nametags: hidden when occluded or far away, for every
+# remote pilot (teammates included). Depth testing alone would let
+# a wide billboard peek around a corner, so also raycast LOS to
+# head/chest at 10 Hz (max 7 remotes, cheap). Smoke blocks too,
+# via _enemy_los. Fades out between 50 m and 75 m.
+func _mp_update_nametags(delta: float) -> void:
+	_mp_nametag_t -= delta
+	if _mp_nametag_t > 0.0:
+		return
+	_mp_nametag_t = 0.1
+	var eye := Vector3.ZERO
+	var have_eye := false
+	if player_node:
+		eye = player_node.cam.global_position if player_node.cam else player_node.global_position + Vector3(0, 1.6, 0)
+		have_eye = true
+	for id in mp_peers.keys():
+		if int(id) == multiplayer.get_unique_id():
+			continue
+		var e: Dictionary = mp_peers[id]
+		var label: Label3D = e.get("label")
+		if label == null or not is_instance_valid(label):
+			continue
+		var n: Node3D = e.get("node")
+		if not have_eye or n == null or not is_instance_valid(n) or not bool(e.get("seen", false)) or not bool(e.get("alive", false)):
+			label.visible = false
+			continue
+		var head := n.global_position + Vector3(0, 1.35, 0)
+		var dist := eye.distance_to(head)
+		if dist > 75.0:
+			label.visible = false
+			continue
+		var exclude: Array = [n.get_rid()]
+		if player_node:
+			exclude.append(player_node.get_rid())
+		var clear := _enemy_los(eye, head, exclude) or _enemy_los(eye, n.global_position + Vector3(0, 0.3, 0), exclude)
+		label.visible = clear
+		if clear:
+			var alpha := clampf((75.0 - dist) / 25.0, 0.0, 1.0)
+			label.modulate = Color(0.75, 0.95, 1.0, alpha)
+			label.outline_modulate = Color(0, 0, 0, 0.85 * alpha)
+
 func _mp_tick(delta: float) -> void:
 	if mp_feed_t > 0.0:
 		mp_feed_t -= delta
@@ -4238,7 +4289,9 @@ func _mp_tick(delta: float) -> void:
 			target_roll = 0.06
 		n.rotation.z = lerpf(n.rotation.z, target_roll, clampf(delta * 8.0, 0.0, 1.0))
 		var target_pitch := clampf(-vel_r.y * 0.02, -0.25, 0.35) if flags & 64 else 0.0
-		if flags & 1:
+		if flags & 128:
+			target_pitch = 0.30  # Booster Pack: lean into the boost
+		elif flags & 1:
 			target_pitch = 0.18
 		n.rotation.x = lerpf(n.rotation.x, target_pitch, clampf(delta * 8.0, 0.0, 1.0))
 		# Remote movement audio (counterplay): scrape loop by state
@@ -4249,6 +4302,7 @@ func _mp_tick(delta: float) -> void:
 			var vol_r := clampf(float(settings.get("move_audio_vol", 0.7)), 0.0, 1.0)
 			rap.volume_db = lerpf(rap.volume_db, -14.0 + (vol_r - 0.7) * 12.0 if audible and vol_r > 0.01 else -60.0, clampf(delta * 8.0, 0.0, 1.0))
 			rap.pitch_scale = lerpf(0.9, 1.3, clampf(spd_r / 14.0, 0.0, 1.0))
+	_mp_update_nametags(delta)
 	# Host-authoritative health regen: starts after 3 s without
 	# damage, 25 HP/s, replicated ~5x/s (and on reaching full).
 	if mp_is_host:
@@ -4352,13 +4406,17 @@ func mp_on_shoot(weapon: int, origin: Vector3, dir: Vector3) -> void:
 
 @rpc("any_peer", "call_remote", "unreliable")
 func _rpc_shot(weapon: int, origin: Vector3, dir: Vector3) -> void:
+	# Minimap firing ping: stamp the shooter (HUD fades it over 2.5 s)
+	var shooter := multiplayer.get_remote_sender_id()
+	if mp_peers.has(shooter):
+		mp_peers[shooter]["last_shot_ms"] = Time.get_ticks_msec()
 	var snd: String = ["ar", "smg", "gl", "pistol", "lmg", "revolver", "shotgun", "smart_fire", "sniper", "sniper", "pistol", "ar", "revolver", "charge_beam", "rpg_launch", "agl_fire", "sniper"][clampi(weapon, 0, 16)]
 	play_sfx_3d(snd, origin)
 	if weapon not in [2, 14, 15]:
 		_enemy_tracer(origin, origin + dir.normalized() * 60.0)
 
 # --- Host-authoritative damage / death / respawn ---
-func mp_request_damage(target_id: int, amount: float, headshot: bool) -> void:
+func mp_request_damage(target_id: int, amount: float, headshot: bool, weapon_key := "", instant := false) -> void:
 	if not mp_active:
 		return
 	if int(settings.get("gamemode", 0)) > 0 and mp_peers.has(target_id) and int(mp_peers[target_id].get("team", 0)) == _mp_local_team():
@@ -4372,14 +4430,14 @@ func mp_request_damage(target_id: int, amount: float, headshot: bool) -> void:
 		origin = player_node.cam.global_position
 		dir = -player_node.cam.global_transform.basis.z
 	if mp_is_host:
-		_mp_apply_damage(multiplayer.get_unique_id(), target_id, amount, origin, dir, 0.0)
+		_mp_apply_damage(multiplayer.get_unique_id(), target_id, amount, origin, dir, 0.0, weapon_key, instant)
 	else:
-		_rpc_damage.rpc_id(1, target_id, clampf(amount, 0.0, 400.0), origin, dir, _mp_rtt_ms)
+		_rpc_damage.rpc_id(1, target_id, clampf(amount, 0.0, 400.0), origin, dir, _mp_rtt_ms, weapon_key, instant)
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_damage(target_id: int, amount: float, origin: Vector3, dir: Vector3, rtt_ms: float) -> void:
+func _rpc_damage(target_id: int, amount: float, origin: Vector3, dir: Vector3, rtt_ms: float, weapon_key := "", instant := false) -> void:
 	if mp_is_host:
-		_mp_apply_damage(multiplayer.get_remote_sender_id(), target_id, clampf(amount, 0.0, 400.0), origin, dir, rtt_ms)
+		_mp_apply_damage(multiplayer.get_remote_sender_id(), target_id, clampf(amount, 0.0, 400.0), origin, dir, rtt_ms, weapon_key, instant)
 
 @rpc("any_peer", "call_remote", "unreliable")
 func _rpc_ping(t_ms: int) -> void:
@@ -4401,10 +4459,12 @@ func _rpc_move_event(ev: String, pos: Vector3, vel: Vector3) -> void:
 	var snaps: Array = e.get("snapshots", [])
 	snaps.append([Time.get_ticks_msec(), pos, vel, float(e.get("target_yaw", 0.0))])
 	e["snapshots"] = snaps
-	if ev in ["crouch_kick", "wall_attach", "explosion_boost", "slant_boost"]:
+	if ev == "booster_pack":
+		play_sfx_3d("explosion", pos, -20.0, 1.8)  # remote jet whoosh
+	elif ev in ["crouch_kick", "wall_attach", "wall_hang", "explosion_boost", "slant_boost"]:
 		play_sfx_3d("hit", pos, -16.0, 0.6)
 
-func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin := Vector3.ZERO, dir := Vector3.FORWARD, rtt_ms := 0.0) -> void:
+func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin := Vector3.ZERO, dir := Vector3.FORWARD, rtt_ms := 0.0, weapon_key := "", instant := false) -> void:
 	if not mp_is_host or not mp_peers.has(target_id):
 		return
 	var e: Dictionary = mp_peers[target_id]
@@ -4413,7 +4473,8 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 	# Lag-comp-lite: rewind target by RTT/2 + 100 ms interp delay and
 	# verify the shot ray passes near the rewound capsule. Generous
 	# radius: only clearly-impossible hits are rejected.
-	if attacker_id != target_id and amount > 0.0 and dir.length() > 0.1:
+	var hitscan: bool = weapon_key in ["", "0", "1", "3", "4", "5", "6", "8", "9", "10", "11", "12", "13", "16", "hmg"]
+	if attacker_id != target_id and amount > 0.0 and hitscan and dir.length() > 0.1:
 		var rewind_pos := _mp_rewound_pos(e, 100.0 + rtt_ms * 0.5)
 		var to_t := (rewind_pos + Vector3(0, 0.15, 0)) - origin
 		var along := to_t.dot(dir.normalized())
@@ -4423,11 +4484,19 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 				return
 	if int(settings.get("gamemode", 0)) > 0 and attacker_id != target_id and mp_peers.has(attacker_id) and int(mp_peers[attacker_id].get("team", 0)) == int(e.get("team", 0)):
 		return
-	# PvP damage scale (Logan: TTK too fast vs players). Host-side so
-	# every weapon/explosive/melee path is covered; NPC damage never
-	# reaches here, self-damage (own explosives) is unscaled.
+	# PvP damage (Logan: TTK up). Host-side so every path is covered;
+	# NPC damage never reaches here, self-damage is unscaled.
+	# Host validation: the instant-kill flag is honoured ONLY for a
+	# direct GL (2) / RPG (14) / sniper (8) hit, and Smart Pistol (7)
+	# damage is host-fixed at 34 so it is always exactly 3 hits --
+	# a client cannot claim either with another weapon.
 	if attacker_id != target_id and amount > 0.0:
-		amount *= PVP_DAMAGE_SCALE
+		if instant and weapon_key in ["2", "14", "8"]:
+			amount = 400.0  # direct hit: instant kill vs players
+		elif weapon_key == "7":
+			amount = SMART_PVP_DAMAGE
+		else:
+			amount *= PVP_DAMAGE_SCALE
 	if amount > 0.0:
 		e["regen_delay_t"] = 3.0  # health regen starts after 3 s no damage (Logan)
 	e["hp"] = float(e["hp"]) - amount
@@ -4549,7 +4618,7 @@ func mp_self_damage(amount: float) -> void:
 	if mp_is_host:
 		_mp_apply_damage(multiplayer.get_unique_id(), multiplayer.get_unique_id(), amount)
 	else:
-		_rpc_damage.rpc_id(1, multiplayer.get_unique_id(), clampf(amount, 0.0, 400.0))
+		_rpc_damage.rpc_id(1, multiplayer.get_unique_id(), clampf(amount, 0.0, 400.0), Vector3.ZERO, Vector3.FORWARD, 0.0, "", false)
 
 # --- Two-instance headless test: --mp-host-test / --mp-join-test ---
 func _mp_test_tick(delta: float) -> void:

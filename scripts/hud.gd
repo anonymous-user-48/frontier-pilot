@@ -174,21 +174,50 @@ class SmartOverlay:
 					draw_polyline(_diamond(pip, vp.y * 0.011), Color(1, 1, 1, 0.45), 1.5, true)
 
 # Real minimap (Logan): actual map footprints scanned from the built
-# map geometry, live enemy dots, player arrow with facing cone.
+# map geometry, player arrow with facing cone. Multiplayer: teammates
+# always show green (arrow + name + HP bar); enemy pilots always show
+# red (Logan), with an expanding ring emphasis when they fire and a
+# pulsing ring + flag glyph while carrying. SP NPC enemies: red dots.
+# Objectives: CTF flags/bases/carriers, Hardpoint zone + holder.
 class Minimap:
 	extends Control
 	var rects: Array = []  # [Rect2 world xz, Color]
 	var bounds := Rect2(-90, -34, 180, 68)
 	var player_pos := Vector2.ZERO
 	var player_yaw := 0.0
-	var enemy_pts: Array = []
+	var enemy_pts: Array = []  # SP NPC bots: Vector2
+	# MP pilots: [Vector2 pos, float yaw, bool carrying, float hp_frac, String name, bool alive]
+	var teammate_pts: Array = []
+	# [Vector2 pos, float yaw, bool carrying, float ping_age 0..1 (1 = no recent shot)]
+	var enemy_pilot_pts: Array = []
+	# [String kind, Vector2 pos, int team, String state, int holder]
+	# kind: flag / base / hardpoint / hp_next; holder: -1 none, 0 blue, 1 red, 2 contested
+	var objective_pts: Array = []
+	var legend := ""
 	var map_name := ""
-	func _w2m(p: Vector2) -> Vector2:
+	func _scale() -> float:
 		var pad := 7.0
 		var avail := size - Vector2(pad, pad) * 2.0
-		var sc := minf(avail.x / bounds.size.x, avail.y / bounds.size.y)
+		return minf(avail.x / bounds.size.x, avail.y / bounds.size.y)
+	func _w2m(p: Vector2) -> Vector2:
+		var sc := _scale()
 		var origin := (size - bounds.size * sc) * 0.5
-		return origin + (p - bounds.position) * sc
+		var mp := origin + (p - bounds.position) * sc
+		return mp.clamp(Vector2(6, 6), size - Vector2(6, 6))
+	func _team_col(team: int) -> Color:
+		return Color(0.3, 0.6, 1.0) if team == 0 else Color(1.0, 0.32, 0.24)
+	func _draw_flag(mp: Vector2, col: Color, s: float) -> void:
+		draw_line(mp + Vector2(0, s), mp + Vector2(0, -s), Color(1, 1, 1, 0.95), 1.6)
+		draw_colored_polygon(PackedVector2Array([mp + Vector2(0, -s),
+			mp + Vector2(s * 1.15, -s * 0.55), mp + Vector2(0, -s * 0.1)]), col)
+	func _draw_pilot(mp: Vector2, yaw: float, col: Color, r: float) -> void:
+		var fwd := Vector2(-sin(yaw), -cos(yaw))
+		var side := Vector2(-fwd.y, fwd.x)
+		var tri := PackedVector2Array([mp + fwd * r, mp - fwd * r * 0.7 + side * r * 0.62,
+			mp - fwd * r * 0.7 - side * r * 0.62])
+		draw_colored_polygon(tri, col)
+		draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]),
+			Color(1, 1, 1, 0.85), 1.1)
 	func _draw() -> void:
 		var bg := StyleBoxFlat.new()
 		bg.bg_color = Color(0.05, 0.08, 0.1, 0.78)
@@ -205,11 +234,76 @@ class Minimap:
 			var p0 := _w2m(wr.position)
 			var p1 := _w2m(wr.position + wr.size)
 			draw_rect(Rect2(p0, (p1 - p0).max(Vector2(1.5, 1.5))), r[1])
-		# Enemies
+		var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) / 1000.0 * 5.0)
+		# Objectives under pilot markers
+		for o in objective_pts:
+			var kind := String(o[0])
+			var mp := _w2m(o[1])
+			var team := int(o[2])
+			if kind == "hardpoint":
+				var holder := int(o[4])
+				var zcol := Color(1.0, 0.72, 0.2) if holder < 0 else (Color(1, 1, 1) if holder == 2 else _team_col(holder))
+				var zr := maxf(7.0 * _scale(), 9.0)
+				draw_circle(mp, zr, Color(zcol, 0.20 + 0.10 * pulse))
+				draw_arc(mp, zr, 0, TAU, 36, Color(zcol, 0.95), 2.2)
+				draw_string(get_theme_default_font(), mp + Vector2(-5, 5), "HP",
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(zcol, 0.95))
+			elif kind == "hp_next":
+				draw_arc(mp, maxf(7.0 * _scale(), 9.0), 0, TAU, 28, Color(1.0, 0.72, 0.2, 0.35), 1.4)
+				draw_string(get_theme_default_font(), mp + Vector2(-14, 4), "next",
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.8, 0.4, 0.7))
+			elif kind == "base":
+				var bcol := _team_col(team)
+				var hot := String(o[3]) == "capture"
+				draw_arc(mp, 11.0 + (3.0 * pulse if hot else 0.0), 0, TAU, 28,
+					Color(bcol, 0.95 if hot else 0.45), 2.4 if hot else 1.4)
+			elif kind == "flag":
+				var fcol := _team_col(team)
+				var st := String(o[3])
+				if st == "dropped":
+					draw_arc(mp, 8.0 + 4.0 * pulse, 0, TAU, 24, Color(fcol, 0.9), 2.0)
+				elif st == "home":
+					draw_arc(mp, 7.0, 0, TAU, 24, Color(fcol, 0.55), 1.4)
+				_draw_flag(mp, fcol, 7.0)
+		# Teammates (MP): always visible, name + HP bar; X while down
+		for tp in teammate_pts:
+			var mp2 := _w2m(tp[0])
+			if not bool(tp[5]):
+				var xc := Color(0.75, 0.8, 0.85, 0.7)
+				draw_line(mp2 + Vector2(-4, -4), mp2 + Vector2(4, 4), xc, 1.8)
+				draw_line(mp2 + Vector2(-4, 4), mp2 + Vector2(4, -4), xc, 1.8)
+				continue
+			if bool(tp[2]):  # carrying: pulsing ring + flag glyph
+				draw_arc(mp2, 10.0 + 3.0 * pulse, 0, TAU, 24, Color(1.0, 0.85, 0.3, 0.95), 2.0)
+			_draw_pilot(mp2, float(tp[1]), Color(0.35, 1.0, 0.62), 6.5)
+			if bool(tp[2]):
+				_draw_flag(mp2 + Vector2(7, -7), Color(1.0, 0.85, 0.3), 5.0)
+			var nm := String(tp[4]).substr(0, 8)
+			if nm != "":
+				draw_string(get_theme_default_font(), mp2 + Vector2(-22, -9), nm,
+					HORIZONTAL_ALIGNMENT_CENTER, 44, 9, Color(0.8, 1.0, 0.88, 0.9))
+			var hpf := clampf(float(tp[3]), 0.0, 1.0)
+			draw_rect(Rect2(mp2 + Vector2(-7, 7), Vector2(14, 2.6)), Color(0, 0, 0, 0.55))
+			draw_rect(Rect2(mp2 + Vector2(-7, 7), Vector2(14.0 * hpf, 2.6)),
+				Color(0.35, 1.0, 0.62) if hpf > 0.35 else Color(1.0, 0.45, 0.3))
+		# Enemy pilots (MP): always a red arrow (Logan); firing adds an
+		# expanding ping ring, carrying adds a pulsing ring + flag glyph
+		for ep2 in enemy_pilot_pts:
+			var mp3 := _w2m(ep2[0])
+			var age := clampf(float(ep2[3]), 0.0, 1.0)
+			if age < 1.0:
+				var a := 1.0 - age
+				draw_arc(mp3, 5.0 + 11.0 * age, 0, TAU, 24, Color(1.0, 0.35, 0.25, 0.75 * a), 1.8)
+			if bool(ep2[2]):
+				draw_arc(mp3, 10.0 + 3.0 * pulse, 0, TAU, 24, Color(1.0, 0.4, 0.3, 0.95), 2.0)
+			_draw_pilot(mp3, float(ep2[1]), Color(1.0, 0.16, 0.1), 6.5)
+			if bool(ep2[2]):
+				_draw_flag(mp3 + Vector2(7, -7), Color(1.0, 0.85, 0.3), 5.0)
+		# Enemies (SP NPC bots): red dots
 		for ep in enemy_pts:
 			var mp := _w2m(ep)
-			draw_circle(mp, 4.2, Color(0.95, 0.22, 0.16))
-			draw_arc(mp, 4.2, 0, TAU, 16, Color(1, 1, 1, 0.8), 1.2)
+			draw_circle(mp, 5.0, Color(1.0, 0.16, 0.1))
+			draw_arc(mp, 5.0, 0, TAU, 16, Color(1, 1, 1, 0.85), 1.3)
 		# Player arrow + facing cone (forward = (-sin yaw, -cos yaw) in xz)
 		var pp := _w2m(player_pos)
 		var fwd := Vector2(-sin(player_yaw), -cos(player_yaw))
@@ -225,8 +319,17 @@ class Minimap:
 		if map_name != "":
 			draw_string(get_theme_default_font(), Vector2(9, 17), map_name,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.85, 0.92, 0.95, 0.9))
-			draw_string(get_theme_default_font(), Vector2(size.x - 20, 17), "N",
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.95, 0.6, 0.2, 0.95))
+		# North is up (fixed orientation): arrow + N, top-right
+		var nc := Vector2(size.x - 15, 13)
+		draw_colored_polygon(PackedVector2Array([nc + Vector2(0, -7),
+			nc + Vector2(4.5, 4), nc + Vector2(-4.5, 4)]), Color(0.95, 0.6, 0.2, 0.95))
+		draw_string(get_theme_default_font(), nc + Vector2(-4, 16), "N",
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.6, 0.2, 0.95))
+		if legend != "":
+			draw_rect(Rect2(Vector2(5, size.y - 17), Vector2(size.x - 10, 13)),
+				Color(0.03, 0.05, 0.07, 0.72))
+			draw_string(get_theme_default_font(), Vector2(8, size.y - 6), legend,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.85, 0.92, 0.95, 0.9))
 
 var minimap: Minimap
 var _minimap_map := -99
@@ -452,12 +555,151 @@ func _update_minimap(game: Node, delta: float) -> void:
 		if body and body.visible and float(body.get_meta("hp", 100.0)) > 0.0:
 			pts.append(Vector2(body.global_position.x, body.global_position.z))
 	minimap.enemy_pts = pts
+	_update_minimap_mp(game)
 	minimap.queue_redraw()
+
+# Multiplayer + objective markers. Teammates always green; enemy
+# pilots always red (Logan), firing ping age only drives the ring
+# emphasis. Attrition (gm 0) is free-for-all: everyone else is red.
+func _update_minimap_mp(game: Node) -> void:
+	var mates: Array = []
+	var foes: Array = []
+	var objs: Array = []
+	var gm := int(game.settings.get("gamemode", 0))
+	var mp: bool = bool(game.get("mp_active")) and bool(game.get("mp_started"))
+	var my_team := 0
+	if mp and game.has_method("_mp_local_team"):
+		my_team = int(game.call("_mp_local_team"))
+	var carriers := {}  # peer_id -> true (carrying the enemy flag)
+	var f_state: Array = game.get("flag_state")
+	var f_carrier: Array = game.get("flag_carrier")
+	var f_pos: Array = game.get("flag_pos")
+	for team in 2:
+		var c := String(f_carrier[team])
+		if c.begins_with("peer"):
+			carriers[int(c.substr(4))] = true
+	if mp:
+		var peers: Dictionary = game.get("mp_peers")
+		var my_id := multiplayer.get_unique_id()
+		var now := Time.get_ticks_msec()
+		for pid in peers.keys():
+			if int(pid) == my_id:
+				continue
+			var e: Dictionary = peers[pid]
+			if not bool(e.get("seen", false)):
+				continue
+			var pos: Vector3 = e.get("target_pos", Vector3.ZERO)
+			var node: Node3D = e.get("node")
+			if node and is_instance_valid(node) and bool(e.get("alive", true)):
+				pos = node.global_position
+			var p2 := Vector2(pos.x, pos.z)
+			var yaw := float(e.get("target_yaw", 0.0))
+			var carrying: bool = carriers.has(int(pid))
+			if gm > 0 and int(e.get("team", 0)) == my_team:
+				mates.append([p2, yaw, carrying,
+					clampf(float(e.get("hp", 100.0)) / 100.0, 0.0, 1.0),
+					String(e.get("name", "")), bool(e.get("alive", true))])
+			elif bool(e.get("alive", true)):
+				var age := float(now - int(e.get("last_shot_ms", -100000))) / 2500.0
+				foes.append([p2, yaw, carrying, clampf(age, 0.0, 1.0)])
+	# Objectives (MP + SP)
+	if gm == 2 and not bool(game.get("dev_mode")):
+		var bases: Array = game.get("mode_bases")
+		var i_carry: bool = String(f_carrier[1 - my_team]) == "player" \
+			or String(f_carrier[1 - my_team]) == "peer%d" % multiplayer.get_unique_id()
+		for team in 2:
+			var bp: Vector3 = bases[team]
+			objs.append(["base", Vector2(bp.x, bp.z), team,
+				"capture" if (team == my_team and i_carry) else "", -1])
+			var fp: Vector3 = f_pos[team]
+			if String(f_state[team]) == "carried":
+				fp = _minimap_carrier_pos(game, String(f_carrier[team]), fp)
+			objs.append(["flag", Vector2(fp.x, fp.z), team, String(f_state[team]), -1])
+	elif gm == 3 and not bool(game.get("dev_mode")):
+		var hp_pts: Array = game.get("hp_points")
+		if not hp_pts.is_empty():
+			var idx := clampi(int(game.get("hp_index")), 0, hp_pts.size() - 1)
+			var zone: Vector3 = hp_pts[idx]
+			objs.append(["hardpoint", Vector2(zone.x, zone.z), -1, "",
+				_minimap_hp_holder(game, zone, mp)])
+			if hp_pts.size() > 1:
+				var nxt: Vector3 = hp_pts[(idx + 1) % hp_pts.size()]
+				objs.append(["hp_next", Vector2(nxt.x, nxt.z), -1, "", -1])
+	minimap.teammate_pts = mates
+	minimap.enemy_pilot_pts = foes
+	minimap.objective_pts = objs
+	if mp and gm == 2:
+		minimap.legend = "green team  red enemy  flag = objective"
+	elif mp and gm == 3:
+		minimap.legend = "green team  red enemy  HP = hardpoint"
+	elif mp and gm == 0:
+		minimap.legend = "red = enemy pilots"
+	elif mp:
+		minimap.legend = "green team  red = enemy"
+	elif gm == 2:
+		minimap.legend = "red bots  flags = objective"
+	elif gm == 3:
+		minimap.legend = "red bots  HP = hardpoint"
+	else:
+		minimap.legend = ""
+
+func _minimap_carrier_pos(game: Node, carrier: String, fallback: Vector3) -> Vector3:
+	if carrier == "player":
+		var pl: Node3D = game.get("player_node")
+		return pl.global_position if pl else fallback
+	if carrier.begins_with("peer"):
+		var pid := int(carrier.substr(4))
+		if pid == multiplayer.get_unique_id():
+			var pl2: Node3D = game.get("player_node")
+			return pl2.global_position if pl2 else fallback
+		var peers: Dictionary = game.get("mp_peers")
+		if peers.has(pid):
+			var n: Node3D = peers[pid].get("node")
+			if n and is_instance_valid(n):
+				return n.global_position
+			return Vector3(peers[pid].get("target_pos", fallback))
+	if carrier.begins_with("bot"):
+		var idx := int(carrier.substr(3))
+		for e in game.get("enemies"):
+			if int(e.get("idx", -1)) == idx:
+				return (e["body"] as Node3D).global_position
+	return fallback
+
+# Who is standing in the hardpoint right now: -1 empty, 0/1 team, 2 contested
+func _minimap_hp_holder(game: Node, zone: Vector3, mp: bool) -> int:
+	var counts := [0, 0]
+	var pl: Node3D = game.get("player_node")
+	if mp:
+		var peers: Dictionary = game.get("mp_peers")
+		for pid in peers.keys():
+			var e: Dictionary = peers[pid]
+			if not bool(e.get("alive", true)) or not bool(e.get("seen", false)):
+				continue
+			var pos: Vector3 = pl.global_position if (int(pid) == multiplayer.get_unique_id() and pl) \
+				else Vector3(e.get("target_pos", Vector3.ZERO))
+			if Vector2(pos.x - zone.x, pos.z - zone.z).length() < 7.0:
+				counts[clampi(int(e.get("team", 0)), 0, 1)] += 1
+	else:
+		if pl and Vector2(pl.global_position.x - zone.x, pl.global_position.z - zone.z).length() < 7.0:
+			counts[0] += 1
+		for e in game.get("enemies"):
+			if not bool(e.get("dead", false)):
+				var bp: Vector3 = (e["body"] as Node3D).global_position
+				if Vector2(bp.x - zone.x, bp.z - zone.z).length() < 7.0:
+					counts[1] += 1
+	if counts[0] > 0 and counts[1] > 0:
+		return 2
+	if counts[0] > counts[1]:
+		return 0
+	if counts[1] > counts[0]:
+		return 1
+	return -1
 
 func _scan_minimap(game: Node) -> void:
 	var bounds_list := [Rect2(-90, -34, 180, 68), Rect2(-62, -62, 124, 124),
-		Rect2(-90, -70, 180, 140), Rect2(-35, -40, 70, 80)]
-	minimap.bounds = bounds_list[clampi(_minimap_map, 0, 3)]
+		Rect2(-90, -70, 180, 140), Rect2(-35, -40, 70, 80),
+		Rect2(-95, -25, 215, 50)]  # Gauntlet course
+	minimap.bounds = bounds_list[clampi(_minimap_map, 0, 4)]
 	minimap.map_name = game.MAP_NAMES[clampi(_minimap_map, 0, 4)]
 	# Footprints are captured by main before the map meshes are
 	# merged into chunks (merged geometry has no per-building
@@ -802,7 +1044,7 @@ const WEAPON_TITLES := {0: "ASSAULT RIFLE", 1: "SMG", 2: "GRENADE LNCHR", 3: "PI
 const ITEM_TITLES := {"axe": "AXE", "frag": "FRAG", "cloak": "CLOAK",
 	"stim": "STIM", "grapple": "GRAPPLE", "molotov": "MOLOTOV", "smoke": "SMOKE", "smart": "SMART PISTOL",
 	"hmg": "M2 HMG", "shield": "SHIELD", "slide_boost": "SLIDE BOOSTERS",
-		"jump_boost": "JUMP BOOSTERS", "wall_hang": "WALL HANGS"}
+		"jump_boost": "JUMP BOOSTERS", "wall_hang": "WALL HANGS", "booster_pack": "BOOSTER PACK"}
 
 func set_hud_state(d: Dictionary) -> void:
 	if weapon_cards.is_empty():

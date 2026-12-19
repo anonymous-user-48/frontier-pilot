@@ -109,7 +109,8 @@ var wallrun_grace := 0.0   # keep attach briefly through gaps/corners
 var was_wall_running := false
 var wall_hang_t := 0.0  # Wall Hangs passive: seconds of hang remaining
 var wall_hanging := false
-var wall_hang_used := false  # one hang per wall-run string
+var wall_hang_used := false  # informational; hang re-arms every wall-run
+var wall_hang_stick_armed := false  # stick engaged since hang start: releasing it drops
 var jump_buffer := 0.0     # buffered jump press (wall/ground responsiveness)
 var prev_fire := false
 var melee_cd := 0.0
@@ -160,6 +161,7 @@ var sprint_toggle_state := false
 var prev_sprint_btn := false
 var roll_t := 0.0
 var fov_punch := 0.0
+var booster_t := 0.0  # Booster Pack passive: boost FX/flag timer
 var grapple_los_t := 0.0
 var grapple_age := 0.0
 var net_events: Array = []
@@ -314,9 +316,10 @@ const RECOIL := [
 	{"back": 0.135, "up": 0.048, "rise": 0.260, "roll": 0.022, "stiff": 88.0, "cam": 0.032, "flash": 0.24},  # DMR
 ]
 
-# Passives (loadout): 0 Slide Boosters, 1 Jump Boosters, 2 Wall Hangs
+# Passives (loadout): 0 Slide Boosters, 1 Jump Boosters, 2 Wall Hangs,
+# 3 Booster Pack (double jump becomes a forward boost)
 func _passive() -> int:
-	return clampi(int(game.settings.get("loadout_passive", 0)), 0, 2) if game else 0
+	return clampi(int(game.settings.get("loadout_passive", 0)), 0, 3) if game else 0
 
 # A1: clamp horizontal speed only at the sanity ceiling.
 func _s(key: String, def):
@@ -355,6 +358,7 @@ func move_state_flags() -> int:
 	if grapple_t > 0.0: f |= 16
 	if roll_t > 0.0: f |= 32
 	if not is_on_floor(): f |= 64
+	if booster_t > 0.0: f |= 128  # Booster Pack boost (remote pose/audio)
 	return f
 
 func teleport_to(pos: Vector3) -> void:
@@ -512,12 +516,23 @@ func _aim_point(d: Node3D) -> Vector3:
 # Line of sight from camera to a point (walls block assist).
 # The ray ends inside the dummy capsule, so hitting the dummy
 # itself counts as clear.
-func _aim_los(point: Vector3) -> bool:
+func _aim_los(point: Vector3, target: Node = null) -> bool:
 	var from := cam.global_position
+	if game:
+		for z in game.smoke_zones:
+			var ab := point - from
+			var tt := clampf((z["pos"] - from).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
+			if from.lerp(point, tt).distance_to(z["pos"]) < float(z["radius"]):
+				return false  # smoke breaks the lock, like enemy LOS
 	var query := PhysicsRayQueryParameters3D.create(from, point)
 	query.exclude = [get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
-	return hit.is_empty() or hit.collider.is_in_group("dummy")
+	if hit.is_empty():
+		return true
+	# Clear only if the first thing hit IS the target. (Previously any
+	# dummy counted, so locks formed on targets hidden behind walls
+	# or other bodies -- "locking onto nothing".)
+	return target != null and hit.collider == target
 
 # Dummies inside a cone around dir, nearest-to-crosshair first,
 # first one with clear line of sight wins. (Previously only the
@@ -559,7 +574,7 @@ func _update_aim_assist() -> void:
 	var fwd := -cam.global_transform.basis.z
 	for c in _assist_candidates(cam.global_position, fwd, cone, 90.0):
 		var dn: Node3D = c["node"]
-		if not _aim_los(_aim_point(dn)):
+		if not _aim_los(_aim_point(dn), dn):
 			continue
 		aim_target = dn
 		aim_target_angle = c["ang"]
@@ -2029,7 +2044,9 @@ func _physics_process(delta: float) -> void:
 		sprinting = sprinting and sprint_toggle_state
 	var speed := SPRINT if sprinting else WALK
 	if stim_t > 0.0:
-		speed *= 1.55  # stim: massive speed boost
+		# Stim vastly stronger (Logan 2026-12-19): 2.15x ground
+		# speed -- sprint 8.6 -> 18.5 m/s, walk 5.6 -> 12.0 m/s.
+		speed *= 2.15
 	if ads:
 		speed *= 0.55
 	if cur == 4:
@@ -2077,6 +2094,7 @@ func _physics_process(delta: float) -> void:
 	jump_kick_t = maxf(jump_kick_t - delta, 0.0)
 	roll_t = maxf(roll_t - delta, 0.0)
 	fov_punch = move_toward(fov_punch, 0.0, delta * 10.0)
+	booster_t = maxf(booster_t - delta, 0.0)
 	flick_cd = maxf(flick_cd - delta, 0.0)
 	bump_cd = maxf(bump_cd - delta, 0.0)
 	crouch_kick_t = maxf(crouch_kick_t - delta, 0.0)
@@ -2188,9 +2206,12 @@ func _physics_process(delta: float) -> void:
 			# A1 soft cap: boost gain diminishes with speed instead of
 			# clamping (full +1.6 at 11 m/s, ~15% of it at 25 m/s).
 			# B6: stim raises slide numbers so stim strings chain.
-			var add := SLIDE_BOOST_ADD + (1.8 if sb else 0.0) + (1.2 if stim_t > 0.0 else 0.0)
+			# Stim slide (2026-12-19): +3.2 add (4.8 total before
+			# diminishing gain_scale) and 17.5 m/s floor below
+			# (20.1 with Slide Boosters passive).
+			var add := SLIDE_BOOST_ADD + (1.8 if sb else 0.0) + (3.2 if stim_t > 0.0 else 0.0)
 			var gain_scale := clampf(1.0 - (maxf(hspeed, 11.0) - 11.0) / 14.0, 0.15, 1.0)
-			var floor_speed := SLIDE_BOOST + (2.6 if sb else 0.0) + (1.5 if stim_t > 0.0 else 0.0)
+			var floor_speed := SLIDE_BOOST + (2.6 if sb else 0.0) + (6.5 if stim_t > 0.0 else 0.0)
 			var boosted := maxf(floor_speed, hspeed + add * gain_scale)
 			velocity.x = d.x * boosted
 			velocity.z = d.z * boosted
@@ -2229,7 +2250,9 @@ func _physics_process(delta: float) -> void:
 		# Slide friction: boost only at start, then continuous decay
 		# (B3 softened: 1.1 + 7% of speed) until the slide ends.
 		# Steering bends direction while preserving the decaying speed.
-		var ns := maxf(hspeed - delta * (1.1 + hspeed * 0.07), 0.0)
+		# Stim slides also bleed speed at ~half rate, so the
+		# bigger boost carries through the whole slide.
+		var ns := maxf(hspeed - delta * (1.1 + hspeed * 0.07) * (0.55 if stim_t > 0.0 else 1.0), 0.0)
 		if wish.length() > 0.1 and hspeed > 0.1:
 			var bent := hvel.normalized().slerp(wish.normalized(), clampf(delta * 1.6, 0.0, 1.0)).normalized()
 			velocity.x = bent.x * ns
@@ -2291,16 +2314,19 @@ func _physics_process(delta: float) -> void:
 	if wall_dir_detach_t > 0.08:
 		stick_released = true
 	if stick_released and not wall_hanging:
-		# Joystick released: stop wall-running. Wall Hangs: hang instead.
-		if was_wall_running and _passive() == 2 and not wall_hang_used and not on_floor:
-			wall_hanging = true
-			wall_hang_t = 3.0
-			wall_hang_used = true
+		# Joystick released: stop wall-running (Logan's rule). Do NOT clear
+		# was_wall_running here: the unified Wall Hangs check below needs to
+		# see that a run just ended. (Old code cleared it during the detach
+		# hysteresis, before stick_released ever went true, so releasing the
+		# stick could never start a hang -- the passive looked dead.)
 		wallrun_t = 0.0
-		was_wall_running = false
 	elif not on_floor and not wall_hanging and wallrun_t < WALLRUN_TIME and hspeed > 1.2 and velocity.y < 7.0 and walljump_cd <= 0.0:
 		wall_candidate = _find_wall(hvel)
-	var attach_input_ok := move_input >= 0.18 or (prev_was_wall_running and move_input >= 0.10)
+	# During the detach hysteresis (stick just released, <0.05 s) keep the
+	# run attached so was_wall_running survives until the release confirms;
+	# otherwise the hang check below never sees the run end.
+	var attach_input_ok := move_input >= 0.18 or (prev_was_wall_running and move_input >= 0.10) \
+			or (prev_was_wall_running and move_input < 0.10 and wall_detach_t <= 0.05)
 	if not wall_candidate.is_empty() and attach_input_ok and not shield_active:
 		var n: Vector3 = wall_candidate["normal"]
 		# B5 wall bump: crouch HELD (not tapped) into a wall bumps off
@@ -2347,20 +2373,47 @@ func _physics_process(delta: float) -> void:
 	# B7 lean-in cue: viewmodel cants as a wall approaches.
 	wall_approach = move_toward(wall_approach,
 		1.0 if (not wall_candidate.is_empty() and not on_floor) else 0.0, delta * 8.0)
-	# Wall-run timer expired on the wall -> Wall Hangs passive.
-	if not wall_running and was_wall_running and _passive() == 2 and not wall_hang_used \
-			and not on_floor and wallrun_t >= WALLRUN_TIME - 0.05 and not stick_released:
+	# Wall Hangs passive: ANY wall-run end while airborne starts the hang --
+	# timer expiry, stick release, direction-reverse detach, speed loss --
+	# as long as the wall is still beside you (no hanging on air past an
+	# edge) and you didn't just jump off (jump_buffer / walljump_cd).
+	# Re-arms on every wall-run, not once per airborne string.
+	if not wall_running and prev_was_wall_running and not wall_hanging \
+			and _passive() == 2 and not on_floor and jump_buffer <= 0.0 \
+			and walljump_cd <= 0.0 and grapple_t <= 0.0 and _hang_wall_present():
 		wall_hanging = true
 		wall_hang_t = 3.0
 		wall_hang_used = true
+		# Entered holding the stick (timer expiry): releasing drops.
+		# Entered BY releasing: stay hung until the stick is pushed
+		# again and released, or jump / 3 s timer.
+		wall_hang_stick_armed = move_input >= 0.35
+		wall_coyote = 0.0
+		velocity = Vector3.ZERO
+		_haptic(14, 0.4)
+		_net_event("wall_hang")
 	if wall_hanging:
 		wall_hang_t -= delta
 		velocity = Vector3.ZERO  # hang right where you are
 		wall_side = clampf(wall_normal.dot(transform.basis.x), -1.0, 1.0)
 		cam.rotation.z = lerpf(cam.rotation.z, -wall_side * 0.24 * clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0), clampf(delta * 9.0, 0.0, 1.0))
-		if wall_hang_t <= 0.0:
+		if move_input >= 0.35:
+			wall_hang_stick_armed = true
+		var hang_age := 3.0 - wall_hang_t
+		# Drop exits: timer out, stick released (once armed), or stick
+		# pushed away from the wall / pulled back. Jump exits below.
+		var push_away := hang_age > 0.15 and wish.length() > 0.5 \
+			and wish.normalized().dot(wall_normal) > 0.6
+		if wall_hang_t <= 0.0 or push_away \
+				or (wall_hang_stick_armed and stick_released and hang_age > 0.15):
 			wall_hanging = false
+			wall_hang_t = 0.0
+			was_wall_running = false  # don't instantly re-hang
+			wallrun_t = 0.0  # fresh run if you re-attach
 			walljump_cd = 0.25
+			jumps = 1  # double jump still available after dropping
+			if push_away:
+				velocity = wish.normalized() * 3.0
 	if wall_running:
 		wallrun_t += delta
 		jumps = 1  # double jump refreshed
@@ -2374,7 +2427,11 @@ func _physics_process(delta: float) -> void:
 		# below; entering faster keeps that speed (no decay, no
 		# speed limit — Logan).
 		var cur_along := hvel.dot(along)
-		var boosted := cur_along if cur_along >= WALLRUN_SPEED else move_toward(cur_along, WALLRUN_SPEED, WALLRUN_ACCEL * delta)
+		# Stim wall-runs build fast to 16.5 m/s instead of 11.2;
+		# entering faster still keeps that speed (no cap).
+		var wall_target := 16.5 if stim_t > 0.0 else WALLRUN_SPEED
+		var wall_accel := 9.0 if stim_t > 0.0 else WALLRUN_ACCEL
+		var boosted := cur_along if cur_along >= wall_target else move_toward(cur_along, wall_target, wall_accel * delta)
 		# Small into-wall pressure keeps physical contact so the run holds.
 		var into := 1.0
 		velocity.x = along.x * boosted - wall_normal.x * into
@@ -2424,7 +2481,10 @@ func _physics_process(delta: float) -> void:
 				var tangent2 := gvec2 - fn2 * gvec2.dot(fn2)
 				velocity.x += tangent2.x * 0.4 * delta
 				velocity.z += tangent2.z * 0.4 * delta
-			velocity = _accelerate(velocity, wish, speed, GROUND_ACCEL, delta)
+			# Stim doubles ground accel too: with accel 50 vs friction
+			# 4.2/s the old stim sprint equilibrated at ~11.9 m/s no
+			# matter the multiplier, so the boost never showed up.
+			velocity = _accelerate(velocity, wish, speed, GROUND_ACCEL * (2.0 if stim_t > 0.0 else 1.0), delta)
 		else:
 			velocity = _air_accelerate(velocity, wish, delta)
 			# Air control (Logan): steer the horizontal velocity toward
@@ -2486,6 +2546,7 @@ func _physics_process(delta: float) -> void:
 			jump_buffer = 0.0
 			wall_hanging = false
 			wall_hang_t = 0.0
+			was_wall_running = false
 			velocity.y = JUMP_VEL * (1.28 if _passive() == 1 else 0.95)
 			velocity += wall_normal * 3.4
 			_wall_jump_boost(0.06)  # hang exit: smaller, it's a passive start
@@ -2551,14 +2612,42 @@ func _physics_process(delta: float) -> void:
 			# then hold the buffered press briefly for attach -> wall-jump
 			# instead of wasting it as an early double jump.
 			jump_buffer = 0.0
-			velocity.y = DOUBLE_JUMP_VEL * (1.32 if _passive() == 1 else 1.0)
-			jumps = 2
-			# Jump-kit double jump nudges momentum toward input
-			# (pressing back bleeds speed, like TF2).
-			if wish.length() > 0.1:
-				var wd := wish.normalized()
-				velocity.x += wd.x * 0.65
-				velocity.z += wd.z * 0.65
+			jumps = 2  # one air move per airtime (double jump or boost)
+			if _passive() == 3:
+				# Booster Pack: the double jump becomes a forward boost.
+				# Direction = move input if held, else look direction.
+				# Guarantees ~13 m/s along the boost (above wall-run
+				# speed), adds up to +6 m/s on top of current momentum
+				# with diminishing gain at high speed (no speed limit),
+				# keeps sideways momentum, and only a small lift
+				# instead of double-jump height.
+				var bdir := wish
+				if bdir.length() < 0.1:
+					bdir = -transform.basis.z
+				bdir.y = 0.0
+				bdir = bdir.normalized() if bdir.length() > 0.01 else Vector3.FORWARD
+				var hvb := Vector3(velocity.x, 0, velocity.z)
+				var along_b := hvb.dot(bdir)
+				var gain_b := 6.0 * clampf(1.0 - maxf(along_b - 12.0, 0.0) / 25.0, 0.25, 1.0)
+				var target_b := maxf(along_b + gain_b, 13.0)
+				var perp_b := hvb - bdir * along_b
+				velocity.x = perp_b.x + bdir.x * target_b
+				velocity.z = perp_b.z + bdir.z * target_b
+				velocity.y = maxf(velocity.y, 1.2)
+				booster_t = 0.45
+				fov_punch = maxf(fov_punch, 4.5)
+				_net_event("booster_pack")
+				_haptic(30, 0.7)
+				if game:
+					game.play_sfx("explosion", 0.05, -18.0, 1.8)  # jet whoosh
+			else:
+				velocity.y = DOUBLE_JUMP_VEL * (1.32 if _passive() == 1 else 1.0)
+				# Jump-kit double jump nudges momentum toward input
+				# (pressing back bleeds speed, like TF2).
+				if wish.length() > 0.1:
+					var wd := wish.normalized()
+					velocity.x += wd.x * 0.65
+					velocity.z += wd.z * 0.65
 			
 	# FOV kick with speed (sprint / slide / wall-run), ADS overrides in _weapons
 	if not ads:
@@ -2583,6 +2672,24 @@ func _physics_process(delta: float) -> void:
 # fallback for the frame contact is first made. Generous acceptance:
 # only straight head-on impacts with almost no along-wall speed are
 # rejected. Returns {normal, distance} or {}.
+# Is the wall we were running on still beside us? Short ray toward it
+# (capsule radius 0.35, so 0.80 m = touching/just off it). Prevents the
+# Wall Hangs passive from freezing the player in mid-air past a wall edge.
+func _hang_wall_present() -> bool:
+	var n := wall_normal if wall_normal != Vector3.ZERO else last_wall_normal
+	if n == Vector3.ZERO:
+		return false
+	var space := get_world_3d().direct_space_state
+	for h in [-0.5, 0.0, 0.5]:
+		var origin := global_position + Vector3(0, h, 0)
+		var query := PhysicsRayQueryParameters3D.create(origin, origin - n * 0.80)
+		query.exclude = [get_rid()]
+		var hit := space.intersect_ray(query)
+		if not hit.is_empty() and absf(hit.normal.y) <= 0.35 \
+				and Vector3(hit.normal.x, 0, hit.normal.z).normalized().dot(n) > 0.5:
+			return true
+	return false
+
 func _find_wall(hvel: Vector3) -> Dictionary:
 	var candidates: Array = []
 	for i in get_slide_collision_count():
@@ -3609,22 +3716,32 @@ func _abilities(delta: float, t: Dictionary) -> void:
 		elif to_anchor.length() < 1.6:
 			grapple_t = 0.0
 			# B6 slingshot exit: keep momentum along look/move dir,
-			# at least 14 m/s, instead of killing it to 40%.
+			# at least 10 m/s, instead of killing it to 40%.
+			# (Toned down 2026-12-18, Logan: grapple propelled too
+			# fast — was 14 m/s min exit + 4.0 pop.)
 			var exit_dir := -cam.global_transform.basis.z
 			exit_dir.y = 0.0
 			exit_dir = exit_dir.normalized() if exit_dir.length() > 0.01 else Vector3.FORWARD
-			var keep := maxf(Vector3(velocity.x, 0, velocity.z).length(), 14.0)
-			velocity = exit_dir * keep + Vector3.UP * 4.0
+			var keep := maxf(Vector3(velocity.x, 0, velocity.z).length(), 10.0)
+			velocity = exit_dir * keep + Vector3.UP * 3.0
 			jumps = mini(jumps, 1)
 		else:
 			# Swing: accelerate toward anchor, reel floor, gravity x0.55
 			# (counteract 45% here; air steer still bends the pendulum).
+			# Toned down 2026-12-18 (Logan): pull 55 -> 28 m/s^2
+			# and diminishing above 11 m/s toward the anchor (to
+			# 12% by 26 m/s), reel floor 14 -> 9 m/s (about sprint
+			# speed), gentler reel-in. Long grapples used to arrive
+			# at 40-70 m/s; now ~22-27. Existing momentum is never
+			# braked or capped — only the pull's gain tapers.
 			var gdir2 := to_anchor.normalized()
-			velocity += gdir2 * 55.0 * delta
-			velocity.y += GRAVITY * 0.45 * delta
 			var radial := velocity.dot(gdir2)
-			if radial < 14.0:
-				velocity += gdir2 * (14.0 - radial) * minf(1.0, 10.0 * delta)
+			var pull_scale := clampf(1.0 - maxf(radial - 11.0, 0.0) / 15.0, 0.12, 1.0)
+			velocity += gdir2 * 28.0 * pull_scale * delta
+			velocity.y += GRAVITY * 0.45 * delta
+			radial = velocity.dot(gdir2)
+			if radial < 9.0:
+				velocity += gdir2 * (9.0 - radial) * minf(1.0, 6.0 * delta)
 		_update_grapple_line()
 	elif grapple_line:
 		grapple_line.visible = false
@@ -3845,9 +3962,35 @@ func _release_throw() -> void:
 # Smart Pistol MK6: replaces the secondary, two 12-round
 # magazines total. Hip: lock boxes fill on targets in view (max
 # ONE lock per enemy, max THREE enemies locked at once), firing
-# sends a homing round that one-shot kills. ADS: straight shots,
-# also one-shot (400 dmg beats wave HP scaling + range falloff).
+# sends a homing round. 3 hits kill a player (host-fixed 34/hit)
+# or a 100 HP NPC (38/hit); ADS straight shots count the same.
 # Ammo exhausted -> revert to the real secondary.
+
+# A lock may only exist on a real, living, visible opponent:
+# never a corpse, a hidden MP NPC, a dead/unseen remote pilot, a
+# teammate, or a downed Gauntlet hologram.
+func _smart_target_valid(d: Node) -> bool:
+	if d == null or not is_instance_valid(d) or not d.is_in_group("dummy"):
+		return false
+	var dn := d as Node3D
+	if dn == null or not dn.is_visible_in_tree():
+		return false
+	if dn is CollisionObject3D and (dn as CollisionObject3D).collision_layer == 0:
+		return false  # hidden NPCs / dead remote pilots
+	if d.has_meta("gauntlet_target"):
+		return not bool(d.get_meta("gauntlet_down"))
+	if float(d.get_meta("hp", 0.0)) <= 0.0:
+		return false
+	if game and bool(game.mp_active) and d.is_in_group("mp_player"):
+		var pid := int(d.get_meta("peer_id", -1))
+		if pid < 0 or pid == multiplayer.get_unique_id() or not game.mp_peers.has(pid):
+			return false
+		var e: Dictionary = game.mp_peers[pid]
+		if not bool(e.get("alive", false)) or not bool(e.get("seen", false)):
+			return false  # dead, or avatar not yet placed by a snapshot
+		if int(game.settings.get("gamemode", 0)) > 0 and int(e.get("team", 0)) == game._mp_local_team():
+			return false  # teammate: no friendly locks
+	return true
 func _activate_smart_pistol() -> void:
 	if smart_active:
 		switch_weapon(7)
@@ -3882,13 +4025,15 @@ func _update_smart_locks(delta: float) -> void:
 	var seen := {}
 	for d in get_tree().get_nodes_in_group("dummy"):
 		var dn := d as Node3D
+		if not _smart_target_valid(dn):
+			continue
 		var to := _aim_point(dn) - cam.global_position
 		var dist := to.length()
 		if dist < 1.0 or dist > 38.0:
 			continue
 		if fwd.angle_to(to / dist) > deg_to_rad(26.0):
 			continue
-		if not _aim_los(_aim_point(dn)):
+		if not _aim_los(_aim_point(dn), dn):
 			continue
 		# Max three enemies locked at once: a fourth target does not
 		# even start locking until a slot frees up.
@@ -3904,15 +4049,19 @@ func _update_smart_locks(delta: float) -> void:
 		if int(v) > before:
 			game.play_sfx("smart_lock", 0.0)
 	for d in smart_locks.keys():
-		if not seen.has(d):
+		if not _smart_target_valid(d):
+			smart_locks.erase(d)  # died / hid / respawned: gone now, no decay ghost
+		elif not seen.has(d):
 			var v := float(smart_locks[d]) - delta * 1.5
-			if v <= 0.0 or not is_instance_valid(d):
+			if v <= 0.0:
 				smart_locks.erase(d)
 			else:
 				smart_locks[d] = v
+	# Boxes only for targets actually seen this frame -- a decaying
+	# lock behind a wall must not draw a box on empty scenery.
 	var boxes: Array = []
-	for d in smart_locks.keys():
-		if is_instance_valid(d) and not cam.is_position_behind(_aim_point(d)):
+	for d in seen.keys():
+		if smart_locks.has(d) and not cam.is_position_behind(_aim_point(d)):
 			boxes.append({"pos": cam.unproject_position(_aim_point(d)), "prog": float(smart_locks[d])})
 	get_tree().call_group("hud", "set_smart_locks", boxes, true, true)
 
@@ -4823,11 +4972,24 @@ func _shoot() -> void:
 		pump_t = 0.55  # pump action between shots
 		pump_snd_t = 0.22
 	if cur == 7 and not ads and not smart_locks.is_empty():
-		# Homing round: consume the strongest lock, round steers in.
+		# Homing round: consume the strongest lock that is STILL a
+		# real visible target in cone/range/LOS right now. A stale
+		# lock (target died, hid, or left view) never fires a homing
+		# round at nothing -- the shot falls through straight.
 		var best: Node3D = null
 		var best_v := 0.0
+		var fwd7 := -cam.global_transform.basis.z
 		for d in smart_locks.keys():
-			if is_instance_valid(d) and float(smart_locks[d]) > best_v:
+			if not _smart_target_valid(d):
+				smart_locks.erase(d)
+				continue
+			var to7 := _aim_point(d) - cam.global_position
+			var dist7 := to7.length()
+			if dist7 < 1.0 or dist7 > 38.0 or fwd7.angle_to(to7 / dist7) > deg_to_rad(30.0):
+				continue
+			if not _aim_los(_aim_point(d), d):
+				continue
+			if float(smart_locks[d]) > best_v:
 				best_v = float(smart_locks[d])
 				best = d
 		if best and best_v >= 1.0:
@@ -4919,7 +5081,9 @@ func _shoot() -> void:
 				var hs: bool = hit.position.y > (hit.collider as Node3D).global_position.y + 0.52
 				if hs:
 					dmg *= 2.0  # headshot multiplier
-				game.damage_dummy(hit.collider, dmg, hs)
+				# Sniper (8) direct hit: instant kill vs players
+				# (host-validated); NPCs take the normal 150.
+				game.damage_dummy(hit.collider, dmg, hs, str(cur), cur == 8)
 			elif hit:
 				_spawn_impact(hit.position)
 	_update_hud()
@@ -5016,8 +5180,13 @@ func _hud_state() -> Dictionary:
 	# Clear 1-minute cooldown countdown on the top-right card.
 	var cd_txt := "%d:%02d" % [int(special_cd) / 60, int(special_cd) % 60]
 	d["special_cd"] = special_cd
-	d["passive_kind"] = ["slide_boost", "jump_boost", "wall_hang"][_passive()]
-	d["passive_status"] = "HANG %.1fs" % wall_hang_t if wall_hanging else "PASSIVE"
+	d["passive_kind"] = ["slide_boost", "jump_boost", "wall_hang", "booster_pack"][_passive()]
+	if wall_hanging:
+		d["passive_status"] = "HANG %.1fs" % wall_hang_t
+	elif _passive() == 3:
+		d["passive_status"] = "BOOST READY" if jumps < 2 else "BOOST USED"
+	else:
+		d["passive_status"] = "PASSIVE"
 	d["wave"] = int(game.get("wave")) if game else 1
 	match spec_pick:
 		1:
@@ -5590,7 +5759,7 @@ func _try_grapple() -> void:
 	if ghit:
 		tactical_cd = 7.0
 		grapple_anchor = ghit.position
-		grapple_t = 1.6
+		grapple_t = 2.6  # slower pull needs longer to reel in far anchors
 		grapple_age = 0.0
 		grapple_los_t = 0.0
 		_net_event("grapple")

@@ -509,3 +509,18 @@ static func _draw_item(img: Image, kind: String, s: float) -> void:
 			_line(img, Vector2(118, 96), Vector2(98, 130), 12.0, BODY, s)  # legs
 			_line(img, Vector2(118, 96), Vector2(142, 124), 12.0, BODY, s)
 			_ellipse(img, Vector2(66, 34), 8, 8, ACCENT, s)
+		"booster_pack":
+			# twin-tank jetpack with forward flame + speed chevrons
+			_rect(img, 62, 26, 30, 78, BODY, s)  # left tank
+			_rect(img, 102, 26, 30, 78, BODY, s)  # right tank
+			_ellipse(img, Vector2(77, 26), 15, 12, MID, s)
+			_ellipse(img, Vector2(117, 26), 15, 12, MID, s)
+			_rect(img, 70, 44, 54, 12, ACCENT, s)  # chest strap band
+			_rect(img, 88, 56, 18, 34, DARK, s)  # center pack
+			_ellipse(img, Vector2(97, 72), 7, 7, CYAN, s)  # core light
+			_poly(img, [Vector2(66, 104), Vector2(88, 104), Vector2(77, 122)], MID, s)  # nozzles
+			_poly(img, [Vector2(106, 104), Vector2(128, 104), Vector2(117, 122)], MID, s)
+			_poly(img, [Vector2(68, 122), Vector2(86, 122), Vector2(77, 144)], ACCENT, s)  # flames
+			_poly(img, [Vector2(108, 122), Vector2(126, 122), Vector2(117, 144)], ACCENT, s)
+			for i in 2:
+				_polyline(img, [Vector2(146 + i * 26, 44), Vector2(166 + i * 26, 68), Vector2(146 + i * 26, 92)], 9.0, CYAN, s)
