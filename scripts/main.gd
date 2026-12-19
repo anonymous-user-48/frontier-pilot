@@ -5655,8 +5655,7 @@ func _build_map_gauntlet() -> void:
 		_detail(_g_pos(float(deg), GAUNTLET_R + 4.5, 7.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
 	_g_box(168.0, GAUNTLET_R - 3.0, 1.5, Vector3(6, 3, 12), dark, "Platform")
 	_g_sign("crouch kick ->", 142.0, GAUNTLET_R, 5.6, cyan, 72)
-	_g_sign("double-jump gate", 178.0, GAUNTLET_R, 6.8, cyan, 56)
-	_g_gate(182.0, cyan, 4.2)
+	_g_sign("double jump", 178.0, GAUNTLET_R, 6.8, cyan, 56)
 	# Slide gate clearance 1.45 m: sliding/crouch capsule top is
 	# 1.15 m (was 0.7 m clearance -- could not slide under, Logan);
 	# standing capsule is 1.8 m, so it still forces the slide.
@@ -5699,8 +5698,9 @@ func _build_map_gauntlet() -> void:
 		var pdeg := float(i) * 15.0
 		for r in [GAUNTLET_R - 7.0, GAUNTLET_R + 7.0]:
 			_g_box(pdeg, r, 8.0, Vector3(0.7, 16.0, 0.7), dark, "GauntletBarrierPost")
-	for cp in GAUNTLET_CPS:
-		_g_gate(float(cp[0]), cyan, 5.0)
+	# No blue checkpoint barriers between areas (Logan 2026-12-19):
+	# GAUNTLET_CPS still drives splits/respawn logic in _gauntlet_tick,
+	# while the inner/outer enclosure + canopy above stay in place.
 	_sky_props(90.0, Color(0.32, 0.4, 0.46))
 	_spawn_gauntlet_targets()
 

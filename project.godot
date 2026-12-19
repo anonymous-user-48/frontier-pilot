@@ -2,7 +2,7 @@
 config_version=5
 
 [application]
-config/version="0.1.16"
+config/version="0.1.17"
 config/name="Frontier Pilot"
 run/main_scene="res://main.tscn"
 config/icon="res://assets/icon.png"
@@ -34,7 +34,7 @@ enabled=PackedStringArray("res://addons/epic-online-services-godot/plugin.cfg")
 [eosg]
 
 credentials/product_name="Frontier Pilot"
-credentials/product_version="0.1.16"
+credentials/product_version="0.1.17"
 credentials/product_id="168ab2253e4c422cb10ff13d46f3db0e"
 credentials/sandbox_id="774ea595a69140dc91ede658b2ab2e9f"
 credentials/deployment_id="adb360bef66f48afa198fb747e2dba5a"
