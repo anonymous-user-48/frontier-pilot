@@ -200,13 +200,22 @@ var profile_gauntlet_label: Label
 var gauntlet_btn: Button
 var respawn_btn: Button
 var burn_header_label: Label
-var burn_slots_box: HBoxContainer
+var burn_slots_box: VBoxContainer
+var burn_slot_btns: Array = []
+var _burn_flying := false
 var burn_deck_box: VBoxContainer
 var burn_pack_label: Label
 var burn_sel_slot := 0
 var burn_status_msg := ""
 var burn_pending_msg := ""
 var burn_pickers: Array = []
+var burn_carousels: Array = []  # animated card carousels (deck + pickers)
+var burn_deck_car := {}
+var burn_deck_ids: Array = []
+var burn_deck_action_label: Label
+var burn_deck_slot_btn: Button
+var burn_deck_sell_btn: Button
+var _burn_anim_t := 0.0
 var profile_player_lb_label: Label
 var lb_xp_label: Label
 var lb_gauntlet_final_label: Label
@@ -676,12 +685,14 @@ func _burn_card_style(rare: bool, cat: String, selected := false, dim := false) 
 
 # One physical-looking burn card as a Button (tap = caller's action).
 # compact = spawn picker size; full = slots/deck size with desc.
-func _make_burn_card(parent: Container, id: String, count: int, compact := false, selected := false) -> Button:
+func _make_burn_card(parent: Node, id: String, count: int, compact := false, selected := false, card_size := Vector2.ZERO) -> Button:
 	var card := _burn_card(id)
 	var rare := _burn_rare(id)
 	var cat := String(card.get("cat", "other"))
 	var b := Button.new()
-	b.custom_minimum_size = Vector2(0, 138) if compact else Vector2(262, 236)
+	b.custom_minimum_size = card_size if card_size != Vector2.ZERO else (Vector2(0, 138) if compact else Vector2(262, 236))
+	if card_size != Vector2.ZERO:
+		b.size = card_size
 	b.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	b.clip_contents = true
 	var normal := _burn_card_style(rare, cat, selected, id == "" or count <= 0)
@@ -752,7 +763,7 @@ func _make_burn_card(parent: Container, id: String, count: int, compact := false
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		v.add_child(art)
 	var name_l := Label.new()
-	name_l.text = _burn_name(id).to_upper() if id != "" else "— EMPTY SLOT —"
+	name_l.text = "NO CARD" if id == "__none__" else (_burn_name(id).to_upper() if id != "" else "— EMPTY SLOT —")
 	name_l.add_theme_font_size_override("font_size", 19 if compact else 21)
 	name_l.add_theme_color_override("font_color", Color(1.0, 0.88, 0.35) if rare else Color(0.96, 0.97, 0.98))
 	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -760,7 +771,7 @@ func _make_burn_card(parent: Container, id: String, count: int, compact := false
 	v.add_child(name_l)
 	if not compact:
 		var desc_l := Label.new()
-		desc_l.text = String(card.get("desc", ""))
+		desc_l.text = "Spawn without a burn card." if id == "__none__" else String(card.get("desc", ""))
 		desc_l.add_theme_font_size_override("font_size", 15)
 		desc_l.add_theme_color_override("font_color", Color(0.72, 0.77, 0.83))
 		desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -768,12 +779,309 @@ func _make_burn_card(parent: Container, id: String, count: int, compact := false
 		desc_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		v.add_child(desc_l)
 	var foot := Label.new()
-	foot.text = ("x%d in deck" % count if id != "" else "tap a deck card to slot it") + "   ·   BURN CARD"
+	foot.text = ("spawn plain" if id == "__none__" else ("x%d in deck" % count if id != "" else "tap a deck card to slot it")) + "   ·   BURN CARD"
 	foot.add_theme_font_size_override("font_size", 13)
 	foot.add_theme_color_override("font_color", BURN_CAT_COLORS.get(cat, Color(0.6, 0.65, 0.7)))
 	foot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(foot)
+	# Animated shine sweep (carousel tick moves it; hidden off-centre)
+	var shine := ColorRect.new()
+	shine.name = "Shine"
+	shine.color = Color(1, 1, 1, 0.20)
+	shine.size = Vector2(70, 900)
+	shine.position = Vector2(-160, -220)
+	shine.rotation = 0.42
+	shine.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shine.visible = false
+	b.add_child(shine)
+	# Yellow focus outline (video: selected card gets yellow outline)
+	var ring := Panel.new()
+	ring.name = "FocusRing"
+	var rs := StyleBoxFlat.new()
+	rs.bg_color = Color(0, 0, 0, 0)
+	rs.border_color = Color(1.0, 0.85, 0.15)
+	rs.set_border_width_all(5)
+	rs.set_corner_radius_all(5)
+	ring.add_theme_stylebox_override("panel", rs)
+	ring.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ring.visible = selected
+	b.add_child(ring)
 	return b
+
+
+# ---- Animated burn-card carousel (Logan, 2026-12-19, after TF video:
+# actual cards you scroll through). Horizontal swipe / drag / wheel /
+# arrows / tap-a-side-card; centre card enlarged with idle tilt, bob,
+# shine sweep and a flip squash when it becomes centre; side cards
+# smaller, squashed (fake 3D turn), tilted and dimmed. Tap centre =
+# caller's action (slot it / burn it). ----
+func _make_carousel(parent: Container, height: float, card_size: Vector2, spacing: float) -> Dictionary:
+	var root_c := Control.new()
+	root_c.custom_minimum_size = Vector2(0, height)
+	root_c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root_c.clip_contents = true
+	root_c.mouse_filter = Control.MOUSE_FILTER_STOP
+	parent.add_child(root_c)
+	var car := {"root": root_c, "ids": [], "btns": [], "pos": 0.0, "target": 0,
+		"card_size": card_size, "spacing": spacing, "dragging": false,
+		"drag_moved": 0.0, "last_x": 0.0, "vel": 0.0, "flip": 1.0,
+		"on_tap": Callable(), "on_center": Callable(), "disabled_ids": {}}
+	burn_carousels.append(car)
+	root_c.gui_input.connect(func(ev: InputEvent) -> void: _car_input(car, ev))
+	for side in [-1, 1]:
+		var ab := Button.new()
+		ab.text = "◀" if side < 0 else "▶"
+		ab.custom_minimum_size = Vector2(58, 92)
+		ab.size = Vector2(58, 92)
+		ab.add_theme_font_size_override("font_size", 30)
+		ab.add_theme_color_override("font_color", Color(1, 1, 1))
+		var ast := StyleBoxFlat.new()
+		ast.bg_color = Color(0.05, 0.06, 0.08, 0.72)
+		ast.border_color = Color(0.95, 0.55, 0.15)
+		ast.set_border_width_all(2)
+		ast.set_corner_radius_all(8)
+		ab.add_theme_stylebox_override("normal", ast)
+		var ahov := ast.duplicate() as StyleBoxFlat
+		ahov.bg_color = Color(0.30, 0.20, 0.08, 0.9)
+		ab.add_theme_stylebox_override("hover", ahov)
+		ab.add_theme_stylebox_override("pressed", ahov)
+		ab.add_theme_stylebox_override("focus", ahov)
+		ab.z_index = 300
+		ab.set_meta("car_side", side)
+		root_c.add_child(ab)
+		var sd: int = side
+		ab.pressed.connect(func() -> void: _car_step(car, sd))
+	var idx_l := Label.new()
+	idx_l.name = "CarIndex"
+	idx_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	idx_l.add_theme_font_size_override("font_size", 17)
+	idx_l.add_theme_color_override("font_color", Color(0.85, 0.88, 0.92))
+	idx_l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	idx_l.add_theme_constant_override("shadow_offset_x", 2)
+	idx_l.add_theme_constant_override("shadow_offset_y", 2)
+	idx_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	idx_l.z_index = 300
+	root_c.add_child(idx_l)
+	car["index_label"] = idx_l
+	return car
+
+func _car_center_id(car: Dictionary) -> String:
+	var ids: Array = car["ids"]
+	if ids.is_empty():
+		return ""
+	return String(ids[clampi(int(car["target"]), 0, ids.size() - 1)])
+
+func _car_set(car: Dictionary, ids: Array, keep_id: String, on_tap: Callable, on_center: Callable, disabled_ids := {}) -> void:
+	var root_c: Control = car["root"]
+	for b in car["btns"]:
+		root_c.remove_child(b)
+		(b as Node).queue_free()
+	car["btns"] = []
+	car["ids"] = ids.duplicate()
+	car["on_tap"] = on_tap
+	car["on_center"] = on_center
+	car["disabled_ids"] = disabled_ids
+	var start := 0
+	if keep_id != "" and ids.has(keep_id):
+		start = ids.find(keep_id)
+	elif int(car["target"]) < ids.size():
+		start = maxi(0, int(car["target"]))
+	car["target"] = start
+	car["pos"] = float(start)
+	car["flip"] = 0.0
+	for i in ids.size():
+		var id := String(ids[i])
+		var cnt := _burn_count(id) if id != "__none__" else 0
+		var b := _make_burn_card(root_c, id, cnt, false, false, car["card_size"])
+		b.disabled = bool(disabled_ids.get(id, false))
+		b.focus_mode = Control.FOCUS_ALL
+		var idx: int = i
+		b.pressed.connect(func() -> void: _car_tap(car, idx))
+		b.gui_input.connect(func(ev: InputEvent) -> void: _car_input(car, ev))
+		car["btns"].append(b)
+	_car_layout(car)
+	_car_notify_center(car)
+
+func _car_notify_center(car: Dictionary) -> void:
+	var cb: Callable = car["on_center"]
+	if cb.is_valid():
+		cb.call(_car_center_id(car))
+
+func _car_go(car: Dictionary, idx: int) -> void:
+	var ids: Array = car["ids"]
+	if ids.is_empty():
+		return
+	var t := clampi(idx, 0, ids.size() - 1)
+	if t != int(car["target"]):
+		car["target"] = t
+		car["flip"] = 0.0
+		_car_notify_center(car)
+
+func _car_step(car: Dictionary, d: int) -> void:
+	_car_go(car, int(car["target"]) + d)
+
+func _car_tap(car: Dictionary, idx: int) -> void:
+	if float(car["drag_moved"]) > 14.0:
+		return  # that was a swipe, not a tap
+	if idx != int(car["target"]):
+		_car_go(car, idx)  # tap a side card: scroll it to centre
+		return
+	var cb: Callable = car["on_tap"]
+	if cb.is_valid():
+		cb.call(_car_center_id(car))
+
+func _car_input(car: Dictionary, ev: InputEvent) -> void:
+	var ids: Array = car["ids"]
+	if ids.is_empty():
+		return
+	if ev is InputEventMouseButton:
+		var mb := ev as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+			_car_step(car, -1)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+			_car_step(car, 1)
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				car["dragging"] = true
+				car["drag_moved"] = 0.0
+				car["last_x"] = mb.position.x
+				car["vel"] = 0.0
+			else:
+				_car_release(car)
+	elif ev is InputEventMouseMotion and bool(car["dragging"]):
+		_car_drag(car, (ev as InputEventMouseMotion).position.x)
+	elif ev is InputEventScreenTouch:
+		var st := ev as InputEventScreenTouch
+		if st.pressed:
+			car["dragging"] = true
+			car["drag_moved"] = 0.0
+			car["last_x"] = st.position.x
+			car["vel"] = 0.0
+		else:
+			_car_release(car)
+	elif ev is InputEventScreenDrag and bool(car["dragging"]):
+		_car_drag(car, (ev as InputEventScreenDrag).position.x)
+
+func _car_drag(car: Dictionary, x: float) -> void:
+	var dx := x - float(car["last_x"])
+	car["last_x"] = x
+	car["drag_moved"] = float(car["drag_moved"]) + absf(dx)
+	var spacing := float(car["spacing"])
+	car["pos"] = clampf(float(car["pos"]) - dx / spacing, -0.35, float(maxi(0, (car["ids"] as Array).size() - 1)) + 0.35)
+	car["vel"] = -dx / spacing * 60.0
+
+func _car_release(car: Dictionary) -> void:
+	if not bool(car["dragging"]):
+		return
+	car["dragging"] = false
+	var snap := int(round(float(car["pos"]) + clampf(float(car["vel"]) * 0.06, -1.2, 1.2)))
+	_car_go(car, snap)
+	# clear swipe flag after the tap signal would have fired
+	var tw := create_tween()
+	tw.tween_interval(0.05)
+	tw.tween_callback(func() -> void: car["drag_moved"] = 0.0)
+
+func _car_layout(car: Dictionary) -> void:
+	# Video layout: selected card centre-right, larger, slight 3D tilt,
+	# yellow outline; previous cards fan up-left behind it; upcoming
+	# cards overlap in a stack to the right. Advancing shifts the fan
+	# left as the next card slides/scales/rotates to face the viewer
+	# and the previous one recedes up-left (all from continuous pos).
+	var root_c: Control = car["root"]
+	if root_c == null or not is_instance_valid(root_c):
+		return
+	var w := root_c.size.x
+	var h := root_c.size.y
+	if w < 50.0:
+		w = 760.0
+	if h < 50.0:
+		h = root_c.custom_minimum_size.y
+	var cs: Vector2 = car["card_size"]
+	var spacing := float(car["spacing"])
+	var pos := float(car["pos"])
+	var btns: Array = car["btns"]
+	var centre_x := w * 0.54
+	var base_y := h * 0.47
+	for i in btns.size():
+		var b: Button = btns[i]
+		var off := float(i) - pos
+		var ao := absf(off)
+		b.visible = off > -4.2 and off < 4.2
+		if not b.visible:
+			continue
+		var cx: float
+		var cy: float
+		var sc: float
+		var squash: float
+		var rot: float
+		if off <= 0.0:
+			# previous: fan up-left behind, receding + turning away
+			cx = centre_x + off * spacing * 0.46
+			cy = base_y + off * 30.0
+			sc = clampf(1.14 + off * 0.22, 0.52, 1.14)
+			squash = clampf(1.0 + off * 0.16, 0.55, 1.0)
+			rot = off * 0.075
+		else:
+			# upcoming: overlapping stack to the right, turned toward us
+			cx = centre_x + spacing * 0.78 * (1.0 - exp(-off * 1.25))
+			cy = base_y + off * 12.0
+			sc = clampf(1.14 - off * 0.19, 0.55, 1.14)
+			squash = clampf(1.0 - off * 0.20, 0.5, 1.0)
+			rot = off * 0.05
+		var is_centre := i == int(car["target"])
+		if is_centre:
+			var fl := float(car["flip"])
+			if fl < 1.0:
+				squash *= 0.3 + 0.7 * absf(cos((1.0 - fl) * PI * 0.5))
+			sc *= 1.0 + 0.014 * sin(_burn_anim_t * 2.2)  # focus breathing
+			cy += sin(_burn_anim_t * 2.2) * 4.0
+			rot += -0.028 + sin(_burn_anim_t * 1.7) * 0.010  # slight 3D tilt
+			squash *= 0.97
+		b.pivot_offset = cs * 0.5
+		b.scale = Vector2(sc * squash, sc)
+		b.position = Vector2(cx - cs.x * 0.5, cy - cs.y * 0.5)
+		b.rotation = rot
+		var bright := clampf(1.0 - 0.30 * clampf(ao, 0.0, 2.5), 0.30, 1.0)
+		b.modulate = Color(bright, bright, bright, clampf(1.05 - 0.20 * ao, 0.22, 1.0))
+		# centre on top; fan behind in order, stack behind centre
+		b.z_index = 200 if is_centre else (150 + i if off < 0.0 else 160 - i)
+		var ring := b.get_node_or_null("FocusRing") as Panel
+		if ring:
+			ring.visible = is_centre and ao < 0.5
+		var shine := b.get_node_or_null("Shine") as ColorRect
+		if shine:
+			var show_shine := is_centre and ao < 0.5
+			shine.visible = show_shine
+			if show_shine:
+				var sweep := fmod(_burn_anim_t * 0.45, 1.7) / 1.7
+				shine.position.x = -180.0 + sweep * (cs.x + 360.0)
+	for ch in root_c.get_children():
+		if ch is Button and ch.has_meta("car_side"):
+			var side := int(ch.get_meta("car_side"))
+			(ch as Control).position = Vector2(2.0 if side < 0 else w - 60.0, h - 104.0)
+			(ch as Button).disabled = (car["ids"] as Array).size() < 2
+	var idx_l: Label = car.get("index_label")
+	if idx_l:
+		var n := (car["ids"] as Array).size()
+		idx_l.text = ("◀  swipe  ·  %d / %d  ·  tap centre card  ▶" % [int(car["target"]) + 1, n]) if n > 0 else "no cards yet"
+		idx_l.size = Vector2(w, 26)
+		idx_l.position = Vector2(0, h - 28.0)
+
+func _burn_carousels_tick(delta: float) -> void:
+	_burn_anim_t += delta
+	for car in burn_carousels:
+		var root_c: Control = car["root"]
+		if root_c == null or not is_instance_valid(root_c) or not root_c.is_visible_in_tree():
+			continue
+		if not bool(car["dragging"]):
+			var target := float(int(car["target"]))
+			car["pos"] = lerpf(float(car["pos"]), target, clampf(delta * 9.0, 0.0, 1.0))
+			if absf(float(car["pos"]) - target) < 0.001:
+				car["pos"] = target
+		if float(car["flip"]) < 1.0:
+			car["flip"] = minf(1.0, float(car["flip"]) + delta * 2.4)
+		_car_layout(car)
 
 # Spawn picker row, shared by PLAY (first spawn) and the death
 # loadout screen. Tapping a card sets the pending burn for the
@@ -784,10 +1092,18 @@ func _build_burn_picker() -> VBoxContainer:
 	box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	var label := _make_label("", 18, box)
 	label.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	box.add_child(row)
-	burn_pickers.append({"label": label, "row": row})
+	var car := _make_carousel(box, 250.0, Vector2(180, 220), 158.0)
+	var act := _burn_btn("BURN CENTRE CARD", box)
+	act.custom_minimum_size = Vector2(0, 54)
+	burn_pickers.append({"label": label, "car": car, "act": act, "mode": "slots"})
+	act.pressed.connect(func() -> void:
+		var id := _car_center_id(car)
+		if id == "__none__":
+			_burn_pick_none()
+		elif String(burn_pickers.filter(func(p): return p["car"] == car)[0].get("mode", "slots")) == "choice":
+			_burn_pick_choice(id)
+		else:
+			_burn_pick(id))
 	return box
 
 func _refresh_burn_pickers() -> void:
@@ -798,29 +1114,37 @@ func _refresh_burn_pickers() -> void:
 	var choice_ids: Array = choices if choices is Array else []
 	for p in burn_pickers:
 		var label: Label = p["label"]
-		var row: HBoxContainer = p["row"]
-		_clear_box(row)
+		var car: Dictionary = p["car"]
+		var act: Button = p["act"]
+		var keep := _car_center_id(car)
 		if not choice_ids.is_empty():
-			label.text = "SELECT A BURN CARD — pick 1 of 3 for this life"
+			p["mode"] = "choice"
+			label.text = "SELECT A BURN CARD — swipe, then tap the centre card (1 of 3)"
+			var ids: Array = []
+			var dis := {}
 			for cid in choice_ids:
-				var id := String(cid)
-				var b := _make_burn_card(row, id, _burn_count(id), true)
-				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				b.disabled = burned >= 3
-				b.pressed.connect(func() -> void: _burn_pick_choice(id))
+				ids.append(String(cid))
+				dis[String(cid)] = burned >= 3
+			_car_set(car, ids, keep, func(id: String) -> void: _burn_pick_choice(id), Callable(), dis)
 		else:
-			label.text = "BURN A CARD  (%d/3 used this match)%s" % [burned, ("  ·  " + burn_pending_msg) if burn_pending_msg != "" else ""]
+			p["mode"] = "slots"
+			label.text = "BURN A CARD  (%d/3 used this match)%s — swipe through your slotted cards" % [burned, ("  ·  " + burn_pending_msg) if burn_pending_msg != "" else ""]
+			var ids: Array = []
+			var dis := {}
 			for sid_v in _burn_slots():
 				var sid := String(sid_v)
-				var cnt := _burn_count(sid) if sid != "" else 0
-				var b := _make_burn_card(row, sid, cnt, true)
-				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				b.disabled = sid == "" or cnt <= 0 or burned >= 3
-				b.pressed.connect(func() -> void: _burn_pick(sid))
-		var nb := _burn_btn("NO CARD\n(spawn without\na burn card)", row)
-		nb.custom_minimum_size = Vector2(0, 138)
-		nb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		nb.pressed.connect(func() -> void: _burn_pick_none())
+				if sid == "":
+					continue
+				ids.append(sid)
+				dis[sid] = _burn_count(sid) <= 0 or burned >= 3
+			ids.append("__none__")
+			_car_set(car, ids, keep, func(id: String) -> void:
+				if id == "__none__":
+					_burn_pick_none()
+				else:
+					_burn_pick(id), Callable(), dis)
+		act.text = "BURN CENTRE CARD" if burned < 3 else "NO BURNS LEFT THIS MATCH"
+		act.disabled = burned >= 3
 
 func _refresh_burn_pickers_deferred() -> void:
 	_refresh_burn_pickers()
@@ -849,6 +1173,47 @@ func _burn_pick_none() -> void:
 	burn_pending_msg = "No card next spawn"
 	_refresh_burn_pickers()
 	_keep_sel_focus()
+
+# Equip animation (video): centre card flies down-left, tilting,
+# and docks into the selected (yellow) slot, which flashes.
+func _burn_assign_animated(id: String) -> void:
+	if _burn_flying or id == "" or burn_deck_car.is_empty():
+		return
+	var btns: Array = burn_deck_car["btns"]
+	var t := int(burn_deck_car["target"])
+	if t < 0 or t >= btns.size() or burn_sel_slot >= burn_slot_btns.size():
+		_burn_assign(id)
+		return
+	var src: Button = btns[t]
+	var dst: Button = burn_slot_btns[burn_sel_slot]
+	if not is_instance_valid(src) or not is_instance_valid(dst):
+		_burn_assign(id)
+		return
+	_burn_flying = true
+	var clone := _make_burn_card(root, id, _burn_count(id), false, true, burn_deck_car["card_size"])
+	clone.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clone.z_index = 600
+	clone.pivot_offset = (burn_deck_car["card_size"] as Vector2) * 0.5
+	clone.global_position = src.global_position
+	clone.scale = src.scale
+	clone.rotation = src.rotation
+	var dst_centre := dst.global_position + dst.size * 0.5
+	var dst_scale := Vector2(dst.size.x / (burn_deck_car["card_size"] as Vector2).x, dst.size.y / (burn_deck_car["card_size"] as Vector2).y)
+	var tw := create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(clone, "global_position", dst_centre - (burn_deck_car["card_size"] as Vector2) * 0.5, 0.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_property(clone, "scale", dst_scale, 0.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_property(clone, "rotation", -0.16, 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.chain().tween_property(clone, "rotation", 0.0, 0.25).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.chain().tween_callback(func() -> void:
+		clone.queue_free()
+		_burn_flying = false
+		_burn_assign(id)
+		if burn_sel_slot < burn_slot_btns.size() and is_instance_valid(burn_slot_btns[burn_sel_slot]):
+			var sb: Button = burn_slot_btns[burn_sel_slot]
+			sb.modulate = Color(1.6, 1.45, 0.7)
+			var ftw := create_tween()
+			ftw.tween_property(sb, "modulate", Color.WHITE, 0.45))
 
 func _burn_assign(id: String) -> void:
 	if game and game.has_method("burn_set_slot"):
@@ -914,6 +1279,14 @@ func _burn_deck_row(id: String, card: Dictionary, grid: Container = null) -> voi
 	sell_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sell_b.pressed.connect(func() -> void: _burn_sell(id))
 
+func _burn_deck_center_changed(id: String) -> void:
+	if burn_deck_slot_btn:
+		burn_deck_slot_btn.text = "SLOT %d  ◂  %s" % [burn_sel_slot + 1, _burn_name(id)] if id != "" else "NO CARDS"
+		burn_deck_slot_btn.disabled = id == ""
+	if burn_deck_sell_btn:
+		burn_deck_sell_btn.text = "SELL %d cr" % (200 if _burn_rare(id) else 50) if id != "" else "SELL"
+		burn_deck_sell_btn.disabled = id == ""
+
 func refresh_burncards() -> void:
 	if burn_header_label == null or game == null:
 		return
@@ -924,6 +1297,7 @@ func refresh_burncards() -> void:
 	if burn_pack_label:
 		burn_pack_label.text = burn_status_msg
 	_clear_box(burn_slots_box)
+	burn_slot_btns = []
 	var slots := _burn_slots()
 	for i in 3:
 		var sid := String(slots[i])
@@ -934,67 +1308,38 @@ func refresh_burncards() -> void:
 		var slot_l := _make_label("%sSLOT %d" % ["▸ " if burn_sel_slot == i else "", i + 1], 18, cell)
 		slot_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		slot_l.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18) if burn_sel_slot == i else Color(0.62, 0.68, 0.74))
-		var b := _make_burn_card(cell, sid, _burn_count(sid) if sid != "" else 0, false, burn_sel_slot == i)
-		b.custom_minimum_size = Vector2(0, 236)
+		var b := _make_burn_card(cell, sid, _burn_count(sid) if sid != "" else 0, true, burn_sel_slot == i)
+		b.custom_minimum_size = Vector2(0, 88)
+		# mini slot card: icon row + name only (art/footer hidden)
+		var _sv := b.get_child(0) as VBoxContainer
+		if _sv and _sv.get_child_count() >= 4:
+			(_sv.get_child(1) as Control).visible = false
+			(_sv.get_child(_sv.get_child_count() - 1) as Control).visible = false
+		burn_slot_btns.append(b)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var idx := i
+		var idx: int = i
 		b.pressed.connect(func() -> void:
 			burn_sel_slot = idx
 			refresh_burncards()
 			_keep_sel_focus())
-	_clear_box(burn_deck_box)
-	var cards := _burn_cards()
-	if cards.is_empty():
-		var deck := _burn_deck()
-		var any_owned := false
-		for id in deck.keys():
-			if int(deck[id]) > 0:
-				any_owned = true
-				_burn_deck_row(String(id), {})
-		if not any_owned:
-			var empty_l := _make_label("No burn cards yet — earn them from matches and level-ups, or buy a pack above.", 18, burn_deck_box)
-			empty_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		return
-	var cats: Array = []
-	for c in cards:
-		if c is Dictionary:
-			var cat := String(c.get("cat", "other"))
-			if cat not in cats:
-				cats.append(cat)
-	var seen := {}
-	for cat in cats:
-		var owned_rows: Array = []
-		var unowned := 0
-		for c in cards:
-			if c is Dictionary and String(c.get("cat", "other")) == cat:
-				seen[String(c.get("id", ""))] = true
-				if _burn_count(String(c.get("id", ""))) > 0:
-					owned_rows.append(c)
-				else:
-					unowned += 1
-		var h := _make_label(String(cat).replace("_", " ").to_upper(), 22, burn_deck_box)
-		h.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
-		var grid := HFlowContainer.new()
-		grid.add_theme_constant_override("h_separation", 14)
-		grid.add_theme_constant_override("v_separation", 14)
-		burn_deck_box.add_child(grid)
-		for c in owned_rows:
-			_burn_deck_row(String(c.get("id", "")), c, grid)
-		if owned_rows.is_empty():
-			var none_l := _make_label("  none owned yet", 17, burn_deck_box)
-			none_l.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
-		if unowned > 0:
-			var un_l := _make_label("  +%d not owned yet" % unowned, 17, burn_deck_box)
-			un_l.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
-	var extra: Array = []
+	# Deck = animated carousel of owned cards (swipe through them);
+	# SLOT/SELL act on the centre card.
+	burn_deck_ids = []
+	for c in _burn_cards():
+		if c is Dictionary and _burn_count(String(c.get("id", ""))) > 0:
+			burn_deck_ids.append(String(c.get("id", "")))
 	for id in _burn_deck().keys():
-		if not seen.has(String(id)) and int(_burn_deck()[id]) > 0:
-			extra.append(String(id))
-	if not extra.is_empty():
-		var eh := _make_label("OTHER", 22, burn_deck_box)
-		eh.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
-		for id in extra:
-			_burn_deck_row(id, {})
+		if int(_burn_deck()[id]) > 0 and String(id) not in burn_deck_ids:
+			burn_deck_ids.append(String(id))
+	var unowned := _burn_cards().size() - burn_deck_ids.size()
+	if burn_deck_action_label:
+		burn_deck_action_label.text = "YOUR DECK (%d owned · %d locked) — swipe, tap centre to equip in Slot %d." % [burn_deck_ids.size(), maxi(0, unowned), burn_sel_slot + 1]
+	if not burn_deck_car.is_empty():
+		_car_set(burn_deck_car, burn_deck_ids, _car_center_id(burn_deck_car),
+			func(id: String) -> void: _burn_assign_animated(id),
+			func(id: String) -> void: _burn_deck_center_changed(id))
+		_burn_deck_center_changed(_car_center_id(burn_deck_car))
+
 func _build() -> void:
 	root = Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1323,10 +1668,44 @@ func _build() -> void:
 	_make_label("BURN CARDS", 44, bcv)
 	burn_header_label = _make_label("", 21, bcv)
 	burn_header_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_desc(bcv, "Slot 3 cards, then pick 1 before each spawn (max 3 burns per match). A burned card lasts one life, then it's gone. Tap a slot to select it, then tap SLOT on a card below to assign it. Rare cards are yellow and sell for 200 cr (common 50 cr).")
-	burn_slots_box = HBoxContainer.new()
-	burn_slots_box.add_theme_constant_override("separation", 12)
-	bcv.add_child(burn_slots_box)
+	# Video layout: 3 slots down the LEFT, card fan centre-right.
+	var burn_row := HBoxContainer.new()
+	burn_row.add_theme_constant_override("separation", 16)
+	bcv.add_child(burn_row)
+	var slots_col := VBoxContainer.new()
+	slots_col.custom_minimum_size = Vector2(196, 0)
+	slots_col.add_theme_constant_override("separation", 8)
+	burn_row.add_child(slots_col)
+	var slots_l := _make_label("SLOTS\ntap to select", 18, slots_col)
+	slots_l.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
+	burn_slots_box = VBoxContainer.new()
+	burn_slots_box.add_theme_constant_override("separation", 10)
+	slots_col.add_child(burn_slots_box)
+	var deck_col := VBoxContainer.new()
+	deck_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	deck_col.add_theme_constant_override("separation", 8)
+	burn_row.add_child(deck_col)
+	burn_deck_action_label = _make_label("", 19, deck_col)
+	burn_deck_action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	burn_deck_action_label.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
+	burn_deck_car = _make_carousel(deck_col, 372.0, Vector2(230, 330), 200.0)
+	var deck_act := HBoxContainer.new()
+	deck_act.add_theme_constant_override("separation", 12)
+	deck_col.add_child(deck_act)
+	burn_deck_slot_btn = _burn_btn("SLOT 1", deck_act)
+	burn_deck_slot_btn.custom_minimum_size = Vector2(0, 58)
+	burn_deck_slot_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	burn_deck_slot_btn.pressed.connect(func() -> void:
+		var id := _car_center_id(burn_deck_car)
+		if id != "":
+			_burn_assign_animated(id))
+	burn_deck_sell_btn = _burn_btn("SELL", deck_act)
+	burn_deck_sell_btn.custom_minimum_size = Vector2(0, 58)
+	burn_deck_sell_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	burn_deck_sell_btn.pressed.connect(func() -> void:
+		var id := _car_center_id(burn_deck_car)
+		if id != "":
+			_burn_sell(id))
 	var pack_row := HBoxContainer.new()
 	pack_row.add_theme_constant_override("separation", 12)
 	bcv.add_child(pack_row)
@@ -1341,9 +1720,6 @@ func _build() -> void:
 	burn_pack_label = _make_label("", 19, bcv)
 	burn_pack_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	burn_pack_label.add_theme_color_override("font_color", Color(0.35, 0.9, 1.0))
-	burn_deck_box = VBoxContainer.new()
-	burn_deck_box.add_theme_constant_override("separation", 8)
-	bcv.add_child(burn_deck_box)
 	var bc_back := _make_button("Back", bcv)
 	bc_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	bc_back.pressed.connect(func() -> void: show_panel(back_target))
@@ -2545,7 +2921,15 @@ func _adjust_selected(d: int) -> void:
 		o.select(wrapi(o.selected + d, 0, o.item_count))
 		o.item_selected.emit(o.selected)
 	else:
-		_move_sel(d)
+		# D-pad left/right scrolls a focused burn-card carousel
+		var stepped := false
+		for car in burn_carousels:
+			if c in car["btns"] or (c.get_parent() == car["root"] and c.has_meta("car_side")):
+				_car_step(car, d)
+				stepped = true
+				break
+		if not stepped:
+			_move_sel(d)
 
 var _you_died_overlay: Control
 func show_death_loadout() -> void:
@@ -2971,6 +3355,7 @@ func _reset_menu_animation() -> void:
 		_apply_menu_pose(0.0)
 
 func _process(delta: float) -> void:
+	_burn_carousels_tick(delta)
 	if radio_player and game:
 		var rv := clampf(float(game.settings.get("menu_radio_vol", 0.7)), 0.0, 1.0)
 		radio_player.volume_db = linear_to_db(maxf(rv * 0.45, 0.0001))

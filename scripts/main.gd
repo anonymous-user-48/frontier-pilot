@@ -314,7 +314,7 @@ const GAUNTLET_MEDALS := [34.0, 44.0, 58.0]
 const GAUNTLET_TARGET_SPOTS := [
 	[24.0, 49.6, 1.3], [24.0, 52.0, 1.3], [24.0, 54.4, 1.3],
 	[66.0, 54.2, 2.6], [84.0, 49.8, 2.6],
-	[120.0, 48.8, 4.6], [120.0, 52.0, 4.6], [120.0, 55.2, 4.6],
+	[120.0, 48.8, 4.7], [120.0, 52.0, 4.7], [120.0, 55.2, 4.7],
 	[150.0, 55.0, 2.0], [172.0, 48.0, 4.3],
 	[196.0, 55.2, 1.6], [210.0, 48.8, 3.4],
 	[252.0, 54.2, 3.0], [272.0, 49.8, 3.0],
@@ -1957,6 +1957,13 @@ func _capture_minimap_rects() -> void:
 		if not (n is StaticBody3D) or n.get_child_count() == 0:
 			continue
 		if n.name in ["Ground", "Perimeter", "InvisibleBorder", "DirtRoad", "DirtRoad2"]:
+			continue
+		if n.has_meta("minimap_rect"):
+			var mc: Color = n.get_meta("minimap_color")
+			if (n.get_meta("minimap_rect") as Rect2).size.y >= 3.0 and mc.a > 0.5:
+				mc = mc.lightened(0.12)
+				mc.a = 0.95
+				minimap_rects.append([n.get_meta("minimap_rect"), mc])
 			continue
 		var mi := n.get_child(0) as MeshInstance3D
 		if mi == null or mi.mesh == null:
@@ -5631,9 +5638,171 @@ func _g_sign(text: String, deg: float, radius: float, y: float, color: Color, fo
 	_sign(text, _g_pos(deg, radius, y), _g_yaw(deg) + PI, color, font)
 
 func _g_gate(deg: float, color: Color, height := 5.0) -> void:
-	for r in [GAUNTLET_R - 7.0, GAUNTLET_R + 7.0]:
-		_g_box(deg, r, height * 0.5, Vector3(0.5, height, 0.5), color, "Gate")
-	_g_box(deg, GAUNTLET_R, height + 0.25, Vector3(14.5, 0.5, 0.5), color, "Gate")
+	# Bar only, ends flush with the barrier post track faces
+	# (R-6.55 / R+6.55), never through the posts or panels.
+	_g_box(deg, GAUNTLET_R, height + 0.25, Vector3(13.1, 0.5, 0.5), color, "Gate")
+
+# Annular sector prism (ring segment with true curved inner/outer
+# faces). Rectangular boxes on a ring always overlap at the inner
+# corners or gap at the outer ones (Logan 2026-12-19 clipping
+# screenshots); sectors butt-joint exactly at shared angle planes,
+# so track/barrier/canopy/wall/platform pieces never poke through
+# each other.
+func _g_quad(tool: SurfaceTool, a: Vector3, b: Vector3, c: Vector3,
+		d: Vector3, n: Vector3) -> void:
+	# Godot front faces wind CLOCKWISE viewed from the front, so
+	# (b-a)x(c-a) must point OPPOSITE the outward normal (same as
+	# BoxMesh's top face). Aligning it with n made every sector
+	# face back-facing from outside: platforms rendered as hollow
+	# open-top boxes with no top (Logan 2026-12-19).
+	if (b - a).cross(c - a).dot(n) > 0.0:
+		var t := b
+		b = d
+		d = t
+	for v in [a, b, c, a, c, d]:
+		tool.set_normal(n)
+		tool.set_uv(Vector2(v.x, v.z))
+		tool.add_vertex(v)
+
+func _g_sector(deg0: float, deg1: float, r_in: float, r_out: float,
+		y0: float, y1: float, color: Color, name := "GauntletSector",
+		shadow := true) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = name
+	var steps := maxi(1, int(ceil((deg1 - deg0) / 2.0)))
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	tool.set_material(_mat(color, _tex_kind(name, color,
+		Vector3(r_out - r_in, y1 - y0, deg_to_rad(deg1 - deg0) * GAUNTLET_R))))
+	for i in steps:
+		var a0 := deg0 + (deg1 - deg0) * float(i) / float(steps)
+		var a1 := deg0 + (deg1 - deg0) * float(i + 1) / float(steps)
+		var amid := deg_to_rad((a0 + a1) * 0.5)
+		var radial := Vector3(cos(amid), 0, sin(amid))
+		var ti0 := _g_pos(a0, r_in, y1)
+		var ti1 := _g_pos(a1, r_in, y1)
+		var to0 := _g_pos(a0, r_out, y1)
+		var to1 := _g_pos(a1, r_out, y1)
+		var bi0 := _g_pos(a0, r_in, y0)
+		var bi1 := _g_pos(a1, r_in, y0)
+		var bo0 := _g_pos(a0, r_out, y0)
+		var bo1 := _g_pos(a1, r_out, y0)
+		_g_quad(tool, ti0, ti1, to1, to0, Vector3.UP)
+		_g_quad(tool, bi0, bi1, bo1, bo0, Vector3.DOWN)
+		_g_quad(tool, bi0, bi1, ti1, ti0, -radial)
+		_g_quad(tool, bo0, bo1, to1, to0, radial)
+	# End caps (sector ends not covered by a neighbour would
+	# otherwise show a hollow shell).
+	for end in [[deg0, -1.0], [deg1, 1.0]]:
+		var ea := deg_to_rad(float(end[0]))
+		var tangent := Vector3(-sin(ea), 0, cos(ea)) * float(end[1])
+		_g_quad(tool, _g_pos(float(end[0]), r_in, y0), _g_pos(float(end[0]), r_out, y0),
+			_g_pos(float(end[0]), r_out, y1), _g_pos(float(end[0]), r_in, y1), tangent)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = tool.commit()
+	if not shadow:
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.add_child(mesh)
+	# Collision in <=5-degree convex chunks (chord stays within
+	# ~5 cm of the true arc, no visible clip-through).
+	var csteps := maxi(1, int(ceil((deg1 - deg0) / 5.0)))
+	for i in csteps:
+		var a0 := deg0 + (deg1 - deg0) * float(i) / float(csteps)
+		var a1 := deg0 + (deg1 - deg0) * float(i + 1) / float(csteps)
+		var pts := PackedVector3Array()
+		for a in [a0, a1]:
+			for r in [r_in, r_out]:
+				pts.append(_g_pos(a, r, y0))
+				pts.append(_g_pos(a, r, y1))
+		var col := CollisionShape3D.new()
+		var shape := ConvexPolygonShape3D.new()
+		shape.points = pts
+		col.shape = shape
+		body.add_child(col)
+	var mid := _g_pos((deg0 + deg1) * 0.5, (r_in + r_out) * 0.5, 0.0)
+	body.set_meta("minimap_rect", Rect2(mid.x - (r_out - r_in) * 0.5,
+		mid.z - deg_to_rad(deg1 - deg0) * GAUNTLET_R * 0.5,
+		r_out - r_in, deg_to_rad(deg1 - deg0) * GAUNTLET_R))
+	body.set_meta("minimap_color", color)
+	map_root.add_child(body)
+	return body
+
+
+# Sloped annular sector (wedge): top surface height varies with
+# angle, sides are true curved faces at r_in/r_out, end caps lie
+# in the radial planes at deg0/deg1. A straight _slope slab on
+# the ring cuts across the curved platform edge (Logan's
+# slant-side screenshot: slab corner through the platform, post
+# through the barrier trim). Sector wedge butt-joints flush:
+# slant top edge is exactly even with the platform lip (y 6.0,
+# not lower, not above), foot exactly even with the track (y 0).
+func _g_slope_sector(deg0: float, deg1: float, r_in: float,
+		r_out: float, y0: float, y1: float, color: Color,
+		name := "CourseSlope") -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = name
+	var steps := maxi(1, int(ceil((deg1 - deg0) / 2.0)))
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	tool.set_material(_mat(color, _tex_kind(name, color,
+		Vector3(r_out - r_in, absf(y1 - y0),
+			deg_to_rad(deg1 - deg0) * GAUNTLET_R))))
+	for i in steps:
+		var a0 := deg0 + (deg1 - deg0) * float(i) / float(steps)
+		var a1 := deg0 + (deg1 - deg0) * float(i + 1) / float(steps)
+		var h0 := lerpf(y0, y1, float(i) / float(steps))
+		var h1 := lerpf(y0, y1, float(i + 1) / float(steps))
+		var amid := deg_to_rad((a0 + a1) * 0.5)
+		var radial := Vector3(cos(amid), 0, sin(amid))
+		var tangent := Vector3(-sin(amid), 0, cos(amid))
+		var run := deg_to_rad(a1 - a0) * GAUNTLET_R
+		var top_n := (tangent * (h0 - h1) + Vector3.UP * run).normalized()
+		var ti0 := _g_pos(a0, r_in, h0)
+		var ti1 := _g_pos(a1, r_in, h1)
+		var to0 := _g_pos(a0, r_out, h0)
+		var to1 := _g_pos(a1, r_out, h1)
+		var bi0 := _g_pos(a0, r_in, 0.0)
+		var bi1 := _g_pos(a1, r_in, 0.0)
+		var bo0 := _g_pos(a0, r_out, 0.0)
+		var bo1 := _g_pos(a1, r_out, 0.0)
+		_g_quad(tool, ti0, ti1, to1, to0, top_n)
+		_g_quad(tool, bi0, bi1, bo1, bo0, Vector3.DOWN)
+		_g_quad(tool, bi0, bi1, ti1, ti0, -radial)
+		_g_quad(tool, bo0, bo1, to1, to0, radial)
+	for end in [[deg0, y0, -1.0], [deg1, y1, 1.0]]:
+		var ea := deg_to_rad(float(end[0]))
+		var tangent := Vector3(-sin(ea), 0, cos(ea)) * float(end[2])
+		_g_quad(tool, _g_pos(float(end[0]), r_in, 0.0),
+			_g_pos(float(end[0]), r_out, 0.0),
+			_g_pos(float(end[0]), r_out, float(end[1])),
+			_g_pos(float(end[0]), r_in, float(end[1])), tangent)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = tool.commit()
+	body.add_child(mesh)
+	# Collision chunks match the visual steps so the sliding
+	# surface is the surface you see, lip included.
+	for i in steps:
+		var a0 := deg0 + (deg1 - deg0) * float(i) / float(steps)
+		var a1 := deg0 + (deg1 - deg0) * float(i + 1) / float(steps)
+		var h0 := lerpf(y0, y1, float(i) / float(steps))
+		var h1 := lerpf(y0, y1, float(i + 1) / float(steps))
+		var pts := PackedVector3Array()
+		for a_h in [[a0, h0], [a1, h1]]:
+			for r in [r_in, r_out]:
+				pts.append(_g_pos(float(a_h[0]), r, 0.0))
+				pts.append(_g_pos(float(a_h[0]), r, float(a_h[1])))
+		var col := CollisionShape3D.new()
+		var shape := ConvexPolygonShape3D.new()
+		shape.points = pts
+		col.shape = shape
+		body.add_child(col)
+	var mid := _g_pos((deg0 + deg1) * 0.5, (r_in + r_out) * 0.5, 0.0)
+	body.set_meta("minimap_rect", Rect2(mid.x - (r_out - r_in) * 0.5,
+		mid.z - deg_to_rad(deg1 - deg0) * GAUNTLET_R * 0.5,
+		r_out - r_in, deg_to_rad(deg1 - deg0) * GAUNTLET_R))
+	body.set_meta("minimap_color", color)
+	map_root.add_child(body)
+	return body
 
 func _build_map_gauntlet() -> void:
 	player_spawn = _g_pos(-6.0, GAUNTLET_R, 2.0)
@@ -5648,10 +5817,11 @@ func _build_map_gauntlet() -> void:
 	_box(map_root, Vector3(0, -0.6, 0), Vector3(150, 1, 150), ground, "Ground")
 	for i in 36:
 		var deg := float(i) * 10.0 + 5.0
-		_g_box(deg, GAUNTLET_R, -0.25, Vector3(14, 0.5, 9.6),
-			concrete if i % 2 == 0 else Color(0.5, 0.51, 0.53), "Track")
-		_detail(_g_pos(deg, GAUNTLET_R, 0.06), Vector3(0.55, 0.1, 5.5),
-			cyan if i % 2 == 0 else accent, _g_yaw(deg))
+		_g_sector(deg - 5.0, deg + 5.0, GAUNTLET_R - 7.0, GAUNTLET_R + 7.0,
+			-0.5, 0.0, concrete if i % 2 == 0 else Color(0.5, 0.51, 0.53), "Track")
+		if not deg in [105.0, 115.0, 125.0, 165.0, 175.0, 205.0, 215.0, 225.0, 235.0, 305.0]:
+			_detail(_g_pos(deg, GAUNTLET_R, 0.06), Vector3(0.55, 0.1, 5.5),
+				cyan if i % 2 == 0 else accent, _g_yaw(deg))
 	_box(map_root, Vector3(0, 9, 0), Vector3(10, 18, 10), dark, "HubTower")
 	_box(map_root, Vector3(0, 18.4, 0), Vector3(13, 0.8, 13), accent, "HubRoof")
 	_sign("GAUNTLET", Vector3(0, 14, -5.4), 0.0, accent, 160)
@@ -5660,43 +5830,49 @@ func _build_map_gauntlet() -> void:
 	_g_sign("START / FINISH", 0.0, GAUNTLET_R, 7.6, accent, 128)
 	_g_sign("PILOT CERTIFICATION — GAUNTLET v3 CIRCLE", -6.0, GAUNTLET_R, 5.6, cyan, 56)
 	_g_sign("SHOOT 18 TARGETS  +2s EACH MISSED", -6.0, GAUNTLET_R, 4.2, cyan, 56)
-	_g_box(-10.0, GAUNTLET_R - 6.2, 1.4, Vector3(0.6, 2.8, 8), dark, "WeaponWall")
+	_g_sector(-14.4, -5.6, GAUNTLET_R - 6.5, GAUNTLET_R - 5.9, 0.0, 2.8, dark, "WeaponWall")
 	_g_sign("WEAPON WALL — ammo refilled each run", -10.0, GAUNTLET_R - 5.4, 3.6, accent, 48)
 	_g_sign("slideboost!", 14.0, GAUNTLET_R, 4.6, accent, 88)
 	_g_sign("grenade clusters — splash clears 3!", 30.0, GAUNTLET_R + 5.0, 4.4, accent, 48)
 	for deg in range(55, 96, 8):
-		_g_box(float(deg), GAUNTLET_R - 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
-		_g_box(float(deg), GAUNTLET_R + 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
-		_detail(_g_pos(float(deg), GAUNTLET_R - 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
-		_detail(_g_pos(float(deg), GAUNTLET_R + 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R - 3.7, GAUNTLET_R - 3.1, 0.0, 6.0, concrete, "Wall")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R + 3.1, GAUNTLET_R + 3.7, 0.0, 6.0, concrete, "Wall")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R - 3.85, GAUNTLET_R - 2.95, 6.0, 6.3, accent, "WallTrim")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R + 2.95, GAUNTLET_R + 3.85, 6.0, 6.3, accent, "WallTrim")
 	_g_sign("wall chain", 52.0, GAUNTLET_R, 7.4, cyan, 80)
 	for deg in [62.0, 75.0, 88.0]:
-		_g_box(deg, GAUNTLET_R, 7.5, Vector3(9, 0.5, 11), concrete, "UpperLoop")
-	_g_box(108.0, GAUNTLET_R, 3, Vector3(12, 6, 10), dark, "Platform")
-	_slope(_g_pos(112.5, GAUNTLET_R, 6.0), _g_pos(130.0, GAUNTLET_R, 0.2), 11.8, concrete, "CourseSlope")
+		_g_sector(deg - 6.5, deg + 6.5, GAUNTLET_R - 4.5, GAUNTLET_R + 4.5, 7.25, 7.75, concrete, "UpperLoop")
+	_g_sector(102.5, 113.5, GAUNTLET_R - 6.0, GAUNTLET_R + 6.0, 0.0, 6.0, dark, "Platform")
+	# Slant sector wedge: top edge exactly even/flush with the
+	# platform lip (y 6.0 -- not lower, not above, so sliding
+	# down never hits a lip), foot flush with the track (y 0),
+	# sides flush with the platform sides (R-6 / R+6).
+	_g_slope_sector(113.5, 130.5, GAUNTLET_R - 6.0, GAUNTLET_R + 6.0,
+		6.0, 0.0, concrete, "CourseSlope")
 	_g_sign("slant!", 104.0, GAUNTLET_R, 8.6, cyan, 80)
 	for deg in range(145, 181, 8):
-		_g_box(float(deg), GAUNTLET_R + 4.5, 3.5, Vector3(0.6, 7, 7.6), concrete, "Wall")
-		_detail(_g_pos(float(deg), GAUNTLET_R + 4.5, 7.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
-	_g_box(168.0, GAUNTLET_R - 3.0, 1.5, Vector3(6, 3, 12), dark, "Platform")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R + 4.2, GAUNTLET_R + 4.8, 0.0, 7.0, concrete, "Wall")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R + 4.05, GAUNTLET_R + 4.95, 7.0, 7.3, accent, "WallTrim")
+	_g_sector(161.5, 174.5, GAUNTLET_R - 6.0, GAUNTLET_R, 0.0, 3.0, dark, "Platform")
 	_g_sign("crouch kick ->", 142.0, GAUNTLET_R, 5.6, cyan, 72)
 	_g_sign("double jump", 178.0, GAUNTLET_R, 6.8, cyan, 56)
 	# Slide gate clearance 1.45 m: sliding/crouch capsule top is
 	# 1.15 m (was 0.7 m clearance -- could not slide under, Logan);
 	# standing capsule is 1.8 m, so it still forces the slide.
 	# Width 15 spans fence to fence: no running around the ends.
-	_g_box(200.0, GAUNTLET_R, 2.65, Vector3(15, 2.4, 1.2), accent, "SlideGate")
+	_g_box(200.0, GAUNTLET_R, 2.65, Vector3(13.5, 2.4, 1.2), accent, "SlideGate")
 	_g_sign("slide under!", 194.0, GAUNTLET_R, 4.8, cyan, 80)
-	_slope(_g_pos(206.0, GAUNTLET_R, 0.2), _g_pos(216.5, GAUNTLET_R, 2.4), 7.8, concrete, "CourseSlope")
-	_g_box(220.0, GAUNTLET_R, 1.2, Vector3(8, 2.4, 7), dark, "Platform")
-	_g_box(232.0, GAUNTLET_R, 2.5, Vector3(8, 5, 7), dark, "Platform")
+	_g_slope_sector(205.5, 216.15, GAUNTLET_R - 4.0, GAUNTLET_R + 4.0,
+		0.0, 2.4, concrete, "CourseSlope")
+	_g_sector(216.15, 223.85, GAUNTLET_R - 4.0, GAUNTLET_R + 4.0, 0.0, 2.4, dark, "Platform")
+	_g_sector(228.15, 235.85, GAUNTLET_R - 4.0, GAUNTLET_R + 4.0, 0.0, 5.0, dark, "Platform")
 	for deg in range(240, 281, 8):
-		_g_box(float(deg), GAUNTLET_R - 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
-		_g_box(float(deg), GAUNTLET_R + 3.4, 3, Vector3(0.6, 6, 7.6), concrete, "Wall")
-		_detail(_g_pos(float(deg), GAUNTLET_R - 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
-		_detail(_g_pos(float(deg), GAUNTLET_R + 3.4, 6.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R - 3.7, GAUNTLET_R - 3.1, 0.0, 6.0, concrete, "Wall")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R + 3.1, GAUNTLET_R + 3.7, 0.0, 6.0, concrete, "Wall")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R - 3.85, GAUNTLET_R - 2.95, 6.0, 6.3, accent, "WallTrim")
+		_g_sector(float(deg) - 4.0, float(deg) + 4.0, GAUNTLET_R + 2.95, GAUNTLET_R + 3.85, 6.0, 6.3, accent, "WallTrim")
 	_g_sign("wall chain!", 236.0, GAUNTLET_R, 8.4, accent, 88)
-	_g_box(305.0, GAUNTLET_R, 0.25, Vector3(8, 0.5, 8), accent, "BoostPad")
+	_g_sector(300.6, 309.4, GAUNTLET_R - 4.0, GAUNTLET_R + 4.0, 0.0, 0.5, accent, "BoostPad")
 	_g_sign("frag / RPG boost! (shoot your feet)", 298.0, GAUNTLET_R, 4.8, cyan, 56)
 	# Gauntlet ramps removed (Logan 2026-12-19, screenshots
 	# 45844-45850): the added transition ramp slabs poked through
@@ -5716,19 +5892,23 @@ func _build_map_gauntlet() -> void:
 	var barrier := Color(0.2, 0.8, 0.95, 0.16)
 	var canopy := Color(0.2, 0.8, 0.95, 0.09)
 	for i in 36:
-		var bdeg := float(i) * 10.0 + 5.0
-		for r in [GAUNTLET_R - 7.0, GAUNTLET_R + 7.0]:
-			var seg: float = 2.0 * r * sin(deg_to_rad(5.0)) + 0.7
-			_g_box(bdeg, r, 1.6, Vector3(0.8, 3.2, seg), dark, "GauntletBarrierBase")
-			var panel := _g_box(bdeg, r, 9.6, Vector3(0.5, 12.8, seg), barrier, "GauntletBarrier")
-			(panel.get_child(0) as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_detail(_g_pos(bdeg, r, 3.35), Vector3(0.95, 0.3, seg), accent, _g_yaw(bdeg))
-		var roof := _g_box(bdeg, GAUNTLET_R, 16.2, Vector3(15, 0.5, 2.0 * GAUNTLET_R * sin(deg_to_rad(5.0)) + 0.7), canopy, "GauntletCanopy")
-		(roof.get_child(0) as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var b0 := float(i) * 10.0
+		var b1 := b0 + 10.0
+		_g_sector(b0, b1, GAUNTLET_R - 7.4, GAUNTLET_R - 6.6, 0.0, 3.2, dark, "GauntletBarrierBase")
+		_g_sector(b0, b1, GAUNTLET_R + 6.6, GAUNTLET_R + 7.4, 0.0, 3.2, dark, "GauntletBarrierBase")
+		_g_sector(b0, b1, GAUNTLET_R - 7.475, GAUNTLET_R - 6.525, 3.2, 3.5, accent, "GauntletBarrierTrim")
+		_g_sector(b0, b1, GAUNTLET_R + 6.525, GAUNTLET_R + 7.475, 3.2, 3.5, accent, "GauntletBarrierTrim")
+		_g_sector(b0, b1, GAUNTLET_R - 7.5, GAUNTLET_R + 7.5, 15.95, 16.45, canopy, "GauntletCanopy", false)
 	for i in 24:
 		var pdeg := float(i) * 15.0
-		for r in [GAUNTLET_R - 7.0, GAUNTLET_R + 7.0]:
-			_g_box(pdeg, r, 8.0, Vector3(0.7, 16.0, 0.7), dark, "GauntletBarrierPost")
+		# Panel spans post-to-post only (butt-jointed to the post
+		# end caps) instead of slicing through the posts.
+		_g_sector(pdeg + 0.45, pdeg + 14.55, GAUNTLET_R - 7.25,
+			GAUNTLET_R - 6.75, 3.5, 15.95, barrier, "GauntletBarrier", false)
+		_g_sector(pdeg + 0.34, pdeg + 14.66, GAUNTLET_R + 6.75,
+			GAUNTLET_R + 7.25, 3.5, 15.95, barrier, "GauntletBarrier", false)
+		_g_sector(pdeg - 0.45, pdeg + 0.45, GAUNTLET_R - 7.45, GAUNTLET_R - 6.55, 3.5, 15.95, dark, "GauntletBarrierPost")
+		_g_sector(pdeg - 0.34, pdeg + 0.34, GAUNTLET_R + 6.55, GAUNTLET_R + 7.45, 3.5, 15.95, dark, "GauntletBarrierPost")
 	# No blue checkpoint barriers between areas (Logan 2026-12-19):
 	# GAUNTLET_CPS still drives splits/respawn logic in _gauntlet_tick,
 	# while the inner/outer enclosure + canopy above stay in place.
