@@ -4,6 +4,7 @@ extends CanvasLayer
 
 const Icons = preload("res://scripts/icons.gd")
 const PilotRigid = preload("res://scripts/pilot_rigid.gd")
+const DISCORD_URL := "https://discord.gg/TXT9BCPpb"
 var game: Node
 var root: Control
 var panels := {}
@@ -388,6 +389,12 @@ func _style_loadout_btn(b: Button) -> Button:
 	b.add_theme_stylebox_override("focus", focus)
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	return b
+
+func _open_discord() -> void:
+	# Opens the community Discord in the browser/app; if the OS
+	# refuses, copy the invite so it can be pasted anywhere.
+	if OS.shell_open(DISCORD_URL) != OK:
+		DisplayServer.clipboard_set(DISCORD_URL)
 
 func _make_button(text: String, parent: Container) -> Button:
 	var b := _style_btn(Button.new())
@@ -898,6 +905,7 @@ func _build() -> void:
 	_make_menu_item("LOADOUT", left).pressed.connect(func() -> void: back_target = "main"; show_panel("loadout"))
 	_make_menu_item("BURN CARDS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("burncards"))
 	_make_menu_item("PROFILE", left).pressed.connect(func() -> void: back_target = "main"; show_panel("profile"))
+	_make_menu_item("DISCORD", left).pressed.connect(func() -> void: _open_discord())
 	_make_menu_item("SETTINGS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("settings"))
 	_make_menu_item("CONTROLS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("controls"))
 	gauntlet_btn = _make_menu_item("GAUNTLET (time trial)", left)
@@ -1336,6 +1344,10 @@ func _build() -> void:
 		game.settings["player_email"] = profile_email_edit.text.strip_edges()
 		game.save_settings()
 		_refresh_profile())
+	var discord_btn := _make_button("JOIN OUR DISCORD", prof)
+	discord_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	discord_btn.pressed.connect(func() -> void: _open_discord())
+	_make_label(DISCORD_URL, 17, prof)
 	profile_gauntlet_label = _make_label("", 21, prof)
 	profile_gauntlet_label.add_theme_color_override("font_color", Color(0.85, 0.9, 0.95))
 	profile_player_lb_label = _make_label("", 21, prof)
