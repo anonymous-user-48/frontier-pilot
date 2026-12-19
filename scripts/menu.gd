@@ -9,6 +9,162 @@ var root: Control
 var panels := {}
 var back_target := "main"
 var awaiting_remap := false
+
+# --- Controller calibration wizard (nonstandard pads, e.g. Raptor 8) ---
+const CAL_STEPS := [
+	["axis", "move_x", "Push the LEFT stick to the RIGHT and hold"],
+	["axis", "move_y", "Push the LEFT stick DOWN and hold"],
+	["axis", "look_x", "Push the RIGHT stick to the RIGHT and hold"],
+	["axis", "look_y", "Push the RIGHT stick DOWN and hold"],
+	["action", "fire", "Pull the RIGHT TRIGGER (RT) fully"],
+	["action", "ads", "Pull the LEFT TRIGGER (LT) fully"],
+	["action", "jump", "Press A (bottom face button)"],
+	["action", "crouch", "Press B (right face button)"],
+	["action", "reload", "Press X (left face button)"],
+	["action", "weapon_next", "Press Y (top face button)"],
+	["action", "tactical", "Press LEFT BUMPER (LB)"],
+	["action", "ordnance", "Press RIGHT BUMPER (RB)"],
+	["action", "sprint", "Click the LEFT stick in"],
+	["action", "melee", "Click the RIGHT stick in"],
+	["action", "interact", "Press D-pad UP"],
+	["action", "special", "Press D-pad DOWN"],
+	["action", "anti_titan", "Press D-pad LEFT"],
+	["action", "scoreboard", "Press BACK / SELECT"],
+	["action", "pause", "Press START / MENU"],
+]
+var cal_active := false
+var cal_step := 0
+var cal_profile := {}
+var cal_rest: Array = []
+var cal_wait_release := true
+var cal_label: Label
+var cal_row: HBoxContainer
+var cal_msg := ""
+
+func _cal_start() -> void:
+	if Input.get_connected_joypads().is_empty():
+		cal_label.text = "No controller connected. Connect it first, then tap CALIBRATE CONTROLLER."
+		return
+	var dev: int = game.pad_device_id()
+	cal_rest.clear()
+	for a in range(10):
+		cal_rest.append(Input.get_joy_axis(dev, a))
+	cal_profile = {"name": Input.get_joy_name(dev), "axes": {}, "actions": {}}
+	cal_step = 0
+	cal_active = true
+	cal_wait_release = true
+	cal_msg = ""
+	cal_row.visible = true
+	_cal_prompt()
+
+func _cal_prompt() -> void:
+	if cal_step >= CAL_STEPS.size():
+		return
+	var st: Array = CAL_STEPS[cal_step]
+	cal_label.text = "CALIBRATING %s  (%d/%d)\n%s\nRelease everything first, then do it. Tap SKIP for default, CANCEL to stop.%s" % [
+		String(cal_profile.get("name", "controller")), cal_step + 1, CAL_STEPS.size(), String(st[2]),
+		("\n" + cal_msg) if cal_msg != "" else ""]
+
+func _cal_neutral() -> bool:
+	var dev: int = game.pad_device_id()
+	for b in range(32):
+		if Input.is_joy_button_pressed(dev, b):
+			return false
+	for a in range(10):
+		if absf(Input.get_joy_axis(dev, a) - float(cal_rest[a])) > 0.35:
+			return false
+	return true
+
+func _cal_advance() -> void:
+	cal_step += 1
+	cal_wait_release = true
+	if cal_step >= CAL_STEPS.size():
+		cal_active = false
+		cal_row.visible = false
+		game.save_pad_profile(cal_profile)
+		cal_label.text = "Calibration saved for %s. It applies automatically whenever this controller connects. Test it in game!" % String(cal_profile.get("name", "controller"))
+		refresh_controls()
+	else:
+		_cal_prompt()
+
+func _cal_capture_axis(axis: int, delta: float) -> void:
+	var st: Array = CAL_STEPS[cal_step]
+	var dir := 1.0 if delta > 0.0 else -1.0
+	if String(st[0]) == "axis":
+		for k in cal_profile["axes"].keys():
+			if int(cal_profile["axes"][k][0]) == axis:
+				cal_msg = "That axis was already captured for %s - push the correct stick, or SKIP." % k
+				cal_wait_release = true
+				_cal_prompt()
+				return
+		cal_profile["axes"][String(st[1])] = [axis, dir, float(cal_rest[axis])]
+	else:
+		for k in cal_profile["actions"].keys():
+			var sp: Array = cal_profile["actions"][k]
+			if String(sp[0]) == "a" and int(sp[1]) == axis and float(sp[2]) == dir:
+				cal_msg = "Already used for %s - press a different control, or SKIP." % game.action_label(k)
+				cal_wait_release = true
+				_cal_prompt()
+				return
+		cal_profile["actions"][String(st[1])] = ["a", axis, dir, float(cal_rest[axis])]
+	cal_msg = ""
+	_cal_advance()
+
+func _cal_capture_button(idx: int) -> void:
+	var st: Array = CAL_STEPS[cal_step]
+	if String(st[0]) != "action":
+		return  # stick steps only accept axis movement
+	for k in cal_profile["actions"].keys():
+		var sp: Array = cal_profile["actions"][k]
+		if String(sp[0]) == "b" and int(sp[1]) == idx:
+			cal_msg = "Already used for %s - press a different button, or SKIP." % game.action_label(k)
+			cal_wait_release = true
+			_cal_prompt()
+			return
+	cal_profile["actions"][String(st[1])] = ["b", idx]
+	cal_msg = ""
+	_cal_advance()
+
+func _cal_skip() -> void:
+	if not cal_active:
+		return
+	var st: Array = CAL_STEPS[cal_step]
+	if String(st[0]) == "axis":
+		var defs := {"move_x": [0, 1.0, 0.0], "move_y": [1, 1.0, 0.0], "look_x": [2, 1.0, 0.0], "look_y": [3, 1.0, 0.0]}
+		cal_profile["axes"][String(st[1])] = defs[String(st[1])]
+	else:
+		var code := int(game.DEFAULT_PAD_MAP[String(st[1])])
+		if code >= game.TRIGGER:
+			cal_profile["actions"][String(st[1])] = ["a", code - game.TRIGGER, 1.0, 0.0]
+		else:
+			cal_profile["actions"][String(st[1])] = ["b", code]
+	cal_msg = ""
+	_cal_advance()
+
+func _cal_cancel() -> void:
+	cal_active = false
+	cal_row.visible = false
+	cal_label.text = "Calibration cancelled - nothing saved. Defaults / previous profile still apply."
+
+func _cal_tick() -> void:
+	if not cal_active:
+		return
+	if cal_wait_release:
+		if _cal_neutral():
+			cal_wait_release = false
+			_cal_prompt()
+		return
+	var dev: int = game.pad_device_id()
+	var best_axis := -1
+	var best_delta := 0.55
+	for a in range(10):
+		var d := Input.get_joy_axis(dev, a) - float(cal_rest[a])
+		if absf(d) > best_delta:
+			best_delta = absf(d)
+			best_axis = a
+	if best_axis >= 0:
+		_cal_capture_axis(best_axis, Input.get_joy_axis(dev, best_axis) - float(cal_rest[best_axis]))
+
 var controls_list: VBoxContainer
 var value_labels := {}
 var sliders := {}
@@ -791,6 +947,15 @@ func _build() -> void:
 	var ctrl := _panel_box("controls")
 	_make_label("CONTROLS — Titanfall layout", 40, ctrl)
 	_make_label("Tap an action, then press a controller button or trigger to remap.", 19, ctrl)
+	_make_button("CALIBRATE CONTROLLER (fix weird / nonstandard pads)", ctrl).pressed.connect(func() -> void: _cal_start())
+	cal_label = _make_label("Wrong buttons / trigger moves you? Calibrate: it asks you to press each control once and saves it for this controller.", 19, ctrl)
+	cal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cal_row = HBoxContainer.new()
+	cal_row.add_theme_constant_override("separation", 16)
+	cal_row.visible = false
+	ctrl.add_child(cal_row)
+	_make_button("SKIP (use default)", cal_row).pressed.connect(func() -> void: _cal_skip())
+	_make_button("CANCEL calibration", cal_row).pressed.connect(func() -> void: _cal_cancel())
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(620, 330)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -802,7 +967,7 @@ func _build() -> void:
 	var brow := HBoxContainer.new()
 	brow.add_theme_constant_override("separation", 16)
 	ctrl.add_child(brow)
-	_make_button("Reset defaults", brow).pressed.connect(func() -> void:
+	_make_button("RESET CONTROLLER TO DEFAULTS", brow).pressed.connect(func() -> void:
 		game.reset_pad_map()
 		refresh_controls())
 	_make_button("Back", brow).pressed.connect(func() -> void: show_panel(back_target))
@@ -1048,7 +1213,7 @@ func refresh_controls() -> void:
 		var b := _style_btn(Button.new())
 		b.custom_minimum_size = Vector2(600, 54)
 		b.add_theme_font_size_override("font_size", 23)
-		b.text = "%s  —  %s" % [game.action_label(action), game.pad_button_name(int(game.pad_map[action]))]
+		b.text = "%s  —  %s" % [game.action_label(action), game.pad_action_display(action)]
 		var act: String = action
 		b.pressed.connect(func() -> void:
 			game.remap_action = act
@@ -1759,11 +1924,11 @@ func _process(delta: float) -> void:
 			_apply_menu_pose(menu_anim_t / MENU_CYCLE)
 	if visible and current_panel == "controls" and pad_debug_label and game:
 		pad_debug_label.text = game.pad_debug_text()
-	if not visible or awaiting_remap:
+	_cal_tick()
+	if not visible or awaiting_remap or cal_active:
 		return
 	# Left-stick navigation with initial delay + repeat
-	var dev: int = game.pad_device_id() if game else 0
-	var y := Input.get_joy_axis(dev, JOY_AXIS_LEFT_Y)
+	var y: float = game.pad_move_vector().y if game else 0.0
 	var dir := 0
 	if y > 0.55:
 		dir = 1
@@ -1783,6 +1948,11 @@ func _process(delta: float) -> void:
 			_move_sel(dir)
 
 func _input(event: InputEvent) -> void:
+	if cal_active:
+		if event is InputEventJoypadButton and event.pressed and not cal_wait_release:
+			_cal_capture_button(event.button_index)
+			get_viewport().set_input_as_handled()
+		return
 	if not visible:
 		return
 	if awaiting_remap:

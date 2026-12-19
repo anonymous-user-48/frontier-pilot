@@ -71,7 +71,7 @@ var _last_axis_event := "none"
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
 var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
-	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1}
+	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1}
 var state := "menu"  # menu / playing / paused
 var kills := 0
 var wave := 1
@@ -496,6 +496,12 @@ func _load_settings() -> void:
 			pad_map[k] = int(cfg.get_value("pad", k, pad_map[k]))
 		for k in settings.keys():
 			settings[k] = cfg.get_value("settings", k, settings[k])
+		# Pad map validation: old/corrupt/duplicated remaps (e.g. axis
+		# capture binding a stick axis to an action, or two actions on one
+		# code leaving no shoot button) reset to sane defaults.
+		if not _pad_map_valid():
+			pad_map = DEFAULT_PAD_MAP.duplicate()
+		settings["pad_map_v"] = 1
 		# Weapon index migration v1: Triad (12) and EPG-1 (17) removed,
 		# later weapons shifted down. Old saves pointing at removed guns
 		# fall back to AR / Pistol; shifted picks keep the same gun.
@@ -545,7 +551,68 @@ func save_settings() -> void:
 
 func reset_pad_map() -> void:
 	pad_map = DEFAULT_PAD_MAP.duplicate()
+	# Also drop any calibrated profile for the connected pad, so
+	# RESET CONTROLLER TO DEFAULTS truly returns to standard mapping.
+	var profiles: Dictionary = settings.get("pad_profiles", {})
+	var pads := Input.get_connected_joypads()
+	if not pads.is_empty():
+		profiles.erase(Input.get_joy_guid(pads[0]))
+		profiles.erase("name:" + Input.get_joy_name(pads[0]))
+	settings["pad_profiles"] = profiles
 	_save_all()
+
+func _pad_map_valid() -> bool:
+	var seen := {}
+	for action in DEFAULT_PAD_MAP.keys():
+		if not pad_map.has(action):
+			return false
+		var code := int(pad_map[action])
+		var ok := (code >= 0 and code <= 31) or (code >= TRIGGER + 4 and code <= TRIGGER + 9)
+		if not ok or seen.has(code):
+			return false
+		seen[code] = action
+	return true
+
+# --- Calibrated per-device profiles (nonstandard pads, e.g. Raptor 8) ---
+# profile = {"name": String,
+#   "axes": {move_x/move_y/look_x/look_y: [axis, sign, rest]},
+#   "actions": {action: ["b", button] or ["a", axis, dir, rest]}}
+func active_pad_profile() -> Dictionary:
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return {}
+	var profiles: Dictionary = settings.get("pad_profiles", {})
+	var dev := pad_device_id()
+	if profiles.has(Input.get_joy_guid(dev)):
+		return profiles[Input.get_joy_guid(dev)]
+	if profiles.has("name:" + Input.get_joy_name(dev)):
+		return profiles["name:" + Input.get_joy_name(dev)]
+	return {}
+
+func save_pad_profile(profile: Dictionary) -> void:
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return
+	var dev := pad_device_id()
+	var profiles: Dictionary = settings.get("pad_profiles", {})
+	profiles[Input.get_joy_guid(dev)] = profile
+	profiles["name:" + Input.get_joy_name(dev)] = profile
+	settings["pad_profiles"] = profiles
+	_save_all()
+
+func _profile_axis_value(spec: Array) -> float:
+	var raw := Input.get_joy_axis(pad_device_id(), int(spec[0]))
+	return clampf(float(spec[1]) * (raw - float(spec[2])), -1.0, 1.0)
+
+func pad_action_display(action: String) -> String:
+	var prof := active_pad_profile()
+	var acts: Dictionary = prof.get("actions", {})
+	if acts.has(action):
+		var spec: Array = acts[action]
+		if String(spec[0]) == "b":
+			return "Button %d (calibrated)" % int(spec[1])
+		return "Axis %d %s (calibrated)" % [int(spec[1]), "+" if float(spec[2]) > 0.0 else "-"]
+	return pad_button_name(int(pad_map.get(action, 0)))
 
 func pad_device_id() -> int:
 	var pads := Input.get_connected_joypads()
@@ -739,6 +806,7 @@ func pad_debug_text() -> String:
 		str(Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)),
 		str(Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)),
 		Input.mouse_mode])
+	lines.append("Calibrated profile: %s" % ("YES (" + String(active_pad_profile().get("name", "?")) + ")" if not active_pad_profile().is_empty() else "none - defaults"))
 	lines.append("Pad mode (touch FIRE/ADS ignored): %s" % str(pad_mode()))
 	lines.append("Last button event: %s" % _last_btn_event)
 	lines.append("Last trigger axis event: %s" % _last_axis_event)
@@ -779,6 +847,15 @@ func clear_input_state() -> void:
 		player_node.interact_hold = 0.0
 
 func pad_pressed(action: String) -> bool:
+	var prof := active_pad_profile()
+	var acts: Dictionary = prof.get("actions", {})
+	if acts.has(action):
+		var spec: Array = acts[action]
+		if String(spec[0]) == "b":
+			return Input.is_joy_button_pressed(pad_device_id(), int(spec[1])) \
+				or bool(_btn_event_state.get(int(spec[1]), false))
+		var raw := Input.get_joy_axis(pad_device_id(), int(spec[1]))
+		return float(spec[2]) * (raw - float(spec[3])) > 0.5
 	if not pad_map.has(action):
 		return false
 	var code: int = int(pad_map[action])
@@ -840,6 +917,10 @@ func _curve(v: Vector2, deadzone: float, exponent: float, outer := 1.0) -> Vecto
 	return v.normalized() * pow(scaled, exponent)
 
 func pad_move_vector() -> Vector2:
+	var axes: Dictionary = active_pad_profile().get("axes", {})
+	if axes.has("move_x") and axes.has("move_y"):
+		return _curve(Vector2(_profile_axis_value(axes["move_x"]),
+			_profile_axis_value(axes["move_y"])), 0.12, 1.15, 0.92)
 	return _curve(Vector2(Input.get_joy_axis(pad_device_id(), JOY_AXIS_LEFT_X),
 		Input.get_joy_axis(pad_device_id(), JOY_AXIS_LEFT_Y)), 0.12, 1.15, 0.92)
 
@@ -847,8 +928,21 @@ func pad_look_vector() -> Vector2:
 	var dz := clampf(float(settings.get("alc_deadzone", 0.08)), 0.0, 0.2)
 	var outer := clampf(float(settings.get("alc_outer", 0.95)), 0.85, 1.0)
 	var exp: float = [1.0, 1.6, 2.2][clampi(int(settings.get("alc_curve", 1)), 0, 2)]
+	var axes: Dictionary = active_pad_profile().get("axes", {})
+	if axes.has("look_x") and axes.has("look_y"):
+		return _curve(Vector2(_profile_axis_value(axes["look_x"]),
+			_profile_axis_value(axes["look_y"])), dz, exp, outer)
 	return _curve(Vector2(Input.get_joy_axis(pad_device_id(), JOY_AXIS_RIGHT_X),
 		Input.get_joy_axis(pad_device_id(), JOY_AXIS_RIGHT_Y)), dz, exp, outer)
+
+func _assign_pad_code(action: String, code: int) -> void:
+	# Swap instead of duplicate: the action that held this code gets the
+	# old code, so no action (e.g. fire) is ever left unbound/duplicated.
+	var old := int(pad_map.get(action, code))
+	for other in pad_map.keys():
+		if other != action and int(pad_map[other]) == code:
+			pad_map[other] = old
+	pad_map[action] = code
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton:
@@ -872,14 +966,17 @@ func _input(event: InputEvent) -> void:
 		if not remap_armed:
 			return
 		if event is InputEventJoypadButton and event.pressed:
-			pad_map[remap_action] = event.button_index
+			_assign_pad_code(remap_action, event.button_index)
 			remap_action = ""
 			remap_armed = false
 			_save_all()
 			get_tree().call_group("hud", "refresh_settings")
 			return
-		if event is InputEventJoypadMotion and absf(event.axis_value) > 0.6:
-			pad_map[remap_action] = TRIGGER + event.axis
+		if event is InputEventJoypadMotion and absf(event.axis_value) > 0.6 \
+				and event.axis >= JOY_AXIS_TRIGGER_LEFT:
+			# Stick axes 0-3 can never bind to a button action (that is
+			# how a trigger-as-stick-axis pad steals movement/fire).
+			_assign_pad_code(remap_action, TRIGGER + event.axis)
 			remap_action = ""
 			remap_armed = false
 			_save_all()
