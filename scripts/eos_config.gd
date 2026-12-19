@@ -19,7 +19,7 @@ extends RefCounted
 ## server / trusted-server client here.
 
 const PRODUCT_NAME := "Frontier Pilot"
-const PRODUCT_VERSION := "0.1.17"
+const PRODUCT_VERSION := "0.1.18"
 
 const PRODUCT_ID := "168ab2253e4c422cb10ff13d46f3db0e"
 const SANDBOX_ID := "774ea595a69140dc91ede658b2ab2e9f"
@@ -49,6 +49,13 @@ const SOCKET_NAME := "FrontierPilot"
 # message instead of failing.
 const GAUNTLET_LEADERBOARD_ID := "GAUNTLET_BEST_TIME"
 const GAUNTLET_STAT_NAME := "GAUNTLET_TIME_MS"
+# Gauntlet RAW time (clock only, no +2s target penalties): stat
+# GAUNTLET_RAW_TIME_MS (aggregation MIN) + leaderboard
+# GAUNTLET_RAW_BEST_TIME (MIN, ascending, never expire). Create in
+# portal like the final-time pair (EOS_NOTES.md); until then the
+# raw section shows local raw PB + these names.
+const GAUNTLET_RAW_LEADERBOARD_ID := "GAUNTLET_RAW_BEST_TIME"
+const GAUNTLET_RAW_STAT_NAME := "GAUNTLET_RAW_TIME_MS"
 
 # Pilot XP global leaderboard (Epic Developer Portal definitions,
 # see eos-test/EOS_NOTES.md "Pilot XP leaderboard setup"):

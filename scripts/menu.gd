@@ -4,7 +4,7 @@ extends CanvasLayer
 
 const Icons = preload("res://scripts/icons.gd")
 const PilotRigid = preload("res://scripts/pilot_rigid.gd")
-const DISCORD_URL := "https://discord.gg/TXT9BCPpb"
+const DISCORD_URL := "https://discord.gg/F5UKEbcB7c"
 var game: Node
 var root: Control
 var panels := {}
@@ -208,6 +208,9 @@ var burn_status_msg := ""
 var burn_pending_msg := ""
 var burn_pickers: Array = []
 var profile_player_lb_label: Label
+var lb_xp_label: Label
+var lb_gauntlet_final_label: Label
+var lb_gauntlet_raw_label: Label
 var profile_ach_label: Label
 var profile_account_label: Label
 var profile_code_edit: LineEdit
@@ -624,6 +627,154 @@ func _keep_sel_focus() -> void:
 		sel = clampi(s, 0, focusables.size() - 1)
 		_apply_selection()
 
+
+# --- Titanfall-style burn card visuals (researched 2026-12-19) ---
+# TF1 cards are physical cards: icon top-left (yellow box = Rare),
+# credit value top-right, name + effect text, three slotted cards
+# shown large, deck as a grid of cards. We mirror that layout with
+# our own art: dark charcoal card, orange/cyan category stripe,
+# weapon/item silhouettes where we have them, glyph icon otherwise.
+const BURN_CAT_COLORS := {
+	"stealth": Color(0.35, 0.9, 1.0), "intel": Color(0.45, 0.85, 0.55),
+	"ai": Color(0.85, 0.45, 0.95), "ordnance": Color(0.95, 0.45, 0.2),
+	"respawn": Color(0.95, 0.75, 0.3), "economy": Color(0.55, 0.9, 0.45),
+	"special": Color(0.95, 0.55, 0.15), "wild": Color(1.0, 0.4, 0.65),
+	"amped": Color(0.95, 0.55, 0.15), "tactical": Color(0.35, 0.75, 0.95)}
+const BURN_GLYPHS := {
+	"stealth": "◐", "intel": "◎", "ai": "♟", "ordnance": "✸",
+	"respawn": "↻", "economy": "⬢", "special": "★", "wild": "?",
+	"amped": "▲", "tactical": "⬣"}
+const BURN_WEAPON_ICON := {
+	"amped_ar": 0, "amped_smg": 1, "amped_gl": 2, "amped_pistol": 3,
+	"amped_lmg": 4, "amped_revolver": 5, "amped_shotgun": 6,
+	"amped_sniper": 8, "amped_thunder": 9, "amped_burst": 10,
+	"amped_ak": 11, "amped_hp_revolver": 12, "amped_rpg": 13,
+	"amped_auto_gl": 14, "amped_dmr": 15}
+const BURN_ITEM_ICON := {
+	"active_camo": "cloak", "ghost_squad": "cloak",
+	"smuggled_stimulant": "stim", "adrenaline": "stim",
+	"bottomless_frags": "frag", "amped_smoke": "smoke",
+	"atlas_hmg": "hmg", "ogre_shield": "shield",
+	"stryder_smart": "smart", "amped_smart": "smart",
+	"amped_shield": "shield", "prosthetic_legs": "slide_boost",
+	"turbo_engine": "booster_pack"}
+
+func _burn_card_style(rare: bool, cat: String, selected := false, dim := false) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.07, 0.08, 0.10, 0.97) if not dim else Color(0.05, 0.06, 0.07, 0.85)
+	st.border_color = Color(1.0, 0.85, 0.25) if rare else BURN_CAT_COLORS.get(cat, Color(0.7, 0.75, 0.8))
+	if selected:
+		st.border_color = Color(1, 1, 1)
+	st.set_border_width_all(3 if (rare or selected) else 2)
+	st.border_width_top = 10  # category/rarity stripe across the top, TF-style
+	st.set_corner_radius_all(4)
+	st.content_margin_left = 12
+	st.content_margin_right = 12
+	st.content_margin_top = 8
+	st.content_margin_bottom = 10
+	return st
+
+# One physical-looking burn card as a Button (tap = caller's action).
+# compact = spawn picker size; full = slots/deck size with desc.
+func _make_burn_card(parent: Container, id: String, count: int, compact := false, selected := false) -> Button:
+	var card := _burn_card(id)
+	var rare := _burn_rare(id)
+	var cat := String(card.get("cat", "other"))
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(0, 138) if compact else Vector2(262, 236)
+	b.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	b.clip_contents = true
+	var normal := _burn_card_style(rare, cat, selected, id == "" or count <= 0)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.16, 0.20, 0.98)
+	var focus := normal.duplicate() as StyleBoxFlat
+	focus.bg_color = Color(0.30, 0.20, 0.08, 0.98)
+	focus.border_color = Color(1, 1, 1)
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", focus)
+	b.add_theme_stylebox_override("focus", focus)
+	b.add_theme_stylebox_override("disabled", _burn_card_style(rare, cat, false, true))
+	parent.add_child(b)
+	var v := VBoxContainer.new()
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
+	v.offset_left = 12
+	v.offset_right = -12
+	v.offset_top = 14
+	v.offset_bottom = -8
+	v.add_theme_constant_override("separation", 3)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(v)
+	# Top row: icon (yellow box = Rare, like TF1) + credit value right
+	var top := HBoxContainer.new()
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(top)
+	var icon_box := PanelContainer.new()
+	var ib := StyleBoxFlat.new()
+	ib.bg_color = Color(1.0, 0.85, 0.25) if rare else Color(0.16, 0.19, 0.24)
+	ib.set_corner_radius_all(3)
+	ib.content_margin_left = 6
+	ib.content_margin_right = 6
+	ib.content_margin_top = 1
+	ib.content_margin_bottom = 1
+	icon_box.add_theme_stylebox_override("panel", ib)
+	icon_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(icon_box)
+	var glyph := Label.new()
+	glyph.text = String(BURN_GLYPHS.get(cat, "◆"))
+	glyph.add_theme_font_size_override("font_size", 20)
+	glyph.add_theme_color_override("font_color", Color(0.08, 0.08, 0.08) if rare else BURN_CAT_COLORS.get(cat, Color.WHITE))
+	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon_box.add_child(glyph)
+	var cat_l := Label.new()
+	cat_l.text = "  " + cat.replace("_", " ").to_upper() + ("  ★ RARE" if rare else "")
+	cat_l.add_theme_font_size_override("font_size", 14)
+	cat_l.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25) if rare else Color(0.62, 0.68, 0.74))
+	cat_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(cat_l)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(spacer)
+	var val := Label.new()
+	val.text = "%d cr" % (200 if rare else 50) if id != "" else ""
+	val.add_theme_font_size_override("font_size", 15)
+	val.add_theme_color_override("font_color", Color(0.85, 0.88, 0.92))
+	val.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(val)
+	# Art strip: weapon/item silhouette when we have one
+	if BURN_WEAPON_ICON.has(id) or BURN_ITEM_ICON.has(id):
+		var art := TextureRect.new()
+		art.texture = Icons.weapon_texture(int(BURN_WEAPON_ICON[id])) if BURN_WEAPON_ICON.has(id) else Icons.item_texture(String(BURN_ITEM_ICON[id]))
+		art.custom_minimum_size = Vector2(0, 40 if compact else 54)
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(art)
+	var name_l := Label.new()
+	name_l.text = _burn_name(id).to_upper() if id != "" else "— EMPTY SLOT —"
+	name_l.add_theme_font_size_override("font_size", 19 if compact else 21)
+	name_l.add_theme_color_override("font_color", Color(1.0, 0.88, 0.35) if rare else Color(0.96, 0.97, 0.98))
+	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(name_l)
+	if not compact:
+		var desc_l := Label.new()
+		desc_l.text = String(card.get("desc", ""))
+		desc_l.add_theme_font_size_override("font_size", 15)
+		desc_l.add_theme_color_override("font_color", Color(0.72, 0.77, 0.83))
+		desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_l.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		desc_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(desc_l)
+	var foot := Label.new()
+	foot.text = ("x%d in deck" % count if id != "" else "tap a deck card to slot it") + "   ·   BURN CARD"
+	foot.add_theme_font_size_override("font_size", 13)
+	foot.add_theme_color_override("font_color", BURN_CAT_COLORS.get(cat, Color(0.6, 0.65, 0.7)))
+	foot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(foot)
+	return b
+
 # Spawn picker row, shared by PLAY (first spawn) and the death
 # loadout screen. Tapping a card sets the pending burn for the
 # next spawn via main.gd; NO CARD clears it.
@@ -653,24 +804,21 @@ func _refresh_burn_pickers() -> void:
 			label.text = "SELECT A BURN CARD — pick 1 of 3 for this life"
 			for cid in choice_ids:
 				var id := String(cid)
-				var b := _burn_btn(_burn_name(id), row)
+				var b := _make_burn_card(row, id, _burn_count(id), true)
 				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				b.disabled = burned >= 3
-				if _burn_rare(id):
-					b.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
 				b.pressed.connect(func() -> void: _burn_pick_choice(id))
 		else:
 			label.text = "BURN A CARD  (%d/3 used this match)%s" % [burned, ("  ·  " + burn_pending_msg) if burn_pending_msg != "" else ""]
 			for sid_v in _burn_slots():
 				var sid := String(sid_v)
 				var cnt := _burn_count(sid) if sid != "" else 0
-				var b := _burn_btn(("%s  x%d" % [_burn_name(sid), cnt]) if sid != "" else "— EMPTY SLOT —", row)
+				var b := _make_burn_card(row, sid, cnt, true)
 				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				b.disabled = sid == "" or cnt <= 0 or burned >= 3
-				if sid != "" and _burn_rare(sid):
-					b.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
 				b.pressed.connect(func() -> void: _burn_pick(sid))
-		var nb := _burn_btn("NO CARD", row)
+		var nb := _burn_btn("NO CARD\n(spawn without\na burn card)", row)
+		nb.custom_minimum_size = Vector2(0, 138)
 		nb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		nb.pressed.connect(func() -> void: _burn_pick_none())
 
@@ -715,7 +863,7 @@ func _burn_assign(id: String) -> void:
 	_keep_sel_focus()
 
 func _burn_sell(id: String) -> void:
-	var price := 400 if _burn_rare(id) else 100
+	var price := 200 if _burn_rare(id) else 50
 	var ok := false
 	if game and game.has_method("burn_sell"):
 		ok = bool(game.call("burn_sell", id))
@@ -747,22 +895,23 @@ func _burn_buy(kind: String) -> void:
 	refresh_burncards()
 	_keep_sel_focus()
 
-func _burn_deck_row(id: String, card: Dictionary) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	burn_deck_box.add_child(row)
+func _burn_deck_row(id: String, card: Dictionary, grid: Container = null) -> void:
+	var parent: Container = grid if grid != null else burn_deck_box
+	var cell := VBoxContainer.new()
+	cell.add_theme_constant_override("separation", 6)
+	parent.add_child(cell)
 	var rare := bool(card.get("rare", false)) if not card.is_empty() else _burn_rare(id)
-	var desc := String(card.get("desc", ""))
-	var l := _make_label("%s  x%d%s%s" % [_burn_name(id), _burn_count(id), "  ★ RARE" if rare else "", ("\n" + desc) if desc != "" else ""], 19, row)
-	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	l.custom_minimum_size = Vector2(0, 56)
-	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	if rare:
-		l.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
-	var slot_b := _burn_btn("SLOT %d" % (burn_sel_slot + 1), row, 110)
+	var b := _make_burn_card(cell, id, _burn_count(id))
+	b.tooltip_text = "Tap to put in Slot %d" % (burn_sel_slot + 1)
+	b.pressed.connect(func() -> void: _burn_assign(id))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	cell.add_child(row)
+	var slot_b := _burn_btn("SLOT %d" % (burn_sel_slot + 1), row, 120)
+	slot_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slot_b.pressed.connect(func() -> void: _burn_assign(id))
 	var sell_b := _burn_btn("SELL %d" % (200 if rare else 50), row, 120)
+	sell_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sell_b.pressed.connect(func() -> void: _burn_sell(id))
 
 func refresh_burncards() -> void:
@@ -778,13 +927,16 @@ func refresh_burncards() -> void:
 	var slots := _burn_slots()
 	for i in 3:
 		var sid := String(slots[i])
-		var b := _burn_btn("SLOT %d\n%s%s" % [i + 1, "▸ " if burn_sel_slot == i else "", _burn_name(sid) + (("  x%d" % _burn_count(sid)) if sid != "" else "")], burn_slots_box)
-		b.custom_minimum_size = Vector2(0, 72)
+		var cell := VBoxContainer.new()
+		cell.add_theme_constant_override("separation", 4)
+		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		burn_slots_box.add_child(cell)
+		var slot_l := _make_label("%sSLOT %d" % ["▸ " if burn_sel_slot == i else "", i + 1], 18, cell)
+		slot_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		slot_l.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18) if burn_sel_slot == i else Color(0.62, 0.68, 0.74))
+		var b := _make_burn_card(cell, sid, _burn_count(sid) if sid != "" else 0, false, burn_sel_slot == i)
+		b.custom_minimum_size = Vector2(0, 236)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		if burn_sel_slot == i:
-			b.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
-		elif sid != "" and _burn_rare(sid):
-			b.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
 		var idx := i
 		b.pressed.connect(func() -> void:
 			burn_sel_slot = idx
@@ -822,8 +974,12 @@ func refresh_burncards() -> void:
 					unowned += 1
 		var h := _make_label(String(cat).replace("_", " ").to_upper(), 22, burn_deck_box)
 		h.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
+		var grid := HFlowContainer.new()
+		grid.add_theme_constant_override("h_separation", 14)
+		grid.add_theme_constant_override("v_separation", 14)
+		burn_deck_box.add_child(grid)
 		for c in owned_rows:
-			_burn_deck_row(String(c.get("id", "")), c)
+			_burn_deck_row(String(c.get("id", "")), c, grid)
 		if owned_rows.is_empty():
 			var none_l := _make_label("  none owned yet", 17, burn_deck_box)
 			none_l.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
@@ -905,7 +1061,7 @@ func _build() -> void:
 	_make_menu_item("LOADOUT", left).pressed.connect(func() -> void: back_target = "main"; show_panel("loadout"))
 	_make_menu_item("BURN CARDS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("burncards"))
 	_make_menu_item("PROFILE", left).pressed.connect(func() -> void: back_target = "main"; show_panel("profile"))
-	_make_menu_item("DISCORD", left).pressed.connect(func() -> void: _open_discord())
+	_make_menu_item("LEADERBOARDS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("leaderboards"))
 	_make_menu_item("SETTINGS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("settings"))
 	_make_menu_item("CONTROLS", left).pressed.connect(func() -> void: back_target = "main"; show_panel("controls"))
 	gauntlet_btn = _make_menu_item("GAUNTLET (time trial)", left)
@@ -957,6 +1113,20 @@ func _build() -> void:
 	ver.offset_right = -40
 	ver.offset_bottom = -14
 	main_root.add_child(ver)
+	# Discord community icon, top-right corner (no menu tab).
+	var discord_icon := TextureButton.new()
+	discord_icon.texture_normal = Icons.discord_texture()
+	discord_icon.custom_minimum_size = Vector2(76, 76)
+	discord_icon.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+	discord_icon.tooltip_text = "Join our Discord"
+	discord_icon.anchor_left = 1.0
+	discord_icon.anchor_right = 1.0
+	discord_icon.offset_left = -108
+	discord_icon.offset_top = 28
+	discord_icon.offset_right = -32
+	discord_icon.offset_bottom = 104
+	discord_icon.pressed.connect(func() -> void: _open_discord())
+	main_root.add_child(discord_icon)
 
 	# ---- Play submenu: choose map / gamemode / enemy difficulty.
 	# The selected map itself is the background: menu_bg goes
@@ -1177,6 +1347,24 @@ func _build() -> void:
 	var bc_back := _make_button("Back", bcv)
 	bc_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	bc_back.pressed.connect(func() -> void: show_panel(back_target))
+
+	# ---- Leaderboards: pilot XP + Gauntlet final/raw sections,
+	# player names on every row (EOS display names). ----
+	var lbv := _panel_box("leaderboards", true, true)
+	_make_label("LEADERBOARDS", 44, lbv)
+	_desc(lbv, "Global boards from Epic Online Services. Gauntlet FINAL time includes the +2s per missed target; RAW time is the clock only. Your pilot name (Profile) is what other players see.")
+	lb_xp_label = _make_label("PILOT XP\nLoading…", 21, lbv)
+	lb_xp_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lb_gauntlet_final_label = _make_label("GAUNTLET — FINAL TIME (with penalties)\nLoading…", 21, lbv)
+	lb_gauntlet_final_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lb_gauntlet_raw_label = _make_label("GAUNTLET — RAW TIME (clock only)\nLoading…", 21, lbv)
+	lb_gauntlet_raw_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var lb_refresh := _make_button("REFRESH", lbv)
+	lb_refresh.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	lb_refresh.pressed.connect(func() -> void: _refresh_leaderboards())
+	var lb_back := _make_button("Back", lbv)
+	lb_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	lb_back.pressed.connect(func() -> void: show_panel(back_target))
 
 	# ---- Multiplayer: EOS online lobbies + LAN/IP fallback ----
 	var mpv := _panel_box("multiplayer", true)
@@ -1896,6 +2084,30 @@ func _refresh_gauntlet_btn() -> void:
 	var best := float(game.settings.get("gauntlet_best_v3", 0.0))
 	gauntlet_btn.text = "GAUNTLET (time trial)" + ("   PB %.2fs" % best if best > 0.0 else "")
 
+
+func _refresh_leaderboards() -> void:
+	if lb_xp_label == null or game == null:
+		return
+	var cached_xp := _gstr("player_lb_text")
+	lb_xp_label.text = cached_xp if cached_xp != "" else "PILOT XP\nLoading…"
+	var cached_final := String(game.settings.get("gauntlet_lb_cache", ""))
+	lb_gauntlet_final_label.text = cached_final if cached_final != "" else "GAUNTLET — FINAL TIME (with penalties)\nLoading…"
+	var cached_raw := String(game.settings.get("gauntlet_raw_lb_cache", ""))
+	lb_gauntlet_raw_label.text = cached_raw if cached_raw != "" else "GAUNTLET — RAW TIME (clock only)\nLoading…"
+	_leaderboards_async()
+
+func _leaderboards_async() -> void:
+	var xp_txt: String = await game.fetch_player_leaderboard(false)
+	if is_inside_tree() and lb_xp_label and xp_txt != "":
+		lb_xp_label.text = xp_txt
+	var final_txt: String = await game.fetch_gauntlet_leaderboard()
+	if is_inside_tree() and lb_gauntlet_final_label and final_txt != "":
+		lb_gauntlet_final_label.text = final_txt
+	if game.has_method("fetch_gauntlet_raw_leaderboard"):
+		var raw_txt: String = await game.fetch_gauntlet_raw_leaderboard()
+		if is_inside_tree() and lb_gauntlet_raw_label and raw_txt != "":
+			lb_gauntlet_raw_label.text = raw_txt
+
 func _profile_leaderboard_async() -> void:
 	var txt: String = await game.fetch_gauntlet_leaderboard()
 	if is_inside_tree() and profile_gauntlet_label:
@@ -2251,6 +2463,8 @@ func show_panel(name: String) -> void:
 		_refresh_profile()
 	if name == "burncards":
 		refresh_burncards()
+	if name == "leaderboards":
+		_refresh_leaderboards()
 	if name == "lobby":
 		refresh_lobby()
 	if name == "multiplayer":
@@ -2266,7 +2480,7 @@ func show_panel(name: String) -> void:
 		mp_nearby_updated()
 		mp_joining_changed(bool(game.mp_is_joining()))
 	_refresh_focusables()
-	if name in ["settings", "burncards"]:  # open at top, title visible (focus-follow would scroll past it)
+	if name in ["settings", "burncards", "leaderboards"]:  # open at top, title visible (focus-follow would scroll past it)
 		for sc in panels[name].find_children("*", "ScrollContainer", true, false):
 			(sc as ScrollContainer).set_deferred("scroll_vertical", 0)
 			break

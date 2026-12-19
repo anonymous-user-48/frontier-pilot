@@ -40,6 +40,33 @@ static func item_texture(kind: String) -> ImageTexture:
 	_cache[key] = tex
 	return tex
 
+
+# Discord community icon (top-right main menu): blurple rounded
+# square with a white controller-face mark, drawn procedurally.
+static func discord_texture() -> ImageTexture:
+	if _cache.has("discord"):
+		return _cache["discord"]
+	var s := 2.0
+	var img := Image.create(256, 256, false, Image.FORMAT_RGBA8)
+	img.fill(CLEAR)
+	var blurple := Color(0.345, 0.396, 0.949, 1.0)
+	# rounded square
+	_rect(img, 28, 14, 72, 100, blurple, s)
+	_rect(img, 14, 28, 100, 72, blurple, s)
+	for c in [Vector2(28, 28), Vector2(100, 28), Vector2(28, 100), Vector2(100, 100)]:
+		_ellipse(img, c, 14, 14, blurple, s)
+	# white face: wide rounded blob with ear bumps
+	_ellipse(img, Vector2(64, 66), 34, 26, Color.WHITE, s)
+	_poly(img, [Vector2(34, 52), Vector2(42, 38), Vector2(56, 46), Vector2(72, 46), Vector2(86, 38), Vector2(94, 52), Vector2(90, 84), Vector2(76, 94), Vector2(52, 94), Vector2(38, 84)], Color.WHITE, s)
+	# eyes + mouth cut-outs in blurple
+	_ellipse(img, Vector2(52, 66), 5, 8, blurple, s)
+	_ellipse(img, Vector2(76, 66), 5, 8, blurple, s)
+	_arc(img, Vector2(64, 74), 13.0, 0.25 * PI, 0.75 * PI, 4.0, blurple, s)
+	img.resize(128, 128, Image.INTERPOLATE_BILINEAR)
+	var tex := ImageTexture.create_from_image(img)
+	_cache["discord"] = tex
+	return tex
+
 # ---------- drawing primitives (design coords, scaled by s) ----------
 
 static func _poly(img: Image, pts: Array, col: Color, s: float) -> void:

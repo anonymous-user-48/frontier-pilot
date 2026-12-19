@@ -400,6 +400,12 @@ func _make_code() -> String:
 # first (every finish is ingested; MIN aggregation keeps the best,
 # which also restores a PB after a reinstall).
 func gauntlet_leaderboard(pilot_name: String, submit_ms: int = 0) -> Dictionary:
+	return await _gauntlet_board(pilot_name, submit_ms, EosConfig.GAUNTLET_STAT_NAME, EosConfig.GAUNTLET_LEADERBOARD_ID)
+
+func gauntlet_raw_leaderboard(pilot_name: String, submit_ms: int = 0) -> Dictionary:
+	return await _gauntlet_board(pilot_name, submit_ms, EosConfig.GAUNTLET_RAW_STAT_NAME, EosConfig.GAUNTLET_RAW_LEADERBOARD_ID)
+
+func _gauntlet_board(pilot_name: String, submit_ms: int, stat_name: String, leaderboard_id: String) -> Dictionary:
 	var out := {"state": "error", "entries": [], "my_rank": 0,
 		"my_score_ms": 0, "message": ""}
 	if not is_configured():
@@ -414,19 +420,19 @@ func gauntlet_leaderboard(pilot_name: String, submit_ms: int = 0) -> Dictionary:
 	var definitions := await HLeaderboards.get_leaderboard_definitions_async()
 	var found := false
 	for d in definitions:
-		if d.leaderboard_id == EosConfig.GAUNTLET_LEADERBOARD_ID:
+		if d.leaderboard_id == leaderboard_id:
 			found = true
 	if not found:
 		out.state = "not_set_up"
-		out.message = "Global leaderboard not set up yet — create stat %s (MIN) + leaderboard %s in the Epic Developer Portal. Your personal best is saved on this device." % [EosConfig.GAUNTLET_STAT_NAME, EosConfig.GAUNTLET_LEADERBOARD_ID]
+		out.message = "Global leaderboard not set up yet — create stat %s (MIN) + leaderboard %s in the Epic Developer Portal. Your personal best is saved on this device." % [stat_name, leaderboard_id]
 		return out
 	if submit_ms > 0:
-		var ok := await HStats.ingest_stat_async(EosConfig.GAUNTLET_STAT_NAME, submit_ms)
+		var ok := await HStats.ingest_stat_async(stat_name, submit_ms)
 		if not ok:
 			out.state = "error"
 			out.message = "Could not submit your time to Epic (%s). Personal best saved on this device." % EOS.result_str(HStats.last_result)
 			return out
-	var records := await HLeaderboards.get_leaderboard_records_async(EosConfig.GAUNTLET_LEADERBOARD_ID, 25)
+	var records := await HLeaderboards.get_leaderboard_records_async(leaderboard_id, 25)
 	if HLeaderboards.last_result != EOS.Result.Success:
 		out.state = "error"
 		out.message = "Global leaderboard unavailable (%s). Personal best saved on this device." % EOS.result_str(HLeaderboards.last_result)
@@ -435,7 +441,7 @@ func gauntlet_leaderboard(pilot_name: String, submit_ms: int = 0) -> Dictionary:
 	for r in records:
 		var is_me: bool = r.product_user_id == HAuth.product_user_id
 		entries.append({"rank": r.rank, "score_ms": r.score,
-			"name": r.display_name if r.display_name != "" else "Pilot",
+			"name": r.display_name if r.display_name != "" else (pilot_name if is_me else "Pilot"),
 			"is_me": is_me})
 		if is_me:
 			out.my_rank = r.rank
@@ -444,7 +450,7 @@ func gauntlet_leaderboard(pilot_name: String, submit_ms: int = 0) -> Dictionary:
 	if int(out.my_rank) == 0:
 		# Outside the returned ranks (or score not recalculated yet):
 		# still show own score if EOS has one.
-		var mine := await HLeaderboards.get_user_rank_async(EosConfig.GAUNTLET_LEADERBOARD_ID)
+		var mine := await HLeaderboards.get_user_rank_async(leaderboard_id)
 		if mine != null:
 			out.my_rank = mine.rank
 			out.my_score_ms = mine.score
@@ -499,7 +505,7 @@ func player_leaderboard(pilot_name: String, submit_xp: int = 0) -> Dictionary:
 	for r in records:
 		var is_me: bool = r.product_user_id == HAuth.product_user_id
 		entries.append({"rank": r.rank, "score": r.score,
-			"name": r.display_name if r.display_name != "" else "Pilot",
+			"name": r.display_name if r.display_name != "" else (pilot_name if is_me else "Pilot"),
 			"is_me": is_me})
 		if is_me:
 			out.my_rank = r.rank
