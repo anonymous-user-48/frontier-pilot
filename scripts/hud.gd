@@ -1094,8 +1094,10 @@ func set_hud_state(d: Dictionary) -> void:
 		passive_card["icon"].texture = Icons.item_texture(pk)
 		passive_card["title"].text = str(ITEM_TITLES.get(pk, pk.to_upper()))
 		passive_card["status"].text = str(d.get("passive_status", "PASSIVE"))
-		passive_card["panel"].add_theme_stylebox_override("panel", _card_style(false, true))
-		passive_card["status"].add_theme_color_override("font_color", Color(0.35, 0.9, 1.0))
+		var passive_ready: bool = bool(d.get("passive_ready", true))
+		passive_card["panel"].add_theme_stylebox_override("panel", _card_style(false, passive_ready))
+		passive_card["icon"].modulate = Color(1, 1, 1, 1) if passive_ready else Color(0.55, 0.58, 0.64, 0.85)
+		passive_card["status"].add_theme_color_override("font_color", Color(0.35, 0.9, 1.0) if passive_ready else Color(0.75, 0.78, 0.84))
 		passive_card["title"].add_theme_color_override("font_color", Color(0.82, 0.85, 0.9))
 	_hp_frac = clampf(float(d.get("hp", 100)) / 100.0, 0.0, 1.0)
 	hp_label.text = "HP %d  W%d" % [int(d.get("hp", 100)), int(d.get("wave", 1))]

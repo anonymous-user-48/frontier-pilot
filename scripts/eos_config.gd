@@ -19,12 +19,12 @@ extends RefCounted
 ## server / trusted-server client here.
 
 const PRODUCT_NAME := "Frontier Pilot"
-const PRODUCT_VERSION := "0.1.10"
+const PRODUCT_VERSION := "0.1.11"
 
 const PRODUCT_ID := "168ab2253e4c422cb10ff13d46f3db0e"
 const SANDBOX_ID := "774ea595a69140dc91ede658b2ab2e9f"
 const DEPLOYMENT_ID := "adb360bef66f48afa198fb747e2dba5a"
-const CLIENT_ID := "xyza7891F9KrUeFm9JuTvibUOKjB9omd"
+const CLIENT_ID := "xyza7891vfEQqiVTMdpl68uQr8azBsAg"
 const CLIENT_SECRET := "PASTE_CLIENT_SECRET_HERE"
 
 # We pick this ourselves (64 hex chars). EOS encrypts cloud saves
@@ -36,7 +36,7 @@ const ENCRYPTION_KEY := "a72d10ca5b068e8272ba3722d06ab03c567a25bce0d075bd7a62eca
 # build has a different value cannot join each other's lobbies.
 # Bump it whenever the multiplayer protocol (RPCs) changes.
 const GAME_ID := "frontier-pilot"
-const GAME_VERSION := "fp-eos-8"
+const GAME_VERSION := "fp-eos-9"
 const BUCKET_ID := "frontier-pilot"
 const SOCKET_NAME := "FrontierPilot"
 

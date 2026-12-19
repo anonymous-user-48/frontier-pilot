@@ -177,13 +177,14 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-8"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-9"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
 const PVP_DAMAGE_SCALE := 0.5  # player-vs-player only (Logan: TTK up again); NPC damage unchanged
 const SMART_PVP_DAMAGE := 34.0  # Smart Pistol vs players: exactly 3 hits (host-fixed, unscaled)
 # Direct-hit instant kill vs players, host-validated by weapon id:
-# 2 = Grenade Launcher, 14 = RPG-7, 8 = Double-Barrel Sniper.
+# 2 = Grenade Launcher, 14 = RPG-7, 8 = Double-Barrel Sniper,
+# 9 = Triple Action Thunder.
 # Splash/blast and every other weapon take PVP_DAMAGE_SCALE.
 const MP_PILOT_SCENES := [
 	preload("res://assets/models/pilot_olive_animated.glb"),
@@ -4487,11 +4488,12 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 	# PvP damage (Logan: TTK up). Host-side so every path is covered;
 	# NPC damage never reaches here, self-damage is unscaled.
 	# Host validation: the instant-kill flag is honoured ONLY for a
-	# direct GL (2) / RPG (14) / sniper (8) hit, and Smart Pistol (7)
+	# direct GL (2) / RPG (14) / sniper (8) / Triple Thunder (9)
+	# hit, and Smart Pistol (7)
 	# damage is host-fixed at 34 so it is always exactly 3 hits --
 	# a client cannot claim either with another weapon.
 	if attacker_id != target_id and amount > 0.0:
-		if instant and weapon_key in ["2", "14", "8"]:
+		if instant and weapon_key in ["2", "14", "8", "9"]:
 			amount = 400.0  # direct hit: instant kill vs players
 		elif weapon_key == "7":
 			amount = SMART_PVP_DAMAGE

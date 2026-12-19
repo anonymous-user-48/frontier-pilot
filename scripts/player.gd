@@ -162,6 +162,7 @@ var prev_sprint_btn := false
 var roll_t := 0.0
 var fov_punch := 0.0
 var booster_t := 0.0  # Booster Pack passive: boost FX/flag timer
+var booster_cd := 0.0  # Booster Pack recharge (5s; landing does not re-arm early)
 var grapple_los_t := 0.0
 var grapple_age := 0.0
 var net_events: Array = []
@@ -2095,6 +2096,7 @@ func _physics_process(delta: float) -> void:
 	roll_t = maxf(roll_t - delta, 0.0)
 	fov_punch = move_toward(fov_punch, 0.0, delta * 10.0)
 	booster_t = maxf(booster_t - delta, 0.0)
+	booster_cd = maxf(booster_cd - delta, 0.0)
 	flick_cd = maxf(flick_cd - delta, 0.0)
 	bump_cd = maxf(bump_cd - delta, 0.0)
 	crouch_kick_t = maxf(crouch_kick_t - delta, 0.0)
@@ -2612,8 +2614,11 @@ func _physics_process(delta: float) -> void:
 			# then hold the buffered press briefly for attach -> wall-jump
 			# instead of wasting it as an early double jump.
 			jump_buffer = 0.0
-			jumps = 2  # one air move per airtime (double jump or boost)
-			if _passive() == 3:
+			if _passive() == 3 and booster_cd > 0.0:
+				pass  # Booster Pack recharging: no boost (and no double jump);
+				# air move stays unspent, HUD card shows the countdown.
+			elif _passive() == 3:
+				jumps = 2  # one air move per airtime (double jump or boost)
 				# Booster Pack: the double jump becomes a forward boost.
 				# Direction = move input if held, else look direction.
 				# Guarantees ~13 m/s along the boost (above wall-run
@@ -2635,12 +2640,14 @@ func _physics_process(delta: float) -> void:
 				velocity.z = perp_b.z + bdir.z * target_b
 				velocity.y = maxf(velocity.y, 1.2)
 				booster_t = 0.45
+				booster_cd = 5.0  # recharge before the next boost, even after landing
 				fov_punch = maxf(fov_punch, 4.5)
 				_net_event("booster_pack")
 				_haptic(30, 0.7)
 				if game:
 					game.play_sfx("explosion", 0.05, -18.0, 1.8)  # jet whoosh
 			else:
+				jumps = 2  # one air move per airtime (double jump or boost)
 				velocity.y = DOUBLE_JUMP_VEL * (1.32 if _passive() == 1 else 1.0)
 				# Jump-kit double jump nudges momentum toward input
 				# (pressing back bleeds speed, like TF2).
@@ -4041,10 +4048,11 @@ func _update_smart_locks(delta: float) -> void:
 			continue
 		seen[dn] = true
 		var before := int(float(smart_locks.get(dn, 0.0)))
-		# One lock per enemy, ~0.95s to fill so holding fire doesn't
+		# One lock per enemy, ~0.8s to fill (Logan: slightly shorter
+		# lock-on) so holding fire doesn't
 		# instantly lock.
 		var cur_prog := float(smart_locks.get(dn, 0.0))
-		var v := minf(cur_prog + delta / 0.95, 1.0)
+		var v := minf(cur_prog + delta / 0.8, 1.0)
 		smart_locks[dn] = v
 		if int(v) > before:
 			game.play_sfx("smart_lock", 0.0)
@@ -4881,6 +4889,7 @@ func apply_loadout() -> void:
 	hmg_cd = 0.0
 	hmg_ammo = 0
 	special_cd = 0.0
+	booster_cd = 0.0
 	shield_hp = SHIELD_MAX_HP
 	shield_throw_t = 0.0
 	wall_hanging = false
@@ -5018,12 +5027,14 @@ func _shoot() -> void:
 		g.position = muzzle.global_position
 		get_parent().add_child(g)
 		# Blast tuning per launcher: GL big AOE (7.5 m, 115->30),
-		# RPG biggest (8.5 m, 150->40), Auto GL smaller explosions
+		# RPG biggest (10 m, 195->65; Logan: splash up -- PvP
+		# splash 97.5->32.5 after x0.5, direct hit still instant),
+		# Auto GL smaller explosions
 		# (3.2 m, 50->14) at full-auto rate.
 		match cur:
 			14:
 				g.rocket = true
-				g.blast_radius = 8.5; g.blast_damage = 150.0; g.blast_edge_damage = 40.0
+				g.blast_radius = 10.0; g.blast_damage = 195.0; g.blast_edge_damage = 65.0
 			15:
 				g.blast_radius = 3.2; g.blast_damage = 50.0; g.blast_edge_damage = 14.0
 			_:
@@ -5081,9 +5092,10 @@ func _shoot() -> void:
 				var hs: bool = hit.position.y > (hit.collider as Node3D).global_position.y + 0.52
 				if hs:
 					dmg *= 2.0  # headshot multiplier
-				# Sniper (8) direct hit: instant kill vs players
-				# (host-validated); NPCs take the normal 150.
-				game.damage_dummy(hit.collider, dmg, hs, str(cur), cur == 8)
+				# Sniper (8) / Triple Action Thunder (9) direct hit:
+				# instant kill vs players (host-validated, any range --
+				# falloff bypassed); NPCs take normal damage (150/175).
+				game.damage_dummy(hit.collider, dmg, hs, str(cur), cur in [8, 9])
 			elif hit:
 				_spawn_impact(hit.position)
 	_update_hud()
@@ -5181,10 +5193,14 @@ func _hud_state() -> Dictionary:
 	var cd_txt := "%d:%02d" % [int(special_cd) / 60, int(special_cd) % 60]
 	d["special_cd"] = special_cd
 	d["passive_kind"] = ["slide_boost", "jump_boost", "wall_hang", "booster_pack"][_passive()]
+	d["passive_ready"] = not (_passive() == 3 and (booster_cd > 0.0 or jumps >= 2))
 	if wall_hanging:
 		d["passive_status"] = "HANG %.1fs" % wall_hang_t
 	elif _passive() == 3:
-		d["passive_status"] = "BOOST READY" if jumps < 2 else "BOOST USED"
+		if booster_cd > 0.0:
+			d["passive_status"] = "BOOST %.0fs" % ceilf(booster_cd)
+		else:
+			d["passive_status"] = "BOOST READY" if jumps < 2 else "BOOST USED"
 	else:
 		d["passive_status"] = "PASSIVE"
 	d["wave"] = int(game.get("wave")) if game else 1
@@ -5757,7 +5773,7 @@ func _try_grapple() -> void:
 	gq.exclude = [get_rid()]
 	var ghit := get_world_3d().direct_space_state.intersect_ray(gq)
 	if ghit:
-		tactical_cd = 7.0
+		tactical_cd = 10.0  # grapple cooldown (was 7s; Logan: slightly longer)
 		grapple_anchor = ghit.position
 		grapple_t = 2.6  # slower pull needs longer to reel in far anchors
 		grapple_age = 0.0
