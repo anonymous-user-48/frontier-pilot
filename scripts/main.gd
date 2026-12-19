@@ -5673,7 +5673,7 @@ func _build_map_gauntlet() -> void:
 	for deg in [62.0, 75.0, 88.0]:
 		_g_box(deg, GAUNTLET_R, 7.5, Vector3(9, 0.5, 11), concrete, "UpperLoop")
 	_g_box(108.0, GAUNTLET_R, 3, Vector3(12, 6, 10), dark, "Platform")
-	_slope(_g_pos(112.5, GAUNTLET_R, 6.0), _g_pos(130.0, GAUNTLET_R, 0.2), 12, concrete, "CourseSlope")
+	_slope(_g_pos(112.5, GAUNTLET_R, 6.0), _g_pos(130.0, GAUNTLET_R, 0.2), 11.8, concrete, "CourseSlope")
 	_g_sign("slant!", 104.0, GAUNTLET_R, 8.6, cyan, 80)
 	for deg in range(145, 181, 8):
 		_g_box(float(deg), GAUNTLET_R + 4.5, 3.5, Vector3(0.6, 7, 7.6), concrete, "Wall")
@@ -5687,7 +5687,7 @@ func _build_map_gauntlet() -> void:
 	# Width 15 spans fence to fence: no running around the ends.
 	_g_box(200.0, GAUNTLET_R, 2.65, Vector3(15, 2.4, 1.2), accent, "SlideGate")
 	_g_sign("slide under!", 194.0, GAUNTLET_R, 4.8, cyan, 80)
-	_slope(_g_pos(206.0, GAUNTLET_R, 0.2), _g_pos(216.5, GAUNTLET_R, 2.4), 8, concrete, "CourseSlope")
+	_slope(_g_pos(206.0, GAUNTLET_R, 0.2), _g_pos(216.5, GAUNTLET_R, 2.4), 7.8, concrete, "CourseSlope")
 	_g_box(220.0, GAUNTLET_R, 1.2, Vector3(8, 2.4, 7), dark, "Platform")
 	_g_box(232.0, GAUNTLET_R, 2.5, Vector3(8, 5, 7), dark, "Platform")
 	for deg in range(240, 281, 8):
@@ -5698,20 +5698,12 @@ func _build_map_gauntlet() -> void:
 	_g_sign("wall chain!", 236.0, GAUNTLET_R, 8.4, accent, 88)
 	_g_box(305.0, GAUNTLET_R, 0.25, Vector3(8, 0.5, 8), accent, "BoostPad")
 	_g_sign("frag / RPG boost! (shoot your feet)", 298.0, GAUNTLET_R, 4.8, cyan, 56)
-	# Smooth transitions (Logan 2026-12-19): every Gauntlet block
-	# meets the track/next block with a flush ramp/slant, no sharp
-	# step edges. Ramp tops align exactly with platform tops.
-	_slope(_g_pos(50.0, GAUNTLET_R, 0.2), _g_pos(58.0, GAUNTLET_R, 7.75), 9, concrete, "CourseRamp")
-	_slope(_g_pos(66.0, GAUNTLET_R, 7.75), _g_pos(71.0, GAUNTLET_R, 7.75), 9, concrete, "CourseRamp")
-	_slope(_g_pos(79.0, GAUNTLET_R, 7.75), _g_pos(84.0, GAUNTLET_R, 7.75), 9, concrete, "CourseRamp")
-	_slope(_g_pos(92.0, GAUNTLET_R, 7.75), _g_pos(103.0, GAUNTLET_R, 6.0), 10, concrete, "CourseRamp")
-	_slope(_g_pos(96.0, GAUNTLET_R, 0.2), _g_pos(103.0, GAUNTLET_R, 6.0), 6, concrete, "CourseRamp")
-	_slope(_g_pos(155.0, GAUNTLET_R - 3.0, 0.2), _g_pos(162.5, GAUNTLET_R - 3.0, 3.0), 6, concrete, "CourseRamp")
-	_slope(_g_pos(173.5, GAUNTLET_R - 3.0, 3.0), _g_pos(181.0, GAUNTLET_R - 3.0, 0.2), 6, concrete, "CourseRamp")
-	_slope(_g_pos(223.5, GAUNTLET_R, 2.4), _g_pos(228.5, GAUNTLET_R, 5.0), 8, concrete, "CourseRamp")
-	_slope(_g_pos(235.5, GAUNTLET_R, 5.0), _g_pos(244.0, GAUNTLET_R, 0.2), 8, concrete, "CourseRamp")
-	_slope(_g_pos(299.0, GAUNTLET_R, 0.2), _g_pos(302.5, GAUNTLET_R, 0.5), 8, accent, "CourseRamp")
-	_slope(_g_pos(307.5, GAUNTLET_R, 0.5), _g_pos(311.0, GAUNTLET_R, 0.2), 8, accent, "CourseRamp")
+	# Gauntlet ramps removed (Logan 2026-12-19, screenshots
+	# 45844-45850): the added transition ramp slabs poked through
+	# walls, platforms and each other. No CourseRamp geometry;
+	# the two original CourseSlope features (slant + slide slope)
+	# stay, trimmed just inside their platform widths so slab
+	# edges cannot poke past the platform sides.
 	_g_sign("HOME STRAIGHT — full send!", 330.0, GAUNTLET_R, 5.2, accent, 80)
 	# Enclosure (Logan 2026-12-19): continuous inner/outer barriers
 	# on both track edges (R-7 / R+7) plus a transparent canopy, so
