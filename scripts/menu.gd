@@ -760,7 +760,7 @@ func _build() -> void:
 	_add_slider(setv, "haptics_strength", "Haptics strength", 0.0, 1.5, 0.1)
 	_add_slider(setv, "timing_forgiveness", "Timing forgiveness", 0.7, 1.5, 0.1)
 	_add_slider(setv, "sprint_mode", "Sprint 0=Auto 1=Hold 2=Toggle", 0.0, 2.0, 1.0)
-	for spec in [["touch_look_accel", "Touch look acceleration"], ["gyro_invert", "Invert gyro"], ["speed_lines_on", "Speed lines"], ["haptics_on", "Haptics (vibration)"], ["wall_assist", "Wall-run attach assist"], ["slide_assist", "Slide assist (lower speed gate)"], ["crouch_toggle", "Crouch toggle (off = hold)"], ["tech_button_on", "Contextual TECH touch button"]]:
+	for spec in [["touch_look_accel", "Touch look acceleration"], ["gyro_invert", "Invert gyro"], ["speed_lines_on", "Speed lines"], ["haptics_on", "Haptics (vibration)"], ["wall_assist", "Wall-run attach assist"], ["slide_assist", "Slide assist (lower speed gate)"], ["crouch_toggle", "Crouch toggle (off = hold)"], ["tech_button_on", "Contextual TECH touch button"], ["fire_on_ads", "Fire on ADS (holding touch ADS also fires)"]]:
 		var chk := CheckBox.new()
 		chk.text = spec[1]
 		chk.custom_minimum_size = Vector2(640, 52)
@@ -781,6 +781,7 @@ func _build() -> void:
 		game.settings["btn_pos"] = {}
 		game.settings["btn_scale_map"] = {}
 		game.settings["btn_alpha_map"] = {}
+		game.settings["btn_hidden"] = {}
 		game.save_settings()
 		game.apply_settings()
 		_sync_settings())

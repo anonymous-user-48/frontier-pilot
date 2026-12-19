@@ -46,6 +46,7 @@ var lock_panels: Array = []  # Smart Pistol lock boxes (pool)
 var lock_labels: Array = []
 var smart_overlay: SmartOverlay
 var scope_overlay: ScopeOverlay
+var scope_active := false  # sniper/DMR ADS: dim touch UI under the glass
 var loadout := [0, 3]  # weapon indices in the 2 touch slots
 const SLOT_NAMES := ["AR", "SMG", "GL", "Pistol", "LMG", "Rev", "SG", "Smart"]
 var touch_controls_visible := true
@@ -55,6 +56,7 @@ var btn_alpha := 1.0
 # touched button (Logan); global values are the fallback default
 var btn_scale_map := {}
 var btn_alpha_map := {}
+var btn_hidden_map := {}  # id -> true: hidden in gameplay (gear/settings can never hide)
 var edit_selected := "fire"
 
 func _btn_scale(id: String) -> float:
@@ -73,6 +75,9 @@ var edit_done_label: Label
 var edit_reset_label: Label
 var edit_done_rect := Rect2()
 var edit_reset_rect := Rect2()
+var edit_hide_panel: Panel
+var edit_hide_label: Label
+var edit_hide_rect := Rect2()
 # In-edit-mode size/opacity sliders (live preview, saved)
 var edit_size_rect := Rect2()
 var edit_alpha_rect := Rect2()
@@ -83,6 +88,7 @@ var edit_alpha_knob: Panel
 var edit_size_label: Label
 var edit_alpha_label: Label
 var _touch_override := false  # player tapped screen while pad connected
+var _pad_hiding := false  # latched on first pad input; tap/disconnect returns touch UI
 
 # id -> {label, center (normalized), radius (fraction of screen height), key, toggle, panel, lbl}
 var buttons: Array = []
@@ -258,19 +264,49 @@ class SpeedLines:
 			var r1 := r0 + vp.y * 0.16 * alpha
 			draw_line(c + dir * r0, c + dir * r1, Color(1, 1, 1, 0.35 * alpha), 3.0)
 
+func _is_hidden(id: String) -> bool:
+	return id != "gear" and bool(btn_hidden_map.get(id, false))
+
+# Single place deciding touch-button visibility: pad-mode hide,
+# per-button hide (Logan), TECH/RESET conditional buttons. In the
+# layout editor hidden buttons stay visible but dimmed so they can
+# be selected and un-hidden; gear (settings) can never be hidden.
+func _refresh_button_visibility() -> void:
+	var game := get_tree().get_first_node_in_group("game")
+	for b in buttons:
+		var vis: bool = touch_controls_visible or edit_mode
+		if _is_hidden(b["id"]) and not edit_mode:
+			vis = false
+		if b["id"] == "tech_btn" and not edit_mode:
+			vis = vis and game != null and bool(game.settings.get("tech_button_on", false))
+		if b["id"] == "reset_btn" and not edit_mode:
+			vis = vis and game != null and bool(game.get("gauntlet_active"))
+		b["panel"].visible = vis
+		b["lbl"].visible = vis
+		var dim := 0.35 if (edit_mode and _is_hidden(b["id"])) else 1.0
+		if scope_active and not edit_mode:
+			# Keep FIRE/ADS findable, fade the rest out of the scope view.
+			dim *= 0.55 if b["id"] in ["fire", "ads_big"] else 0.22
+		b["panel"].modulate.a = dim
+		b["lbl"].modulate.a = _btn_alpha(b["id"]) * dim
+		b["lbl"].text = b["text"] + ("\n(hidden)" if edit_mode and _is_hidden(b["id"]) else "")
+	if joy_base:
+		var jvis: bool = (touch_controls_visible or edit_mode) and (edit_mode or not _is_hidden("joystick"))
+		joy_base.visible = jvis
+		joy_knob.visible = jvis
+		joy_base.modulate.a = _btn_alpha("joystick") * (0.35 if edit_mode and _is_hidden("joystick") else 1.0) * (0.3 if scope_active and not edit_mode else 1.0)
+		joy_knob.modulate.a = joy_base.modulate.a
+
 func set_touch_controls_visible(v: bool) -> void:
 	if edit_mode:
 		v = true
 	if touch_controls_visible == v:
+		_refresh_button_visibility()
 		return
 	if not v:
 		clear_touch_state()
 	touch_controls_visible = v
-	for b in buttons:
-		b["panel"].visible = v
-		b["lbl"].visible = v
-	joy_base.visible = v
-	joy_knob.visible = v
+	_refresh_button_visibility()
 	# Weapon/lethal/tactical/special HUD cards stay visible either way
 	# (proper HUD for controller too); only touch buttons hide.
 	# Kept visible either way: crosshair, hitmarker, minimap,
@@ -281,9 +317,15 @@ func _process(_delta: float) -> void:
 	if game == null:
 		return
 	var pad_connected: bool = not Input.get_connected_joypads().is_empty()
-	if pad_connected and game.pad_mode():
+	if not pad_connected:
+		_pad_hiding = false
 		_touch_override = false
-	set_touch_controls_visible(not pad_connected or _touch_override)
+	elif game.pad_mode():
+		# Any pad input hides touch buttons (any controller, not
+		# name-gated); they return on disconnect or a screen tap.
+		_pad_hiding = true
+		_touch_override = false
+	set_touch_controls_visible(not _pad_hiding or _touch_override)
 	# HUD cards are not touch buttons: they stay up with a controller
 	# too, but only in gameplay (not menus/pause/button-edit).
 	_update_minimap(game, _delta)
@@ -297,20 +339,29 @@ func _process(_delta: float) -> void:
 		hp_panel.visible = show_cards
 		hp_fill.visible = show_cards
 		hp_label.visible = show_cards
+	# Scoped ADS: fade cards/minimap/score so they don't clutter the glass
+	# (the black surround covers them outside the circle anyway).
+	var scope_dim := 0.3 if scope_active else 1.0
+	for c in weapon_cards + [lethal_card, tactical_card, special_card, passive_card]:
+		if c.is_empty():
+			continue
+		for k in ["panel", "icon", "title", "status"]:
+			c[k].modulate.a = scope_dim
+	if hp_panel:
+		hp_panel.modulate.a = scope_dim
+		hp_fill.modulate.a = scope_dim
+		hp_label.modulate.a = scope_dim
+	if minimap:
+		minimap.modulate.a = scope_dim
+	if score_panel:
+		score_panel.modulate.a = scope_dim
+		score_label.modulate.a = scope_dim
 	_update_vignettes(game, show_cards, _delta)
 	if bool(touch_state.get("gauntlet_reset", false)):
 		touch_state["gauntlet_reset"] = false
 		if bool(game.get("gauntlet_active")):
 			game._gauntlet_reset()
-	for b in buttons:
-		if b["id"] == "tech_btn":
-			var vis: bool = touch_controls_visible and bool(game.settings.get("tech_button_on", false))
-			b["panel"].visible = vis
-			b["lbl"].visible = vis
-		elif b["id"] == "reset_btn":
-			var vis2: bool = touch_controls_visible and bool(game.get("gauntlet_active"))
-			b["panel"].visible = vis2
-			b["lbl"].visible = vis2
+	_refresh_button_visibility()
 	if speed_lines:
 		var pl2: Node = game.get("player_node")
 		var hs2 := 0.0
@@ -506,6 +557,7 @@ func _build() -> void:
 	smart_overlay = SmartOverlay.new()
 	add_child(smart_overlay)
 	hitmarker = _make_label("X", 32)
+	hitmarker.z_index = 60  # stays visible over the scope overlay
 	hitmarker.add_theme_color_override("font_color", Color(1, 0.3, 0.2))
 	hitmarker.visible = false
 	weapon_label = _make_label("", 18)
@@ -635,6 +687,11 @@ func _layout() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x <= 0.0:
 		return
+	if scope_overlay:
+		scope_overlay.position = Vector2.ZERO
+		scope_overlay.size = vp
+		if scope_overlay.visible:
+			scope_overlay.queue_redraw()
 	if minimap:
 		var d := vp.y * 0.27
 		minimap.position = Vector2(vp.x * 0.018, vp.y * 0.035)
@@ -1030,6 +1087,8 @@ func _on_press(index: int, p: Vector2, vp: Vector2) -> void:
 	var sorted := buttons.duplicate()
 	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["r"] < b["r"])
 	for b in sorted:
+		if _is_hidden(b["id"]):
+			continue  # hidden buttons are non-interactive in gameplay
 		if _hit(b, p, vp):
 			_press_button(b, index)
 			return
@@ -1041,7 +1100,7 @@ func _on_press(index: int, p: Vector2, vp: Vector2) -> void:
 			touch_roles[index] = "slot"
 			return
 	# Joystick: generous zone around its center, bottom-left
-	if joy_id == -1 and p.distance_to(joy_center) < vp.y * 0.22 * _btn_scale("joystick"):
+	if joy_id == -1 and not _is_hidden("joystick") and p.distance_to(joy_center) < vp.y * 0.22 * _btn_scale("joystick"):
 		joy_id = index
 		touch_roles[index] = "joy"
 		_update_joy(p, vp)
@@ -1056,7 +1115,7 @@ func _on_press(index: int, p: Vector2, vp: Vector2) -> void:
 			touch_roles[index] = "look2"
 		return
 	# Left side fallback: joystick if free
-	if joy_id == -1:
+	if joy_id == -1 and not _is_hidden("joystick"):
 		joy_id = index
 		touch_roles[index] = "joy"
 		_update_joy(p, vp)
@@ -1104,6 +1163,8 @@ func apply_button_settings() -> void:
 	btn_alpha = clampf(float(game.settings.get("btn_alpha", 1.0)), 0.15, 1.0)
 	btn_scale_map = (game.settings.get("btn_scale_map", {}) as Dictionary).duplicate()
 	btn_alpha_map = (game.settings.get("btn_alpha_map", {}) as Dictionary).duplicate()
+	btn_hidden_map = (game.settings.get("btn_hidden", {}) as Dictionary).duplicate()
+	btn_hidden_map.erase("gear")  # settings button can never be hidden
 	var pos: Dictionary = game.settings.get("btn_pos", {})
 	for b in buttons:
 		if pos.has(b["id"]):
@@ -1122,6 +1183,7 @@ func apply_button_settings() -> void:
 		joy_base.modulate.a = _btn_alpha("joystick")
 		joy_knob.modulate.a = _btn_alpha("joystick")
 	_layout()
+	_refresh_button_visibility()
 
 func _save_button_positions() -> void:
 	var game := get_tree().get_first_node_in_group("game")
@@ -1136,6 +1198,7 @@ func _save_button_positions() -> void:
 	game.settings["btn_pos"] = pos
 	game.settings["btn_scale_map"] = btn_scale_map
 	game.settings["btn_alpha_map"] = btn_alpha_map
+	game.settings["btn_hidden"] = btn_hidden_map
 	game.save_settings()
 
 func begin_button_edit() -> void:
@@ -1148,7 +1211,7 @@ func begin_button_edit() -> void:
 	set_touch_controls_visible(true)
 	if edit_label == null:
 		edit_label = _make_label("", 26)
-	edit_label.text = "Drag buttons to move them — sliders edit the last touched"
+	edit_label.text = "Drag to move · tap a button, then HIDE/SHOW · sliders edit last touched"
 	edit_label.visible = true
 	if edit_done_panel == null:
 		edit_done_panel = _make_panel(Color(0.1, 0.45, 0.2, 0.92))
@@ -1162,16 +1225,29 @@ func begin_button_edit() -> void:
 		edit_alpha_knob = _make_panel(Color(0.2, 0.75, 0.9, 0.95))
 		edit_size_label = _make_label("", 22)
 		edit_alpha_label = _make_label("", 22)
+	if edit_hide_panel == null:
+		edit_hide_panel = _make_panel(Color(0.35, 0.25, 0.55, 0.92))
+		edit_hide_label = _make_label("HIDE", 26)
 	for n in [edit_done_panel, edit_reset_panel, edit_done_label, edit_reset_label,
 			edit_size_track, edit_alpha_track, edit_size_knob, edit_alpha_knob,
-			edit_size_label, edit_alpha_label]:
+			edit_size_label, edit_alpha_label, edit_hide_panel, edit_hide_label]:
 		n.visible = true
+	_refresh_button_visibility()
 	_layout_edit_ui()
 
 func _layout_edit_ui() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	edit_done_rect = Rect2(Vector2(vp.x * 0.40, vp.y * 0.03), Vector2(vp.x * 0.20, vp.y * 0.09))
 	edit_reset_rect = Rect2(Vector2(vp.x * 0.63, vp.y * 0.03), Vector2(vp.x * 0.20, vp.y * 0.09))
+	edit_hide_rect = Rect2(Vector2(vp.x * 0.40, vp.y * 0.85), Vector2(vp.x * 0.20, vp.y * 0.09))
+	if edit_hide_panel:
+		edit_hide_panel.position = edit_hide_rect.position
+		edit_hide_panel.size = edit_hide_rect.size
+		edit_hide_label.position = edit_hide_rect.position
+		edit_hide_label.size = edit_hide_rect.size
+		edit_hide_label.add_theme_font_size_override("font_size", 20)
+		edit_hide_label.text = "SETTINGS (can't hide)" if edit_selected == "gear" else ("SHOW " if _is_hidden(edit_selected) else "HIDE ") + edit_selected.to_upper()
+		edit_hide_panel.modulate.a = 0.45 if edit_selected == "gear" else 1.0
 	if edit_label:
 		edit_label.position = Vector2(vp.x * 0.25, vp.y * 0.13)
 		edit_label.size = Vector2(vp.x * 0.5, 40)
@@ -1215,9 +1291,10 @@ func end_button_edit() -> void:
 		edit_label.visible = false
 	for n in [edit_done_panel, edit_reset_panel, edit_done_label, edit_reset_label,
 			edit_size_track, edit_alpha_track, edit_size_knob, edit_alpha_knob,
-			edit_size_label, edit_alpha_label]:
+			edit_size_label, edit_alpha_label, edit_hide_panel, edit_hide_label]:
 		if n:
 			n.visible = false
+	_refresh_button_visibility()
 	get_tree().call_group("menu", "show_panel", "settings")
 
 func _edit_press(index: int, p: Vector2, vp: Vector2) -> void:
@@ -1229,6 +1306,16 @@ func _edit_press(index: int, p: Vector2, vp: Vector2) -> void:
 		touch_roles[index] = "edit:opacity"
 		_edit_drag(index, p, vp)
 		return
+	if edit_hide_rect.has_point(p):
+		if edit_selected != "gear":
+			if _is_hidden(edit_selected):
+				btn_hidden_map.erase(edit_selected)
+			else:
+				btn_hidden_map[edit_selected] = true
+			_save_button_positions()
+			_refresh_button_visibility()
+			_layout_edit_ui()
+		return
 	if edit_done_rect.has_point(p):
 		end_button_edit()
 		return
@@ -1237,6 +1324,8 @@ func _edit_press(index: int, p: Vector2, vp: Vector2) -> void:
 			b["center"] = btn_defaults[b["id"]]
 		btn_scale_map.clear()
 		btn_alpha_map.clear()
+		btn_hidden_map.clear()
+		_refresh_button_visibility()
 		joy_pos = joy_default
 		_save_button_positions()
 		_layout()
@@ -1331,43 +1420,81 @@ class ScopeOverlay:
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		set_anchors_preset(Control.PRESET_FULL_RECT)
+		z_index = 50  # over buttons/cards, under hitmarker
+		resized.connect(queue_redraw)
 	func _draw() -> void:
 		var vp := size
-		if vp.x <= 0.0:
+		if vp.x <= 0.0 or vp.y <= 0.0:
 			vp = get_viewport_rect().size
+		if vp.x <= 0.0 or vp.y <= 0.0:
+			return
 		var c := vp * 0.5
-		var r := vp.y * 0.46
-		# black surround (four rects + ring segments approximation)
+		# Glass diameter = 92% of the smaller screen dimension, so the whole
+		# circle always fits (landscape phone: 92% of height), any aspect.
+		var r := minf(vp.x, vp.y) * 0.46
+		# Black surround: rects beyond the glass bounding square, plus an
+		# exact fan of quads from the circle edge out to that square
+		# (ray/bounds intersection per segment). No fat ring, no square
+		# corners of game view left visible, no corner leaks. This is a 2D
+		# overlay only: viewport size/aspect/render scale never change.
 		draw_rect(Rect2(0, 0, vp.x, c.y - r), Color.BLACK)
 		draw_rect(Rect2(0, c.y + r, vp.x, vp.y - c.y - r), Color.BLACK)
-		draw_rect(Rect2(0, c.y - r, c.x - r, r * 2), Color.BLACK)
-		draw_rect(Rect2(c.x + r, c.y - r, vp.x - c.x - r, r * 2), Color.BLACK)
-		for i in 48:
-			var a := TAU * float(i) / 48.0
-			var p := c + Vector2(cos(a), sin(a)) * r
-			draw_circle(p, r * 0.16, Color.BLACK)
-		draw_arc(c, r, 0, TAU, 64, Color(0.05, 0.05, 0.06), 6.0)
+		draw_rect(Rect2(0, c.y - r, c.x - r, r * 2.0), Color.BLACK)
+		draw_rect(Rect2(c.x + r, c.y - r, vp.x - c.x - r, r * 2.0), Color.BLACK)
+		var bounds := Rect2(c - Vector2(r, r), Vector2(r, r) * 2.0)
+		var segs := 96
+		for i in segs:
+			var a0 := TAU * float(i) / float(segs)
+			var a1 := TAU * float(i + 1) / float(segs)
+			var d0 := Vector2(cos(a0), sin(a0))
+			var d1 := Vector2(cos(a1), sin(a1))
+			draw_colored_polygon(PackedVector2Array([
+				c + d0 * r, c + d1 * r,
+				c + d1 * _ray_to_bounds(c, d1, bounds),
+				c + d0 * _ray_to_bounds(c, d0, bounds)]),
+				Color.BLACK)
+		# Thin scope ring on the glass edge.
+		draw_arc(c, r, 0, TAU, 128, Color(0.02, 0.02, 0.03), maxf(3.0, vp.y * 0.006), true)
+		# Mil-dot reticle, centered on the shot point (screen center).
 		var col := Color(0.05, 0.05, 0.05, 0.9)
-		draw_line(c + Vector2(-r, 0), c + Vector2(r, 0), col, 2.0)
-		draw_line(c + Vector2(0, -r), c + Vector2(0, r), col, 2.0)
+		var lw := maxf(1.5, vp.y * 0.0025)
+		draw_line(c + Vector2(-r, 0), c + Vector2(r, 0), col, lw, true)
+		draw_line(c + Vector2(0, -r), c + Vector2(0, r), col, lw, true)
 		for i in range(-4, 5):
 			if i == 0:
 				continue
-			draw_circle(c + Vector2(i * r * 0.18, 0), 3.0, col)
-			draw_circle(c + Vector2(0, i * r * 0.18), 3.0, col)
+			draw_circle(c + Vector2(i * r * 0.18, 0), maxf(2.0, vp.y * 0.004), col)
+			draw_circle(c + Vector2(0, i * r * 0.18), maxf(2.0, vp.y * 0.004), col)
+	func _ray_to_bounds(c: Vector2, d: Vector2, bounds: Rect2) -> float:
+		# Distance from center to the bounds-rect edge along direction d.
+		var t := 1e9
+		if d.x > 0.0001:
+			t = minf(t, (bounds.end.x - c.x) / d.x)
+		elif d.x < -0.0001:
+			t = minf(t, (c.x - bounds.position.x) / -d.x)
+		if d.y > 0.0001:
+			t = minf(t, (bounds.end.y - c.y) / d.y)
+		elif d.y < -0.0001:
+			t = minf(t, (c.y - bounds.position.y) / -d.y)
+		return t
 
 func set_scope(on: bool) -> void:
 	if scope_overlay == null:
 		scope_overlay = ScopeOverlay.new()
 		add_child(scope_overlay)
+	if scope_active == on and scope_overlay.visible == on:
+		return  # called every physics frame; only act on change
+	scope_active = on
 	scope_overlay.visible = on
 	if on:
+		scope_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 		scope_overlay.position = Vector2.ZERO
 		scope_overlay.size = get_viewport().get_visible_rect().size
 		scope_overlay.queue_redraw()
 	var cross := get_node_or_null("crosshair") as Label
-	if cross and on:
-		cross.visible = false
+	if cross:
+		cross.visible = not on
+	_refresh_button_visibility()
 
 
 func set_smart_locks(boxes: Array, active: bool = false, smart_equipped: bool = false) -> void:
@@ -1378,7 +1505,7 @@ func set_smart_locks(boxes: Array, active: bool = false, smart_equipped: bool = 
 	smart_overlay.queue_redraw()
 	var cross := get_node_or_null("crosshair") as Label
 	if cross:
-		cross.visible = not smart_equipped  # Smart Pistol: no crosshair at all
+		cross.visible = not smart_equipped and not scope_active  # Smart Pistol / scope: no crosshair
 	for panel in lock_panels:
 		panel.visible = false
 	for lbl in lock_labels:

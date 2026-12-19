@@ -51,6 +51,7 @@ var _pad_mode_was := false
 var _trig_low_time := {}   # axis -> sustained time below release (watchdog)
 var _trig_settle_time := {} # axis -> time settled in hysteresis band
 var _trig_peak := {}       # axis -> highest value since press (fast-drop)
+var _pad_active_device := -1  # most recently used joypad (any pad; no name gating)
 var _last_btn_event := "none"
 var _last_axis_event := "none"
 # Logan's debug screenshots (EasySMX X05 as Xbox One Controller): rest 0.00,
@@ -69,8 +70,8 @@ var _last_axis_event := "none"
 # Deliberate full pull (1.0) still engages instantly.
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
-var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
-	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1}
+var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
+	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1}
 var state := "menu"  # menu / playing / paused
 var kills := 0
 var wave := 1
@@ -176,9 +177,10 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-4"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-5"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
+const PVP_DAMAGE_SCALE := 0.65  # player-vs-player only; NPC damage unchanged
 const MP_PILOT_SCENES := [
 	preload("res://assets/models/pilot_olive_animated.glb"),
 	preload("res://assets/models/pilot_coat_animated.glb"),
@@ -452,9 +454,10 @@ func _reset_run() -> void:
 		titan_node._set_deployed(false)
 
 func apply_settings() -> void:
-	var scales := [0.5, 0.75, 1.0]
+	# Logan's standing rule: the screen never changes size/aspect/render
+	# resolution for any reason. Quality must NOT touch scaling_3d_scale
+	# (fixed at project.godot 0.75); it only changes shadow distance.
 	var q := clampi(int(settings["quality"]), 0, 2)
-	get_viewport().scaling_3d_scale = scales[q]
 	if _sun:
 		# Shadow map is the priciest pass on low-end GPUs: shorter
 		# shadow distance on Low/Balanced, full on High.
@@ -546,6 +549,8 @@ func reset_pad_map() -> void:
 
 func pad_device_id() -> int:
 	var pads := Input.get_connected_joypads()
+	if _pad_active_device in pads:
+		return _pad_active_device
 	return pads[0] if pads.size() > 0 else 0
 
 # Controller mode: pad connected AND used in the last 6 s. While in pad
@@ -594,19 +599,19 @@ func _trigger_pressed(axis: int) -> bool:
 
 func _update_triggers(delta: float) -> void:
 	# Track pad activity for controller mode.
-	if not Input.get_connected_joypads().is_empty():
-		var dev := pad_device_id()
+	for dev in Input.get_connected_joypads():
 		var active := false
-		for b in range(16):
+		for b in range(32):
 			if Input.is_joy_button_pressed(dev, b):
 				active = true
 				break
 		if not active:
-			for a in range(6):
+			for a in range(10):
 				if absf(Input.get_joy_axis(dev, a)) > 0.30:
 					active = true
 					break
 		if active:
+			_pad_active_device = dev
 			_pad_last_used_ms = Time.get_ticks_msec()
 	var pm := pad_mode()
 	if pm and not _pad_mode_was:
@@ -701,11 +706,12 @@ func pad_debug_text() -> String:
 	if pads.is_empty():
 		lines.append("PAD DEBUG: no controller connected")
 	else:
-		lines.append("PAD DEBUG: %s" % Input.get_joy_name(dev))
-		lines.append("GUID %s  device %d" % [Input.get_joy_guid(dev), dev])
-	var axis_names := ["LX", "LY", "RX", "RY", "LT(4)", "RT(5)"]
+		for d in pads:
+			lines.append("PAD DEBUG: %s  device %d%s" % [Input.get_joy_name(d), d, "  (active)" if d == dev else ""])
+		lines.append("GUID %s" % Input.get_joy_guid(dev))
+	var axis_names := ["LX0", "LY1", "RX2", "RY3", "LT4", "RT5", "ax6", "ax7", "ax8", "ax9"]
 	var parts: Array[String] = []
-	for a in range(6):
+	for a in range(10):
 		parts.append("%s %+.2f" % [axis_names[a], Input.get_joy_axis(dev, a)])
 	lines.append("Axes: " + "  ".join(parts))
 	lines.append("LT norm %.2f pressed %s neg-range %s btn %s" % [
@@ -719,7 +725,7 @@ func pad_debug_text() -> String:
 		str(bool(_trig_neg_range.get(JOY_AXIS_TRIGGER_RIGHT, false))),
 		str(_trig_btn.get(JOY_AXIS_TRIGGER_RIGHT, "-"))])
 	var pressed: Array[String] = []
-	for b in range(22):
+	for b in range(32):
 		if Input.is_joy_button_pressed(dev, b) or bool(_btn_event_state.get(b, false)):
 			pressed.append(str(b))
 	lines.append("Buttons down: " + (", ".join(pressed) if not pressed.is_empty() else "none"))
@@ -736,11 +742,11 @@ func pad_debug_text() -> String:
 	lines.append("Pad mode (touch FIRE/ADS ignored): %s" % str(pad_mode()))
 	lines.append("Last button event: %s" % _last_btn_event)
 	lines.append("Last trigger axis event: %s" % _last_axis_event)
-	lines.append("Pull LT/RT and watch LT(4)/RT(5): rest vs pulled values tell us the fix.")
+	lines.append("Screenshot this while holding the button that does not work.")
 	return "\n".join(lines)
 
 func _pad_fully_released() -> bool:
-	for b in range(16):
+	for b in range(32):
 		if Input.is_joy_button_pressed(pad_device_id(), b):
 			return false
 	return _normalized_trigger(JOY_AXIS_TRIGGER_LEFT) < TRIG_RELEASE \
@@ -776,14 +782,42 @@ func pad_pressed(action: String) -> bool:
 	if not pad_map.has(action):
 		return false
 	var code: int = int(pad_map[action])
+	var dev := pad_device_id()
 	if code >= TRIGGER:
-		return _trigger_pressed(code - TRIGGER)
-	return Input.is_joy_button_pressed(pad_device_id(), code) \
-		or bool(_btn_event_state.get(code, false))
+		var axis := code - TRIGGER
+		if axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT]:
+			if _trigger_pressed(axis):
+				return true
+			# Button-only trigger fallback (some pads send LT/RT as
+			# buttons 6/7 with no axis): only when that button is not
+			# assigned to another action, so Start/LS-click defaults
+			# on standard pads (EasySMX) are never double-read.
+			var fb := 6 if axis == JOY_AXIS_TRIGGER_LEFT else 7
+			if fb not in pad_map.values():
+				return Input.is_joy_button_pressed(dev, fb) or bool(_btn_event_state.get(fb, false))
+			return false
+		# Remapped to a non-trigger axis (hat/stick variant): threshold it.
+		return absf(Input.get_joy_axis(dev, axis)) > 0.6
+	if Input.is_joy_button_pressed(dev, code) or bool(_btn_event_state.get(code, false)):
+		return true
+	# D-pad-as-hat-axes fallback (axes 6/7 on some Android pads).
+	if code == JOY_BUTTON_DPAD_LEFT and Input.get_joy_axis(dev, 6) < -0.6:
+		return true
+	if code == JOY_BUTTON_DPAD_RIGHT and Input.get_joy_axis(dev, 6) > 0.6:
+		return true
+	if code == JOY_BUTTON_DPAD_UP and Input.get_joy_axis(dev, 7) < -0.6:
+		return true
+	if code == JOY_BUTTON_DPAD_DOWN and Input.get_joy_axis(dev, 7) > 0.6:
+		return true
+	return false
 
 func pad_button_name(code: int) -> String:
 	if code >= TRIGGER:
-		return "LT" if code - TRIGGER == JOY_AXIS_TRIGGER_LEFT else "RT"
+		if code - TRIGGER == JOY_AXIS_TRIGGER_LEFT:
+			return "LT"
+		if code - TRIGGER == JOY_AXIS_TRIGGER_RIGHT:
+			return "RT"
+		return "Axis %d" % (code - TRIGGER)
 	var names := {
 		JOY_BUTTON_A: "A", JOY_BUTTON_B: "B", JOY_BUTTON_X: "X", JOY_BUTTON_Y: "Y",
 		JOY_BUTTON_BACK: "Back", JOY_BUTTON_START: "Start",
@@ -818,19 +852,21 @@ func pad_look_vector() -> Vector2:
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton:
+		_pad_active_device = event.device
 		_btn_event_state[event.button_index] = event.pressed
-		_last_btn_event = "button %d %s" % [event.button_index, "down" if event.pressed else "up"]
+		_last_btn_event = "device %d button %d %s" % [event.device, event.button_index, "down" if event.pressed else "up"]
 		if event.pressed:
-			# Standard buttons are already assigned; anything else may be
-			# L2/R2 sent as buttons -- correlate it with a pulled trigger.
+			# Anything unassigned may be L2/R2 sent as a button --
+			# correlate it with a pulled trigger axis.
 			var assigned: Array = pad_map.values()
-			if event.button_index not in assigned and event.button_index > JOY_BUTTON_DPAD_RIGHT:
+			if event.button_index not in assigned:
 				_correlate_trigger_button(event.button_index)
-	elif event is InputEventJoypadMotion and event.axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT]:
-		_last_axis_event = "axis %d = %+.2f" % [event.axis, event.axis_value]
-		if event.axis_value > TRIG_PRESS:
+	elif event is InputEventJoypadMotion:
+		_pad_active_device = event.device
+		_last_axis_event = "device %d axis %d = %+.2f" % [event.device, event.axis, event.axis_value]
+		if event.axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT] and event.axis_value > TRIG_PRESS:
 			for b in _btn_event_state.keys():
-				if bool(_btn_event_state[b]) and int(b) > JOY_BUTTON_DPAD_RIGHT:
+				if bool(_btn_event_state[b]) and int(b) not in pad_map.values():
 					_correlate_trigger_button(int(b))
 	if remap_action != "":
 		if not remap_armed:
@@ -842,7 +878,7 @@ func _input(event: InputEvent) -> void:
 			_save_all()
 			get_tree().call_group("hud", "refresh_settings")
 			return
-		if event is InputEventJoypadMotion and event.axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT] and _normalized_trigger(event.axis) > 0.6:
+		if event is InputEventJoypadMotion and absf(event.axis_value) > 0.6:
 			pad_map[remap_action] = TRIGGER + event.axis
 			remap_action = ""
 			remap_armed = false
@@ -4264,6 +4300,11 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 				return
 	if int(settings.get("gamemode", 0)) > 0 and attacker_id != target_id and mp_peers.has(attacker_id) and int(mp_peers[attacker_id].get("team", 0)) == int(e.get("team", 0)):
 		return
+	# PvP damage scale (Logan: TTK too fast vs players). Host-side so
+	# every weapon/explosive/melee path is covered; NPC damage never
+	# reaches here, self-damage (own explosives) is unscaled.
+	if attacker_id != target_id and amount > 0.0:
+		amount *= PVP_DAMAGE_SCALE
 	if amount > 0.0:
 		e["regen_delay_t"] = 3.0  # health regen starts after 3 s no damage (Logan)
 	e["hp"] = float(e["hp"]) - amount

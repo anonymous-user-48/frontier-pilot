@@ -2161,7 +2161,8 @@ func _physics_process(delta: float) -> void:
 		# entered instantly on a landing-timed crouch press.
 		sliding = 0.55 if half_slide else SLIDE_TIME
 		if half_slide:
-			land_dip = maxf(land_dip, 0.05)
+			# No extra land_dip here: dip recovery read as a camera
+			# kick-up at slide start (Logan). Landing dip itself stays.
 			half_slide_t = 0.0
 		slide_input_consumed = true
 		crouch_buffer = 0.0
@@ -2203,7 +2204,9 @@ func _physics_process(delta: float) -> void:
 			# a run/crouch exit instead of being eaten in one frame.
 			ground_time = minf(ground_time, 0.0)
 	if slide_active:
-		cam_base_y = lerpf(cam_base_y, 0.12, delta * 12.0)
+		# Gentle descent (was delta*12): the fast drop made the
+		# horizon kick up at slide start (Logan). Monotonic, no overshoot.
+		cam_base_y = lerpf(cam_base_y, 0.12, 1.0 - exp(-6.0 * delta))
 		# A5 slope-aware slide: gravity along the floor tangent, so
 		# downhill slides gain speed and uphill slides bleed it.
 		var fn := get_floor_normal()
@@ -2887,8 +2890,12 @@ func _weapons(delta: float, t: Dictionary) -> void:
 	elif reload_pressed and reload_t <= 0.0 and ammo[cur] < _mag_cap() and reserve[cur] > 0:
 		_start_reload()
 	# Fire
+	# Fire on ADS (Settings, default off, touch only): holding the
+	# touch ADS button also fires. Semi/burst/charge keep their normal
+	# edge/hold rules via want_fire/prev_fire below.
 	var fire_now: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
-		or game.pad_pressed("fire") or (bool(t.get("fire", false)) and not game.pad_mode())
+		or game.pad_pressed("fire") or (bool(t.get("fire", false)) and not game.pad_mode()) \
+		or (bool(_s("fire_on_ads", false)) and bool(t.get("ads", false)) and not game.pad_mode())
 	var want_fire: bool = fire_now if weapons[cur]["auto"] else (fire_now and not prev_fire)
 	prev_fire = fire_now
 	# Charge Rifle: hold fire 0.9 s to charge, beam fires at full
@@ -4251,7 +4258,8 @@ func _hmg_mounted_process(delta: float, t: Dictionary) -> void:
 			hmg_flash_light.visible = false
 	# Fire heavy rounds
 	var fire_now: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
-		or game.pad_pressed("fire") or (bool(t.get("fire", false)) and not game.pad_mode())
+		or game.pad_pressed("fire") or (bool(t.get("fire", false)) and not game.pad_mode()) \
+		or (bool(_s("fire_on_ads", false)) and bool(t.get("ads", false)) and not game.pad_mode())
 	if fire_now and hmg_fire_cd <= 0.0:
 		if hmg_ammo > 0:
 			_hmg_shoot()
