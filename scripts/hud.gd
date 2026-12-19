@@ -30,10 +30,6 @@ var _vignette_red: ColorRect
 var _vignette_green: ColorRect
 var _vignette_red_strength := 0.0
 var _vignette_green_strength := 0.0
-var _lowhp_beat_t := 0.0
-var _lowhp_breath_next := true
-var _heartbeat_player: AudioStreamPlayer
-var _breath_player: AudioStreamPlayer
 var hp_fill: Panel
 var hp_label: Label
 var hud_weapon_rects: Array = [Rect2(), Rect2()]
@@ -414,39 +410,17 @@ func _update_vignettes(game: Node, playing: bool, delta: float) -> void:
 	_vignette_green_strength = lerpf(_vignette_green_strength, green_target, 1.0 - exp(-delta * 8.0))
 	var t := float(Time.get_ticks_msec()) / 1000.0
 	var red_show := _vignette_red_strength
-	if playing and hp_frac < 0.25 and hp_frac > 0.0:
-		red_show += 0.17 * (0.5 + 0.5 * sin(t * 6.5))  # heavy low-HP pulse
-	elif playing and hp_frac < 0.50 and hp_frac > 0.0:
-		red_show += 0.045 * (0.5 + 0.5 * sin(t * 4.5))
+	if playing and hp_frac < 0.50 and hp_frac > 0.0:
+		# Pulse quickens/deepens as HP drops: slow+subtle near 50%,
+		# fast+strong below 25% (replaces low-health sound).
+		var sev := clampf((0.50 - hp_frac) / 0.50, 0.0, 1.0)
+		var pulse_rate := lerpf(2.2, 7.5, sev)
+		var pulse_amp := lerpf(0.03, 0.22, sev * sev)
+		red_show += pulse_amp * (0.5 + 0.5 * sin(t * pulse_rate))
 	var green_show := _vignette_green_strength
 	if green_show > 0.003:
 		green_show += 0.04 * sin(t * 7.0)  # stim shimmer
 
-	# Low-health heartbeat/breathing (procedural wavs, one-shot beats
-	# scheduled by HP; stops on heal/death because we only trigger
-	# while playing and below 50% HP).
-	if playing and hp_frac > 0.0 and hp_frac < 0.50:
-		if _heartbeat_player == null:
-			_heartbeat_player = AudioStreamPlayer.new()
-			_heartbeat_player.stream = preload("res://assets/audio/heartbeat.wav")
-			add_child(_heartbeat_player)
-			_breath_player = AudioStreamPlayer.new()
-			_breath_player.stream = preload("res://assets/audio/breath.wav")
-			add_child(_breath_player)
-		_lowhp_beat_t -= delta
-		if _lowhp_beat_t <= 0.0:
-			var sev := clampf((0.50 - hp_frac) / 0.50, 0.0, 1.0)
-			_lowhp_beat_t = lerpf(1.15, 0.62, sev)
-			_heartbeat_player.volume_db = lerpf(-16.0, -6.0, sev)
-			_heartbeat_player.pitch_scale = lerpf(0.95, 1.12, sev)
-			_heartbeat_player.play()
-			if _lowhp_breath_next:
-				_breath_player.volume_db = lerpf(-20.0, -11.0, sev)
-				_breath_player.pitch_scale = lerpf(0.92, 1.08, sev)
-				_breath_player.play()
-			_lowhp_breath_next = not _lowhp_breath_next
-	else:
-		_lowhp_beat_t = 0.0
 	_vignette_red.visible = playing and red_show > 0.003
 	_vignette_green.visible = playing and green_show > 0.003
 	if _vignette_red.visible:

@@ -2069,7 +2069,8 @@ func _physics_process(delta: float) -> void:
 			_net_event("landing_roll")
 	if not on_floor:
 		prev_vy = velocity.y  # last airborne fall speed for landing dip
-	land_dip = move_toward(land_dip, 0.0, delta * 0.72)  # recover ~8/s feel
+	if sliding <= 0.0:
+		land_dip = move_toward(land_dip, 0.0, delta * 0.72)  # recover; paused mid-slide so the eye never rises while sliding (Logan)
 	move_clock += delta
 	crouch_buffer = maxf(crouch_buffer - delta, 0.0)
 	grapple_buffer = maxf(grapple_buffer - delta, 0.0)
@@ -2174,6 +2175,9 @@ func _physics_process(delta: float) -> void:
 			half_slide_t = 0.0
 		slide_input_consumed = true
 		crouch_buffer = 0.0
+		roll_t = 0.0  # no forced pitch while sliding (Logan)
+		if ground_time <= delta * 1.5:
+			land_dip = 0.0  # landed this frame: dip never rendered, drop it so it can't recover upward mid-slide
 		_haptic(10, 0.25)
 		_net_event("slide")
 		slide_hop_armed = false
@@ -2235,17 +2239,16 @@ func _physics_process(delta: float) -> void:
 			velocity.z = hvel.normalized().z * ns
 	elif crouching and on_floor:
 		speed *= 0.5
-	# Eye height: critically-damped spring, NOT a lerp. A lerp's
-	# velocity is highest on frame 1 (old slide entry: 6/s x 0.58 m
-	# = 3.5 m/s straight down; exit rise 12/s = ~7 m/s up), so the
-	# horizon kicked up at slide start and popped at exit (Logan's
-	# video). The spring starts at zero velocity, eases in/out,
-	# never overshoots. Slide eye = crouch eye (0.30, was 0.12):
-	# 0.40 m drop instead of 0.58 m.
+	# Eye height (Logan): sliding keeps the shipped dip depth
+	# (0.70 -> 0.30, a 0.40 m drop, same eye as crouch) on a gentle
+	# critically-damped spring -- zero starting velocity, eases
+	# in/out, never overshoots, so no pop up on entry or exit.
+	# Peak eye speed on slide entry/exit is ~0.82 m/s
+	# (~14 mm/frame at 60 Hz).
 	var cam_target := 0.30 if (slide_active or (crouching and on_floor)) else 0.7
 	if cam_target > 0.3 and capsule_h < 1.79 and not _can_stand():
-		cam_target = 0.3  # under a ceiling: stay low, no snap clamp
-	var cam_omega := 8.5
+		cam_target = 0.3  # under a ceiling: stay at slide/crouch height, no snap clamp
+	var cam_omega := 5.5
 	cam_y_vel += (cam_omega * cam_omega * (cam_target - cam_base_y) - 2.0 * cam_omega * cam_y_vel) * delta
 	cam_base_y += cam_y_vel * delta
 	cam.position.y = cam_base_y - land_dip
@@ -2380,14 +2383,15 @@ func _physics_process(delta: float) -> void:
 		wall_side = clampf(wall_normal.dot(transform.basis.x), -1.0, 1.0)
 		cam.rotation.z = lerpf(cam.rotation.z, -wall_side * 0.24 * clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0), clampf(delta * 9.0, 0.0, 1.0))
 	elif not wall_hanging:
-		# B7 strafe lean + slide roll; ADS removes roll for aim stability.
+		# B7 strafe lean; ADS removes roll for aim stability.
+		# No roll while sliding (Logan): lean target is neutral for
+		# the whole slide (any pre-slide lean eases out, never
+		# freezes rolled), strafe lean resumes on exit.
 		var fx := clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0)
 		var lean := (-input2.x * 0.03 if on_floor else 0.0) * fx
-		if slide_active:
-			lean += -input2.x * 0.06 * fx
 		if grapple_t > 0.0:
 			lean += clampf(input2.x * 0.08, -0.08, 0.08) * fx
-		if ads:
+		if ads or slide_active:
 			lean = 0.0
 		cam.rotation.z = lerpf(cam.rotation.z, lean, clampf(delta * 9.0, 0.0, 1.0))
 		if not on_floor:
@@ -2398,7 +2402,7 @@ func _physics_process(delta: float) -> void:
 		was_wall_running = false
 	is_wall_running_now = wall_running
 	is_slide_now = slide_active
-	if roll_t > 0.0:
+	if roll_t > 0.0 and not slide_active:
 		var roll_p := 1.0 - roll_t / 0.45
 		cam.rotation.x = pitch + cam_kick + sin(roll_p * PI) * 0.35 * clampf(float(_s("camera_fx", 1.0)), 0.0, 1.0)
 
