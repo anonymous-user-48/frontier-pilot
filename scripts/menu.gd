@@ -423,6 +423,7 @@ func _panel_box(name: String, scrollable := false) -> VBoxContainer:
 		var scroll := ScrollContainer.new()
 		_style_scroll(scroll)
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		scroll.follow_focus = true  # pad/keyboard focus scrolls into view; touch drag + fat bar scroll
 		margin.add_child(scroll)
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var pad := MarginContainer.new()  # keep rows clear of the fat scrollbar
@@ -751,7 +752,7 @@ func _build() -> void:
 
 	# ---- Multiplayer lobby: host waits here, joiners see the
 	# roster, host presses START MATCH when everyone is in. ----
-	var lob := _panel_box("lobby")
+	var lob := _panel_box("lobby", true)  # scrollable: roster + buttons overflow small screens
 	lob.add_theme_constant_override("separation", 8)
 	_make_label("LOBBY", 38, lob)
 	lobby_info_label = _make_label("", 20, lob)
