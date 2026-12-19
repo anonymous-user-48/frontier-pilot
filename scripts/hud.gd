@@ -376,7 +376,8 @@ func _process(_delta: float) -> void:
 		_speed_alpha = lerpf(_speed_alpha, target_a, clampf(_delta * 5.0, 0.0, 1.0))
 		speed_lines.alpha = _speed_alpha
 		speed_lines.queue_redraw()
-	# C3 speedometer: horizontal speed, km/h like TF2's HUD mod.
+	# C3 speedometer: horizontal speed; unit from Settings
+	# (speed_unit 0 = km/h default, 1 = mph).
 	if speed_label:
 		var show_speed: bool = show_cards and bool(game.settings.get("speedometer_on", true))
 		speed_label.visible = show_speed
@@ -385,7 +386,10 @@ func _process(_delta: float) -> void:
 			if pl:
 				var vel: Vector3 = pl.get("velocity")
 				var hs := Vector2(vel.x, vel.z).length()
-				speed_label.text = "%d km/h" % int(round(hs * 3.6))
+				if int(game.settings.get("speed_unit", 0)) == 1:
+					speed_label.text = "%d mph" % int(round(hs * 2.23694))
+				else:
+					speed_label.text = "%d km/h" % int(round(hs * 3.6))
 				speed_label.add_theme_color_override("font_color",
 					Color(1.0, 0.62, 0.15, 0.95) if hs > 11.0 else Color(1, 1, 1, 0.85))
 

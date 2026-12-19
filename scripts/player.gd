@@ -22,7 +22,9 @@ const WALLRUN_SPEED := 11.2
 const WALLRUN_ACCEL := 3.0
 const SLIDE_BOOST := 11.0  # minimum speed granted by a slideboost
 const SLIDE_BOOST_ADD := 1.6  # extra speed added on top of current momentum
-const SPEED_SANITY_CAP := 26.0  # A1: no hard ceiling; soft caps only, this is a safety net
+# No speed limit (Logan 2026-12-18): no sanity ceiling, no soft
+# cap. Boosts keep diminishing gains only; chaining slide/wall/
+# explosion/grapple can exceed any speed.
 const SLIDE_BOOST_TIMER := 1.8  # TF2 slideboost timer: one boost per string
 const SLIDE_TIME := 0.9
 const SLIDE_COOLDOWN := 0.35
@@ -139,10 +141,10 @@ var move_clock := 0.0
 var land_dip := 0.0          # B7: landing camera dip (m)
 var prev_vy := 0.0
 var cam_base_y := 0.7
+var cam_y_vel := 0.0  # critically-damped eye-height spring velocity
 var capsule_col: CollisionShape3D
 var capsule_shape: CapsuleShape3D
 var capsule_h := 1.8
-var zip_entry_speed := 14.0  # B6: zipline exit keeps entry momentum
 var wind_player: AudioStreamPlayer
 # --- Round 3 movement ---
 var slide_player: AudioStreamPlayer
@@ -240,10 +242,6 @@ var time_since_damage := 999.0
 var stim_t := 0.0
 var grapple_anchor := Vector3.ZERO
 var grapple_t := 0.0
-var zip_active := false
-var zip_a := Vector3.ZERO
-var zip_b := Vector3.ZERO
-var zip_cd := 0.0
 var grapple_line: MeshInstance3D
 var support_joints: Array = []  # wrist/cuff/elbow joint spheres
 var rev_cyl_pivot: Node3D  # revolver cylinder swing-out pivot
@@ -362,17 +360,28 @@ func move_state_flags() -> int:
 func teleport_to(pos: Vector3) -> void:
 	global_position = pos
 	velocity = Vector3.ZERO
+	cam_y_vel = 0.0
 	crouch_buffer = 0.0
 	grapple_buffer = 0.0
 	jump_buffer = 0.0
 	if has_method("reset_physics_interpolation"):
 		call("reset_physics_interpolation")
 
-func _clamp_hspeed(cap: float = SPEED_SANITY_CAP) -> void:
+# Slight speed boost when jumping off a wall (Logan): +10% horizontal
+# exit speed, gain capped at +1.0 m/s and tapering above 14 m/s
+# (diminishing gain only, no speed limit). Vertical unchanged,
+# so it adds no climb height. Crouch kick passes a smaller fraction
+# since its kick is already the biggest.
+func _wall_jump_boost(frac: float) -> void:
 	var hv := Vector3(velocity.x, 0, velocity.z)
-	if hv.length() > cap:
-		velocity.x = hv.normalized().x * cap
-		velocity.z = hv.normalized().z * cap
+	var speed := hv.length()
+	if speed < 0.1:
+		return
+	var taper := clampf(1.0 - (maxf(speed, 14.0) - 14.0) / 12.0, 0.2, 1.0)
+	var gain := minf(speed * frac, 1.0) * taper
+	var target := speed + gain
+	velocity.x = hv.normalized().x * target
+	velocity.z = hv.normalized().z * target
 
 # A6: blend a wall-jump exit direction toward camera forward (35%),
 # preserving speed magnitude. Geometry only if looking into the wall.
@@ -388,7 +397,7 @@ func _look_blend_exit() -> void:
 	if fwd.dot(wall_normal) < -0.2:
 		return
 	var dir := hv.normalized().lerp(fwd, 0.35).normalized()
-	var spd := minf(hv.length(), SPEED_SANITY_CAP)
+	var spd := hv.length()
 	velocity.x = dir.x * spd
 	velocity.z = dir.z * spd
 
@@ -411,7 +420,6 @@ func apply_explosion_boost(blast_pos: Vector3, radius: float, power := 1.0) -> v
 	var impulse := dir * mag
 	impulse.y = minf(impulse.y, minf(10.0 * power, 18.0))
 	velocity += impulse
-	_clamp_hspeed()
 	sliding = 0.0
 	jumps = mini(jumps, 1)  # double jump available after the boost
 	coyote = 0.0
@@ -2179,7 +2187,7 @@ func _physics_process(delta: float) -> void:
 			var add := SLIDE_BOOST_ADD + (1.8 if sb else 0.0) + (1.2 if stim_t > 0.0 else 0.0)
 			var gain_scale := clampf(1.0 - (maxf(hspeed, 11.0) - 11.0) / 14.0, 0.15, 1.0)
 			var floor_speed := SLIDE_BOOST + (2.6 if sb else 0.0) + (1.5 if stim_t > 0.0 else 0.0)
-			var boosted := minf(maxf(floor_speed, hspeed + add * gain_scale), SPEED_SANITY_CAP)
+			var boosted := maxf(floor_speed, hspeed + add * gain_scale)
 			velocity.x = d.x * boosted
 			velocity.z = d.z * boosted
 			hvel = Vector3(velocity.x, 0, velocity.z)
@@ -2204,9 +2212,6 @@ func _physics_process(delta: float) -> void:
 			# a run/crouch exit instead of being eaten in one frame.
 			ground_time = minf(ground_time, 0.0)
 	if slide_active:
-		# Gentle descent (was delta*12): the fast drop made the
-		# horizon kick up at slide start (Logan). Monotonic, no overshoot.
-		cam_base_y = lerpf(cam_base_y, 0.12, 1.0 - exp(-6.0 * delta))
 		# A5 slope-aware slide: gravity along the floor tangent, so
 		# downhill slides gain speed and uphill slides bleed it.
 		var fn := get_floor_normal()
@@ -2229,10 +2234,20 @@ func _physics_process(delta: float) -> void:
 			velocity.x = hvel.normalized().x * ns
 			velocity.z = hvel.normalized().z * ns
 	elif crouching and on_floor:
-		cam_base_y = lerpf(cam_base_y, 0.3, delta * 12.0)
 		speed *= 0.5
-	else:
-		cam_base_y = lerpf(cam_base_y, 0.7, delta * 12.0)
+	# Eye height: critically-damped spring, NOT a lerp. A lerp's
+	# velocity is highest on frame 1 (old slide entry: 6/s x 0.58 m
+	# = 3.5 m/s straight down; exit rise 12/s = ~7 m/s up), so the
+	# horizon kicked up at slide start and popped at exit (Logan's
+	# video). The spring starts at zero velocity, eases in/out,
+	# never overshoots. Slide eye = crouch eye (0.30, was 0.12):
+	# 0.40 m drop instead of 0.58 m.
+	var cam_target := 0.30 if (slide_active or (crouching and on_floor)) else 0.7
+	if cam_target > 0.3 and capsule_h < 1.79 and not _can_stand():
+		cam_target = 0.3  # under a ceiling: stay low, no snap clamp
+	var cam_omega := 8.5
+	cam_y_vel += (cam_omega * cam_omega * (cam_target - cam_base_y) - 2.0 * cam_omega * cam_y_vel) * delta
+	cam_base_y += cam_y_vel * delta
 	cam.position.y = cam_base_y - land_dip
 	# B4 capsule shrink: slide/crouch actually lowers the body (feet
 	# stay planted) so slides fit under obstacles; standing back up
@@ -2241,7 +2256,6 @@ func _physics_process(delta: float) -> void:
 		var want_h := 1.15 if (slide_active or (crouching and on_floor)) else 1.8
 		if want_h > capsule_h + 0.01 and not _can_stand():
 			want_h = capsule_h
-			cam_base_y = minf(cam_base_y, 0.3)
 		capsule_h = move_toward(capsule_h, want_h, delta * 6.0)
 		capsule_shape.height = capsule_h
 		capsule_col.position.y = -(1.8 - capsule_h) * 0.5
@@ -2353,11 +2367,11 @@ func _physics_process(delta: float) -> void:
 		var ref := hvel if hvel.length() > 0.5 else -transform.basis.z
 		if along.dot(ref) < 0.0:
 			along = -along
-		# TF2: wall-run speed builds gradually to its cap; entering
-		# faster than the cap decays slowly instead of snapping down.
+		# Wall-run speed builds gradually to WALLRUN_SPEED from
+		# below; entering faster keeps that speed (no decay, no
+		# speed limit — Logan).
 		var cur_along := hvel.dot(along)
-		var rate := WALLRUN_ACCEL if cur_along < WALLRUN_SPEED else 0.5  # A1: slower decay above cap
-		var boosted := move_toward(cur_along, WALLRUN_SPEED, rate * delta)
+		var boosted := cur_along if cur_along >= WALLRUN_SPEED else move_toward(cur_along, WALLRUN_SPEED, WALLRUN_ACCEL * delta)
 		# Small into-wall pressure keeps physical contact so the run holds.
 		var into := 1.0
 		velocity.x = along.x * boosted - wall_normal.x * into
@@ -2420,7 +2434,7 @@ func _physics_process(delta: float) -> void:
 				stick_hist.append([move_clock, wish.normalized()])
 			while stick_hist.size() > 0 and move_clock - float(stick_hist[0][0]) > 0.14:
 				stick_hist.remove_at(0)
-			if flick_cd <= 0.0 and not wall_running and not zip_active \
+			if flick_cd <= 0.0 and not wall_running \
 					and grapple_t <= 0.0 and input2.length() > 0.7 \
 					and bool(game.settings.get("flick_strafe_on", true)):
 				var hv0 := Vector3(velocity.x, 0, velocity.z)
@@ -2470,6 +2484,7 @@ func _physics_process(delta: float) -> void:
 			wall_hang_t = 0.0
 			velocity.y = JUMP_VEL * (1.28 if _passive() == 1 else 0.95)
 			velocity += wall_normal * 3.4
+			_wall_jump_boost(0.06)  # hang exit: smaller, it's a passive start
 			walljump_cd = 0.16
 			jumps = 1
 		elif wall_running:
@@ -2493,7 +2508,7 @@ func _physics_process(delta: float) -> void:
 			velocity += wall_normal * (3.8 if crouch_kick else 3.4) + along * kick
 			if not crouch_kick:
 				_look_blend_exit()  # A6 (crouch kick keeps harsh geometry)
-			_clamp_hspeed()
+			_wall_jump_boost(0.06 if crouch_kick else 0.10)
 			wallrun_t = 0.0
 			walljump_cd = 0.16  # brief detach, then opposite/same wall re-grab allowed (chaining)
 			wallrun_grace = 0.0
@@ -2512,12 +2527,10 @@ func _physics_process(delta: float) -> void:
 				along2 = -along2
 			velocity += wall_coyote_normal * 3.0 + along2 * 1.6
 			_look_blend_exit()
-			_clamp_hspeed()
+			_wall_jump_boost(0.10)
 			wallrun_t = 0.0
 			walljump_cd = 0.16
 			jumps = 1
-		elif _try_zip_grab():
-			jump_buffer = 0.0
 		elif coyote > 0.0:
 			jump_buffer = 0.0
 			velocity.y = JUMP_VEL * (1.30 if _passive() == 1 else 1.0)
@@ -2542,8 +2555,7 @@ func _physics_process(delta: float) -> void:
 				var wd := wish.normalized()
 				velocity.x += wd.x * 0.65
 				velocity.z += wd.z * 0.65
-				_clamp_hspeed()
-
+			
 	# FOV kick with speed (sprint / slide / wall-run), ADS overrides in _weapons
 	if not ads:
 		var sp := Vector3(velocity.x, 0, velocity.z).length()
@@ -2552,70 +2564,10 @@ func _physics_process(delta: float) -> void:
 		var frate := 5.0 if fov_t > cam.fov else 3.0
 		cam.fov = lerpf(cam.fov, fov_t, 1.0 - exp(-frate * delta))
 
-	# Ziplines: grab only on a jump press in range (see
-	# _try_zip_grab). Jump again while riding to drop off.
-	zip_cd = maxf(zip_cd - delta, 0.0)
-	if zip_active:
-		var zd := zip_b - zip_a
-		var zlen := zd.length()
-		var zdir := zd / maxf(zlen, 0.001)
-		var zt := clampf((global_position + Vector3(0, 1.6, 0) - zip_a).dot(zdir), 0.0, zlen)
-		var zpoint := zip_a + zdir * zt
-		var ztarget := zpoint - Vector3(0, 1.6, 0)
-		velocity = zdir * 17.0 + (ztarget - global_position) * 10.0
-		if jump_edge:
-			zip_active = false
-			zip_cd = 0.6
-			# B6: exit keeps entry momentum (never below the old 14).
-			velocity = zdir * maxf(zip_entry_speed, 14.0) + Vector3(0, JUMP_VEL * 0.8, 0)
-			jumps = 1
-		elif zt >= zlen - 0.6:
-			zip_active = false
-			zip_cd = 0.6
-			velocity = zdir * maxf(zip_entry_speed, 12.0)
-			if zip_b.y > zip_a.y + 4.0:
-				# Riding up a floor-to-roof line: hop inward/up so
-				# the player clears the roof edge and lands on top
-				# (full line speed would launch them skyward).
-				var inward := Vector3(zdir.x, 0, zdir.z)
-				velocity = inward.normalized() * 6.0 + Vector3.UP * 5.0
-				jumps = 1
 	_update_move_audio(delta)
 	move_and_slide()
 	_weapons(delta, t)
 
-# Zipline grab (Logan 2026-12-18): ONLY a fresh (or buffered)
-# jump press while within 2.4 m of a line grabs it. Passing near
-# a line mid-jump / falling / wall-running never auto-grabs: the
-# old 0.4 s post-press grab window is gone. Called from the jump
-# handling, so a press near a line grabs instead of double-jumping
-# (wall jumps keep priority); no line in range = normal jump.
-func _try_zip_grab() -> bool:
-	if zip_active or zip_cd > 0.0 or not game or not ("ziplines" in game):
-		return false
-	for zl in game.ziplines:
-		var za: Vector3 = zl[0]
-		var zb: Vector3 = zl[1]
-		if zl.size() > 2 and zl[2]:
-			var bd := zb - za
-			var bt := (global_position + Vector3(0, 1.6, 0) - za).dot(bd.normalized())
-			if bt > bd.length() * 0.5:
-				var btmp := za; za = zb; zb = btmp
-		elif zb.y > za.y:
-			var tmp := za; za = zb; zb = tmp
-		var zd := zb - za
-		var zlen := zd.length()
-		var zdir := zd / maxf(zlen, 0.001)
-		var zt := clampf((global_position + Vector3(0, 1.6, 0) - za).dot(zdir), 0.0, zlen)
-		var zpoint := za + zdir * zt
-		if zpoint.distance_to(global_position + Vector3(0, 1.6, 0)) < 2.4 and zt < zlen - 2.0:
-			zip_entry_speed = Vector3(velocity.x, 0, velocity.z).length()
-			zip_active = true
-			zip_a = za
-			zip_b = zb
-			jumps = 1
-			return true
-	return false
 
 # Forgiving wall detection: rays to both sides (facing-relative and
 # velocity-relative, plus forward diagonals for corners) at 3 heights,
@@ -3658,7 +3610,7 @@ func _abilities(delta: float, t: Dictionary) -> void:
 			exit_dir.y = 0.0
 			exit_dir = exit_dir.normalized() if exit_dir.length() > 0.01 else Vector3.FORWARD
 			var keep := maxf(Vector3(velocity.x, 0, velocity.z).length(), 14.0)
-			velocity = exit_dir * minf(keep, SPEED_SANITY_CAP) + Vector3.UP * 4.0
+			velocity = exit_dir * keep + Vector3.UP * 4.0
 			jumps = mini(jumps, 1)
 		else:
 			# Swing: accelerate toward anchor, reel floor, gravity x0.55
@@ -3669,8 +3621,6 @@ func _abilities(delta: float, t: Dictionary) -> void:
 			var radial := velocity.dot(gdir2)
 			if radial < 14.0:
 				velocity += gdir2 * (14.0 - radial) * minf(1.0, 10.0 * delta)
-			if velocity.length() > 24.0:
-				velocity = velocity.normalized() * 24.0
 		_update_grapple_line()
 	elif grapple_line:
 		grapple_line.visible = false

@@ -183,6 +183,7 @@ var aim_assist_check: CheckBox
 var slide_release_jump_check: CheckBox
 var flick_strafe_check: CheckBox
 var speedometer_check: CheckBox
+var speed_unit_opt: OptionButton
 var ads_hold_check: CheckBox
 var profile_name_edit: LineEdit
 var profile_email_edit: LineEdit
@@ -370,6 +371,15 @@ func _make_label(text: String, size_px: int, parent: Container) -> Label:
 	parent.add_child(l)
 	return l
 
+# Plain-language description under a setting (Logan): small grey text.
+func _desc(parent: Container, text: String) -> Label:
+	var l := _make_label(text, 17, parent)
+	l.add_theme_color_override("font_color", Color(0.62, 0.68, 0.74))
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(900, 0)
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return l
+
 
 func _style_menu_item(b: Button, primary: bool) -> Button:
 	b.custom_minimum_size = Vector2(500, 44 if primary else 39)
@@ -415,7 +425,11 @@ func _panel_box(name: String, scrollable := false) -> VBoxContainer:
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		margin.add_child(scroll)
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		scroll.add_child(v)
+		var pad := MarginContainer.new()  # keep rows clear of the fat scrollbar
+		pad.add_theme_constant_override("margin_right", 48)
+		pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.add_child(pad)
+		pad.add_child(v)
 	else:
 		margin.add_child(v)
 	panels[name] = margin
@@ -828,10 +842,10 @@ func _build() -> void:
 	# ---- Settings ----
 	var setv := _panel_box("settings", true)
 	_make_label("SETTINGS", 44, setv)
-	_add_slider(setv, "touch_sens", "Touch look sensitivity", 0.3, 2.5, 0.05)
-	_add_slider(setv, "pad_sens", "Controller look sensitivity", 0.3, 2.5, 0.05)
-	_add_slider(setv, "fov", "Field of view", 70.0, 110.0, 1.0)
-	_add_slider(setv, "menu_radio_vol", "Menu radio chatter volume", 0.0, 1.0, 0.05)
+	_add_slider(setv, "touch_sens", "Touch look sensitivity", 0.3, 2.5, 0.05, "How fast your view turns when you drag on the screen. Higher = faster.")
+	_add_slider(setv, "pad_sens", "Controller look sensitivity", 0.3, 2.5, 0.05, "How fast your view turns with the controller right stick. Higher = faster.")
+	_add_slider(setv, "fov", "Field of view", 70.0, 110.0, 1.0, "How wide your view is. Higher shows more on the sides but makes things look farther away.")
+	_add_slider(setv, "menu_radio_vol", "Menu radio chatter volume", 0.0, 1.0, 0.05, "Volume of the radio chatter in the main menu. 0 turns it off.")
 	invert_check = CheckBox.new()
 	invert_check.text = "Invert Y look"
 	invert_check.custom_minimum_size = Vector2(340, 64)
@@ -840,6 +854,7 @@ func _build() -> void:
 		game.settings["invert_y"] = on
 		game.save_settings())
 	setv.add_child(invert_check)
+	_desc(setv, "Flips up/down look, so pushing up looks down (flight-stick style).")
 	var qrow := HBoxContainer.new()
 	qrow.add_theme_constant_override("separation", 16)
 	setv.add_child(qrow)
@@ -854,6 +869,7 @@ func _build() -> void:
 		game.apply_settings()
 		game.save_settings())
 	qrow.add_child(quality_opt)
+	_desc(setv, "Lower quality runs smoother on weaker phones. It only changes shadow distance, never screen size.")
 	var drow := HBoxContainer.new()
 	drow.add_theme_constant_override("separation", 16)
 	setv.add_child(drow)
@@ -869,6 +885,7 @@ func _build() -> void:
 		if difficulty_btn:
 			difficulty_btn.text = "DIFFICULTY:  " + DIFFICULTY_NAMES[idx] + "  >")
 	drow.add_child(difficulty_opt)
+	_desc(setv, "How tough the enemy pilots are. No Enemies lets you practice movement in peace.")
 	var arow := HBoxContainer.new()
 	arow.add_theme_constant_override("separation", 16)
 	setv.add_child(arow)
@@ -882,6 +899,7 @@ func _build() -> void:
 		game.settings["aim_assist"] = idx
 		game.save_settings())
 	arow.add_child(aim_assist_opt)
+	_desc(setv, "How much the game helps your aim stick to enemies. Higher pulls your aim more.")
 	aim_assist_check = CheckBox.new()
 	aim_assist_check.text = "Aim assist enabled"
 	aim_assist_check.custom_minimum_size = Vector2(340, 64)
@@ -890,6 +908,7 @@ func _build() -> void:
 		game.settings["aim_assist_on"] = on
 		game.save_settings())
 	setv.add_child(aim_assist_check)
+	_desc(setv, "Master switch for aim help. Off means no help at any strength above.")
 	ads_hold_check = CheckBox.new()
 	ads_hold_check.text = "Hold to ADS (touch button; off = toggle)"
 	ads_hold_check.custom_minimum_size = Vector2(640, 64)
@@ -899,6 +918,7 @@ func _build() -> void:
 		game.save_settings()
 		get_tree().call_group("hud", "reset_ads_button"))
 	setv.add_child(ads_hold_check)
+	_desc(setv, "On: aim only while you hold the ADS button. Off: tap ADS once to aim, tap again to stop.")
 	slide_release_jump_check = CheckBox.new()
 	slide_release_jump_check.text = "Jump when releasing slide button"
 	slide_release_jump_check.custom_minimum_size = Vector2(560, 64)
@@ -907,6 +927,7 @@ func _build() -> void:
 		game.settings["slide_release_jump"] = on
 		game.save_settings())
 	setv.add_child(slide_release_jump_check)
+	_desc(setv, "Letting go of crouch during a slide makes you jump, for slide-hopping. Off: releasing just stands you up.")
 	flick_strafe_check = CheckBox.new()
 	flick_strafe_check.text = "Stick-flick air redirect (tap-strafe)"
 	flick_strafe_check.custom_minimum_size = Vector2(640, 64)
@@ -915,31 +936,47 @@ func _build() -> void:
 		game.settings["flick_strafe_on"] = on
 		game.save_settings())
 	setv.add_child(flick_strafe_check)
+	_desc(setv, "Flicking the move stick sideways in mid-air quickly redirects your flight. Off keeps normal air steering only.")
 	speedometer_check = CheckBox.new()
-	speedometer_check.text = "Speedometer (km/h)"
+	speedometer_check.text = "Speedometer"
 	speedometer_check.custom_minimum_size = Vector2(480, 64)
 	speedometer_check.add_theme_font_size_override("font_size", 24)
 	speedometer_check.toggled.connect(func(on: bool) -> void:
 		game.settings["speedometer_on"] = on
 		game.save_settings())
 	setv.add_child(speedometer_check)
+	_desc(setv, "Shows your speed at the bottom of the screen. It turns orange at high speed.")
+	var surow := HBoxContainer.new()
+	surow.add_theme_constant_override("separation", 16)
+	setv.add_child(surow)
+	_make_label("Speed unit", 24, surow)
+	speed_unit_opt = OptionButton.new()
+	speed_unit_opt.custom_minimum_size = Vector2(220, 64)
+	speed_unit_opt.add_theme_font_size_override("font_size", 24)
+	for u in ["km/h", "mph"]:
+		speed_unit_opt.add_item(u)
+	speed_unit_opt.item_selected.connect(func(idx: int) -> void:
+		game.settings["speed_unit"] = idx
+		game.save_settings())
+	surow.add_child(speed_unit_opt)
+	_desc(setv, "Unit for the speedometer: kilometers per hour (km/h) or miles per hour (mph).")
 	_make_label("Look / movement (round 3)", 26, setv)
-	_add_slider(setv, "alc_deadzone", "Controller look deadzone", 0.0, 0.2, 0.01)
-	_add_slider(setv, "alc_curve", "Look curve 0=Linear 1=Classic 2=Steady", 0.0, 2.0, 1.0)
-	_add_slider(setv, "alc_yaw", "Max yaw deg/s", 180.0, 450.0, 10.0)
-	_add_slider(setv, "alc_pitch", "Max pitch deg/s", 150.0, 360.0, 10.0)
-	_add_slider(setv, "alc_outer", "Look outer threshold", 0.85, 1.0, 0.01)
-	_add_slider(setv, "alc_ads_mult", "ADS look multiplier", 0.5, 1.0, 0.05)
-	_add_slider(setv, "gyro_mode", "Gyro 0=Off 1=ADS 2=Always", 0.0, 2.0, 1.0)
-	_add_slider(setv, "gyro_sens", "Gyro sensitivity", 0.5, 3.0, 0.1)
-	_add_slider(setv, "fov_kick", "Speed FOV kick strength", 0.0, 1.5, 0.1)
-	_add_slider(setv, "camera_fx", "Camera effects strength", 0.0, 1.0, 0.1)
-	_add_slider(setv, "move_audio_vol", "Movement audio volume", 0.0, 1.0, 0.05)
-	_add_slider(setv, "hitmarker_vol", "Hitmarker volume", 0.0, 1.0, 0.05)
-	_add_slider(setv, "haptics_strength", "Haptics strength", 0.0, 1.5, 0.1)
-	_add_slider(setv, "timing_forgiveness", "Timing forgiveness", 0.7, 1.5, 0.1)
-	_add_slider(setv, "sprint_mode", "Sprint 0=Auto 1=Hold 2=Toggle", 0.0, 2.0, 1.0)
-	for spec in [["touch_look_accel", "Touch look acceleration"], ["gyro_invert", "Invert gyro"], ["speed_lines_on", "Speed lines"], ["haptics_on", "Haptics (vibration)"], ["wall_assist", "Wall-run attach assist"], ["slide_assist", "Slide assist (lower speed gate)"], ["crouch_toggle", "Crouch toggle (off = hold)"], ["tech_button_on", "Contextual TECH touch button"], ["fire_on_ads", "Fire on ADS (holding touch ADS also fires)"]]:
+	_add_slider(setv, "alc_deadzone", "Controller look deadzone", 0.0, 0.2, 0.01, "How far the right stick must move before your view starts turning. Raise it if your view drifts on its own.")
+	_add_slider(setv, "alc_curve", "Look curve 0=Linear 1=Classic 2=Steady", 0.0, 2.0, 1.0, "How the right stick speeds up as you push it farther. Linear is even, Classic is gentle then fast, Steady is extra gentle for fine aim.")
+	_add_slider(setv, "alc_yaw", "Max yaw deg/s", 180.0, 450.0, 10.0, "Fastest left-right turn speed with the controller, in degrees per second.")
+	_add_slider(setv, "alc_pitch", "Max pitch deg/s", 150.0, 360.0, 10.0, "Fastest up-down turn speed with the controller, in degrees per second.")
+	_add_slider(setv, "alc_outer", "Look outer threshold", 0.85, 1.0, 0.01, "How far you must push the right stick to reach full turn speed. Lower = full speed sooner.")
+	_add_slider(setv, "alc_ads_mult", "ADS look multiplier", 0.5, 1.0, 0.05, "Turn speed while aiming down sights, compared to normal. Lower = slower, steadier aim.")
+	_add_slider(setv, "gyro_mode", "Gyro 0=Off 1=ADS 2=Always", 0.0, 2.0, 1.0, "Aim by tilting your phone. Off, only while aiming down sights, or always on.")
+	_add_slider(setv, "gyro_sens", "Gyro sensitivity", 0.5, 3.0, 0.1, "How much tilting your phone turns your view. Higher = more turn for the same tilt.")
+	_add_slider(setv, "fov_kick", "Speed FOV kick strength", 0.0, 1.5, 0.1, "How much your view widens as you go faster, for a sense of speed. 0 turns it off.")
+	_add_slider(setv, "camera_fx", "Camera effects strength", 0.0, 1.0, 0.1, "Strength of camera lean, landing dip and similar effects. 0 turns them off.")
+	_add_slider(setv, "move_audio_vol", "Movement audio volume", 0.0, 1.0, 0.05, "Volume of slide, wall-run and wind sounds.")
+	_add_slider(setv, "hitmarker_vol", "Hitmarker volume", 0.0, 1.0, 0.05, "Volume of the tick sound when your shots hit. Kill and headshot ticks are louder.")
+	_add_slider(setv, "haptics_strength", "Haptics strength", 0.0, 1.5, 0.1, "How strong the vibration feedback is.")
+	_add_slider(setv, "timing_forgiveness", "Timing forgiveness", 0.7, 1.5, 0.1, "How forgiving jump/slide timing windows are. Higher makes chained moves easier to land.")
+	_add_slider(setv, "sprint_mode", "Sprint 0=Auto 1=Hold 2=Toggle", 0.0, 2.0, 1.0, "Auto sprints when you push forward. Hold needs the sprint button held. Toggle flips sprint on/off with the button.")
+	for spec in [["touch_look_accel", "Touch look acceleration", "Fast screen drags turn extra fast, slow drags stay precise for aiming."], ["gyro_invert", "Invert gyro", "Flips the tilt direction for gyro aim."], ["speed_lines_on", "Speed lines", "Streaks at the screen edges when you move very fast."], ["haptics_on", "Haptics (vibration)", "Vibration for hits, landings, slides and other feedback."], ["wall_assist", "Wall-run attach assist", "Makes wall-runs start more easily when you touch a wall in mid-air."], ["slide_assist", "Slide assist (lower speed gate)", "Lets you start a slide at a slower speed than normal."], ["crouch_toggle", "Crouch toggle (off = hold)", "Tap crouch once to stay crouched, tap again to stand. Off: crouch only while held."], ["tech_button_on", "Contextual TECH touch button", "Shows one extra touch button that does the right move for the moment (wall-kick, air jump, slide)."], ["fire_on_ads", "Fire on ADS (holding touch ADS also fires)", "Holding the touch ADS button also shoots. Touch only; it does nothing with a controller."]]:
 		var chk := CheckBox.new()
 		chk.text = spec[1]
 		chk.custom_minimum_size = Vector2(640, 64)
@@ -950,10 +987,12 @@ func _build() -> void:
 			game.settings[k] = on
 			game.save_settings())
 		setv.add_child(chk)
+		_desc(setv, spec[2])
 	_make_label("Touch buttons", 26, setv)
-	_add_slider(setv, "btn_scale", "Button size", 0.6, 1.6, 0.05)
-	_add_slider(setv, "btn_alpha", "Button opacity", 0.15, 1.0, 0.05)
+	_add_slider(setv, "btn_scale", "Button size", 0.6, 1.6, 0.05, "Size of all on-screen touch buttons. You can also resize single buttons in Edit button positions.")
+	_add_slider(setv, "btn_alpha", "Button opacity", 0.15, 1.0, 0.05, "How see-through the on-screen touch buttons are. Lower = more see-through.")
 	_make_button("Edit button positions (drag)", setv).pressed.connect(func() -> void: game.edit_touch_buttons())
+	_desc(setv, "Drag each on-screen button where you want it. Tap a button there to resize it, fade it, or hide it (the settings gear can't be hidden).")
 	_make_button("Reset touch buttons", setv).pressed.connect(func() -> void:
 		game.settings["btn_scale"] = 1.0
 		game.settings["btn_alpha"] = 1.0
@@ -964,6 +1003,7 @@ func _build() -> void:
 		game.save_settings()
 		game.apply_settings()
 		_sync_settings())
+	_desc(setv, "Puts every touch button back to its default place, size and opacity, and un-hides hidden buttons.")
 	_make_button("Back", setv).pressed.connect(func() -> void: show_panel(back_target))
 
 	# ---- Controls ----
@@ -987,7 +1027,11 @@ func _build() -> void:
 	controls_list = VBoxContainer.new()
 	controls_list.add_theme_constant_override("separation", 8)
 	controls_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(controls_list)
+	var cpad := MarginContainer.new()
+	cpad.add_theme_constant_override("margin_right", 48)
+	cpad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(cpad)
+	cpad.add_child(controls_list)
 	var brow := HBoxContainer.new()
 	brow.add_theme_constant_override("separation", 16)
 	ctrl.add_child(brow)
@@ -995,6 +1039,7 @@ func _build() -> void:
 		game.reset_pad_map()
 		refresh_controls())
 	_make_button("Back", brow).pressed.connect(func() -> void: show_panel(back_target))
+	_desc(ctrl, "RESET puts every controller button back to the Titanfall layout and clears this controller's calibration. Remapping: tap an action above, then press the new button.")
 	pad_debug_label = _make_label("", 17, ctrl)
 	pad_debug_label.add_theme_color_override("font_color", Color(0.65, 1.0, 0.75))
 
@@ -1188,7 +1233,7 @@ func refresh_loadout() -> void:
 			Color(0.95, 0.62, 0.18) if selected else Color(0.78, 0.8, 0.84))
 	if lo_attach_open:
 		_refresh_attachments()
-func _add_slider(parent: Container, key: String, label: String, mn: float, mx: float, step: float) -> void:
+func _add_slider(parent: Container, key: String, label: String, mn: float, mx: float, step: float, desc := "") -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 16)
 	parent.add_child(row)
@@ -1205,6 +1250,8 @@ func _add_slider(parent: Container, key: String, label: String, mn: float, mx: f
 	val.custom_minimum_size = Vector2(70, 64)
 	sliders[key] = s
 	value_labels[key] = val
+	if desc != "":
+		_desc(parent, desc)
 	s.value_changed.connect(func(v: float) -> void:
 		game.settings[key] = v
 		val.text = "%.2f" % v if key != "fov" else "%d" % int(v)
@@ -1227,6 +1274,8 @@ func _sync_settings() -> void:
 		flick_strafe_check.set_pressed_no_signal(bool(game.settings.get("flick_strafe_on", true)))
 	if speedometer_check:
 		speedometer_check.set_pressed_no_signal(bool(game.settings.get("speedometer_on", true)))
+	if speed_unit_opt:
+		speed_unit_opt.select(clampi(int(game.settings.get("speed_unit", 0)), 0, 1))
 	if ads_hold_check:
 		ads_hold_check.set_pressed_no_signal(bool(game.settings.get("ads_hold", false)))
 
@@ -1245,6 +1294,25 @@ func refresh_controls() -> void:
 			awaiting_remap = true
 			b.text = "%s  —  press a button…" % game.action_label(act))
 		controls_list.add_child(b)
+		var act_desc: String = {
+			"fire": "Shoot your current weapon.",
+			"ads": "Aim down sights for accuracy. Sniper/DMR get a scope view.",
+			"tactical": "Use your tactical gear (cloak, stim, grapple or smoke).",
+			"ordnance": "Throw your lethal (frag, molotov or axe). Hold to aim the throw, release to throw.",
+			"jump": "Jump, press again in mid-air to double jump.",
+			"crouch": "Crouch, or slide when moving fast. Release during a slide to hop (if that setting is on).",
+			"reload": "Reload your weapon. Hold near things to use them.",
+			"weapon_next": "Swap between your primary and secondary weapon.",
+			"sprint": "Sprint button for Hold/Toggle sprint modes. Auto mode sprints by pushing forward.",
+			"melee": "Melee attack up close.",
+			"interact": "Use / interact, like mounting the HMG.",
+			"special": "Use your special ability (Smart Pistol, M2 HMG or shield) when it's charged.",
+			"anti_titan": "Second special / anti-Titan slot.",
+			"scoreboard": "Hold to see the scoreboard.",
+			"pause": "Open the pause menu.",
+		}.get(action, "")
+		if act_desc != "":
+			_desc(controls_list, act_desc)
 	var note := Label.new()
 	note.text = "Left stick move (auto-sprint forward; click: sprint) · Right stick look (click: melee)\nKeyboard/mouse: WASD (auto-sprint), Ctrl slide, Space jump, F melee,\nR reload, 1/2/Q swap weapons, RMB ADS, LMB fire, Esc pause."
 	note.add_theme_font_size_override("font_size", 18)

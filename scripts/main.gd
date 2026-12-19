@@ -70,7 +70,7 @@ var _last_axis_event := "none"
 # Deliberate full pull (1.0) still engages instantly.
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
-var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "hitmarker_vol": 0.85, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
+var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "speed_unit": 0, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "hitmarker_vol": 0.85, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
 	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1}
 var state := "menu"  # menu / playing / paused
 var kills := 0
@@ -164,7 +164,6 @@ const MAP_NAMES := ["GREYBOX", "VERTICALITY", "HOMESTEAD", "DEV RANGE", "GAUNTLE
 var map_root: Node3D
 var built_map := -1
 var dev_mode := false
-var ziplines: Array = []  # [[Vector3 a, Vector3 b], ...] rideable
 var player_spawn := Vector3(-78, 2, 0)
 var player_yaw := -PI / 2.0
 var enemy_spawns: Array = []
@@ -178,7 +177,7 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-5"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-6"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
 const PVP_DAMAGE_SCALE := 0.65  # player-vs-player only; NPC damage unchanged
@@ -236,14 +235,14 @@ var gauntlet_prev_best := 0.0
 var gauntlet_new_pb := false
 var gauntlet_lb_text := ""  # formatted global leaderboard / fallback
 var gauntlet_lb_busy := false
-const GAUNTLET_MEDALS := [22.0, 28.0, 35.0]  # gold / silver / bronze
+const GAUNTLET_MEDALS := [23.0, 29.0, 36.0]  # +1s: wall chain 2 section (slower than the 17 m/s ride)  # gold / silver / bronze
 # [x trigger, respawn point, split name]
 const GAUNTLET_CPS := [
 	[-56.0, Vector3(-56, 2, 0), "wall chain"],
 	[-14.0, Vector3(-18, 8, 0), "slant"],
 	[12.0, Vector3(12, 2, 0), "crouch kick"],
 	[48.0, Vector3(48, 2, 0), "slide gate"],
-	[70.0, Vector3(72, 7, 0), "zipline"],
+	[70.0, Vector3(72, 7, 0), "wall chain 2"],
 	[104.0, Vector3(104, 2, 0), "boost pad"],
 ]
 var _mp_rtt_ms := 0.0
@@ -1354,7 +1353,7 @@ func _glow_box(pos: Vector3, size: Vector3, color: Color) -> void:
 	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	map_root.add_child(mesh)
 
-# Roof slab with a hatch opening (interior zipline/stairs exit)
+# Roof slab with a hatch opening (interior climb exit)
 func _roof_hatch(cx: float, cz: float, w: float, d: float, y: float, thick: float,
 		color: Color, name: String, hx: float, hz: float, hs := 3.2) -> void:
 	var x0 := cx - w * 0.5
@@ -1450,7 +1449,7 @@ func _interior_props(cx: float, cz: float, w: float, d: float, style: String) ->
 
 
 # Invisible border walls: tall collision-only boxes aligned with each map's
-# visible perimeter, so wall-runs / grapples / ziplines / jumps from the
+# visible perimeter, so wall-runs / grapples / jumps from the
 # tallest structures (silo, towers) can never carry the player (or enemies)
 # over the edge and off the map. No mesh is created, so nothing renders.
 # x_wall/z_wall = centre distance of the visible perimeter walls;
@@ -1577,7 +1576,6 @@ func _build_map_rise() -> void:
 	# along the spine. No tall buildings: small ground rooms, low ceilings.
 	# Towering sheer perimeter walls with a top wall-run ledge; lookout
 	# towers at each end; big open pipes behind each spawn.
-	# (No ziplines on this map — Logan, 2026-12-18.)
 	var ground := Color(0.5, 0.44, 0.33)
 	var concrete := Color(0.58, 0.57, 0.55)
 	var dark := Color(0.32, 0.33, 0.36)
@@ -1664,10 +1662,10 @@ func _build_map_rise() -> void:
 			_box(map_root, Vector3(sx * 84, 9.5, pz + 2.5), Vector3(8, 4.2, 0.7), pipe_c, "SpawnPipeSide2")
 			_box(map_root, Vector3(sx * 84, 11.8, pz), Vector3(8, 0.8, 5.7), pipe_c, "SpawnPipeTop")
 		# Lookout tower in basin: hollow, door at the base, platform
-		# hatch on top (no zipline on Greybox)
-		_building(sx * 62, 0, 3.8, 12, 3.8, dark, "ZipTower",
+		# hatch on top
+		_building(sx * 62, 0, 3.8, 12, 3.8, dark, "LookoutTower",
 			[["S", 0, 1.7, 3.0], ["N", 0, 1.7, 3.0]], roof, false, false)
-		_roof_hatch(sx * 62, 0, 7, 7, 11.6, 0.8, roof, "ZipPlatform", sx * 62, 0, 3.0)
+		_roof_hatch(sx * 62, 0, 7, 7, 11.6, 0.8, roof, "LookoutPlatform", sx * 62, 0, 3.0)
 		# Slopes up to basin shed roof height (were steps)
 		for sz in [-1, 1]:
 			_slope(Vector3(sx * 59.4, 0, sz * 22), Vector3(sx * 54.4, 4.0, sz * 22), 4, concrete, "ShedSlope")
@@ -1694,7 +1692,6 @@ func _build_map_rise() -> void:
 func _build_map() -> void:
 	var want := 3 if dev_mode else clampi(int(settings.get("map", 0)), 0, 4)
 	built_map = want
-	ziplines.clear()
 	nav_extra_points.clear()
 	nav_built = false
 	nav_nodes.clear()
@@ -1881,14 +1878,6 @@ func _visual_box(pos: Vector3, size: Vector3, color: Color) -> void:
 	mesh.position = pos
 	map_root.add_child(mesh)
 
-func _zipline(a: Vector3, b: Vector3, bidirectional := false) -> void:
-	_beam(a, b, 0.07, Color(0.15, 0.16, 0.18))
-	# Anchors are visual only: a solid cube at the line end sits
-	# right where the rider's head arrives and deflects them off.
-	_visual_box(a + Vector3(0, -0.5, 0), Vector3(0.5, 1.0, 0.5), Color(0.95, 0.55, 0.15))
-	_visual_box(b + Vector3(0, -0.5, 0), Vector3(0.5, 1.0, 0.5), Color(0.95, 0.55, 0.15))
-	ziplines.append([a, b, bidirectional])
-
 # Smooth slope/ramp between two top-surface centreline points
 # (Logan 2026-12-18: stair shapes become slopes). Slab extends
 # past the low end only, so the top end is flush, no step lip.
@@ -1967,7 +1956,7 @@ func _stairs(base: Vector3, dir: Vector3, steps: int, width: float, color: Color
 	_slope(base - dir * 0.85, base + dir * (float(steps - 1) * 1.5 + 0.85) + Vector3(0, top, 0), width, color, "Slope")
 
 # Verticality: towers of staggered heights, wall-run walls, bridges,
-# rideable ziplines (jump near a line to grab, jump again to drop).
+# wall-run walls and bridges. (Ziplines removed, Logan 2026-12-18.)
 func _build_map_vertical() -> void:
 	player_spawn = Vector3(-52, 2, 52)
 	player_yaw = -PI / 4.0
@@ -1991,7 +1980,7 @@ func _build_map_vertical() -> void:
 		var h := float(tw[2])
 		var half0 := float(tw[3]) * 0.5
 		# Enterable tower: hollow atrium, doors on the centre-facing
-		# sides, lobby dressing, interior zipline from the lobby up
+		# sides, lobby dressing; wall-climb the atrium up
 		# through a roof hatch. Roof flush with walls (no overhangs).
 		var door_x := "W" if float(tw[0]) > 0 else "E"
 		var door_z := "N" if float(tw[1]) > 0 else "S"
@@ -2009,32 +1998,8 @@ func _build_map_vertical() -> void:
 		for ly in range(7, int(h) - 2, 7):
 			_glow_box(Vector3(float(tw[0]) - half0 + 0.55, float(ly), float(tw[1])),
 				Vector3(0.14, 2.6, 0.5), Color(0.45, 0.85, 0.95))
-		# (Interior ziplines removed in cleanup: 9 lines cluttered the
-		# atriums; exterior line + roof hatch is the route up.)
-		# Zipline from the floor up to the roof of every building,
-		# anchored on a ground post out from the outward face, ending
-		# at a post on the roof edge. Bidirectional: grab at the
-		# bottom to ride up, grab at the top to ride back down.
-		if absf(float(tw[0])) != absf(float(tw[1])):
-			continue  # mid towers: bridges/stairs/wall-run reach them
-		var dir2 := Vector2(signf(float(tw[0])), signf(float(tw[1])))
-		if dir2 == Vector2.ZERO:
-			dir2 = Vector2(1, -1)
-		dir2 = dir2.normalized()
-		var half := float(tw[3]) * 0.5
-		var ground_d := half + clampf(h * 0.55, 10.0, 18.0)
-		var gpos := Vector3(tw[0] + dir2.x * ground_d, 2.4, tw[1] + dir2.y * ground_d)
-		# Top anchor hangs out past the roof edge on a short arm, so a
-		# rider coming up clears the wall/roof corner instead of
-		# snagging on it, then pops up and lands on the roof.
-		var tpos := Vector3(tw[0] + dir2.x * (half + 2.5), h + 3.4, tw[1] + dir2.y * (half + 2.5))
-		var post_top := Vector3(tw[0] + dir2.x * (half - 0.6), h + 3.4, tw[1] + dir2.y * (half - 0.6))
-		# Posts offset sideways so they are not in the rider's path.
-		var perp := Vector3(-dir2.y, 0, dir2.x)
-		_box(map_root, Vector3(gpos.x, 1.2, gpos.z) + perp * 0.9, Vector3(0.5, 2.4, 0.5), dark, "ZipPost")
-		_box(map_root, Vector3(post_top.x, h + 1.3, post_top.z) + perp * 1.2, Vector3(0.5, 2.6, 0.5), dark, "ZipPost")
-		_beam(post_top + perp * 1.2, tpos, 0.18, dark)
-		_zipline(gpos, tpos, true)
+		# Roofs reached by wall-running/climbing the tower walls
+		# (ziplines removed entirely, Logan 2026-12-18).
 	# Bridges between tower roofs
 	_box(map_root, Vector3(-20, 19.65, -40), Vector3(28, 0.7, 4), roof, "Bridge")
 	_box(map_root, Vector3(20, 19.65, 40), Vector3(28, 0.7, 4), roof, "Bridge")
@@ -2057,10 +2022,6 @@ func _build_map_vertical() -> void:
 	# angle stays climbable, top flush just below the roof edge)
 	_slope(Vector3(-60.5, 0, 0), Vector3(-46.3, 13.6, 0), 5, concrete, "TowerSlope")
 	_slope(Vector3(60.5, 0, 0), Vector3(46.3, 13.6, 0), 5, concrete, "TowerSlope")
-	# Ziplines tower-to-tower and centre-out
-	# Two roof diagonals only: centre tower -> NW / SE corner roofs.
-	_zipline(Vector3(0, 33.5, 0), Vector3(-40, 27.5, -40))
-	_zipline(Vector3(0, 33.5, 0), Vector3(40, 27.5, 40))
 	_detail_vertical()
 	_sky_props(70.0, Color(0.36, 0.44, 0.55))
 
@@ -2091,16 +2052,27 @@ func _silo(cx: float, cz: float, color: Color, roof: Color) -> void:
 			body.rotation.y = ang
 	_cone(Vector3(cx, 41, cz), 6.6, 6.0, roof)
 	_cyl(Vector3(cx, 38.4, cz), 7.4, 0.8, roof, "SiloPlatform")
-	for i in 6:
-		_box(map_root, Vector3(cx + (7.2 if i % 2 == 0 else -7.2), 5.0 + float(i) * 6.0, cz),
-			Vector3(2.6, 0.6, 5), roof, "SiloLedge")
+	# Exterior spiral climb to the top platform (replaces the
+	# ziplines, Logan 2026-12-18): 14 platforms, +2.55 m each
+	# (double-jumpable), two full turns, final step flush with
+	# the platform disc top (38.8) on the south face.
+	for i in 14:
+		var ang := 0.5 + float(i) * TAU * 2.0 / 14.0
+		var dir := Vector3(sin(ang), 0, cos(ang))
+		var plat := _box(map_root, Vector3(cx, 2.8 + float(i) * 2.55, cz) + dir * 7.8,
+			Vector3(3.4, 0.6, 2.8), roof, "SiloClimb")
+		plat.rotation.y = ang
+		_detail(Vector3(cx, 3.15 + float(i) * 2.55, cz) + dir * 9.1,
+			Vector3(3.4, 0.12, 0.25), Color(0.95, 0.55, 0.15), ang)
+	var top_step := _box(map_root, Vector3(cx, 38.5, cz + 7.8),
+		Vector3(3.6, 0.6, 2.8), roof, "SiloClimbTop")
+	top_step.rotation.y = 0.0
 	_detail(Vector3(cx, 0.05, cz), Vector3(11, 0.1, 11), color.darkened(0.45), 0.0, "floor")
-	# Grain piles + crates inside, zipline up and out the top opening
+	# Grain piles + crates inside (climb is outside now)
 	_cone(Vector3(cx - 2.5, 1.1, cz - 2.5), 2.6, 2.2, Color(0.82, 0.68, 0.32))
 	_cone(Vector3(cx + 2.8, 0.9, cz - 1.5), 2.1, 1.8, Color(0.78, 0.62, 0.3))
 	_box(map_root, Vector3(cx - 3.6, 0.8, cz + 2.6), Vector3(1.7, 1.6, 1.7),
 		Color(0.72, 0.5, 0.28), "Crate")
-	_zipline(Vector3(cx, 2.4, cz + 2.0), Vector3(cx, 37.6, cz + 8.6), true)
 	nav_extra_points.append(Vector3(cx, 1, cz))
 	nav_extra_points.append(Vector3(cx, 1, cz + radius + 2.4))
 	nav_extra_points.append(Vector3(cx, 1, cz + radius - 2.4))
@@ -2126,17 +2098,15 @@ func _build_map_homestead() -> void:
 		_box(map_root, Vector3(0, 3, s * 69), Vector3(180, 6, 2), wood, "Perimeter")
 		_box(map_root, Vector3(s * 89, 3, 0), Vector3(2, 6, 140), wood, "Perimeter")
 	_add_invisible_borders(89, 69, 140, 180)
-	# Tall silo: hollow ring of wall segments with a base door, an
-	# interior zipline to a top opening onto the platform, cone cap
+	# Tall silo: hollow ring, base door, exterior spiral climb
+	# to the top platform, cone cap (no ziplines, Logan).
 	_silo(34, -34, silo_c, roof)
-	_zipline(Vector3(34, 39.5, -34), Vector3(-18, 13.5, -18))
 	# Barn: enterable, big south doors, loft floor + interior stairs.
 	# Roof slabs flush with the walls: no overhang (Logan).
 	_building(-18, -34, 30, 10, 20, barn_c, "Barn",
 		[["S", 0, 9, 6.5], "N", "E", "W"], roof, false)
 	# Peaked roof: ridge y=17 centred, eaves flush with wall top
-	# y=10, no rim/overhang (Logan, 2026-12-18). Silo zipline
-	# endpoint (-18,13.5,-18) stays clear south of the eave.
+	# y=10, no rim/overhang (Logan, 2026-12-18).
 	_peaked_roof(-18, -34, 30, 20, 10, 7.0, roof, barn_c, "BarnRoof")
 	# Loft floor over the north half + stairs up inside the west wall
 	_box(map_root, Vector3(-18, 6.1, -39), Vector3(29, 0.5, 9.5), wood, "BarnLoft")
@@ -2177,7 +2147,6 @@ func _build_map_homestead() -> void:
 		for lz in [-3.0, 3.0]:
 			_box(map_root, Vector3(-64 + lx, 9, -44 + lz), Vector3(0.7, 18, 0.7), wood, "WindmillLeg")
 	_box(map_root, Vector3(-64, 18.4, -44), Vector3(9, 0.8, 9), roof, "WindmillPlatform")
-	# (Windmill zipline removed: duplicated silo route.)
 	# Fences (wall-run / cover lines) with gaps
 	for fx in [-60, -36, 12, 36, 60]:
 		_box(map_root, Vector3(fx, 1.1, 14), Vector3(18, 2.2, 0.5), wood, "Fence")
@@ -4277,16 +4246,21 @@ func _rpc_state(pos: Vector3, vel: Vector3, yaw: float, pitch_v: float, skin: in
 		mp_peers[id] = _mp_entry("Pilot", skin)
 	var e: Dictionary = mp_peers[id]
 	var now := Time.get_ticks_msec()
-	# Host sanity: clamp impossible displacement (26 m/s ceiling x1.5 + slack)
+	# Host sanity: no speed limit (Logan) — displacement allowance
+	# scales with the faster of the previous/current reported
+	# velocity, so legit high-speed chaining is never clamped,
+	# while a teleport (big jump with no matching velocity) is.
+	if not (pos.is_finite() and vel.is_finite()):
+		return
 	if mp_is_host and e.has("last_pos"):
 		var dt_s := clampf(float(now - int(e.get("last_ms", now))) / 1000.0, 0.01, 0.25)
-		var max_disp := 26.0 * dt_s * 1.5 + 1.0
+		var prev_vel: Vector3 = e.get("target_vel", Vector3.ZERO)
+		var allow_speed := maxf(26.0, maxf(prev_vel.length(), vel.length()))
+		var max_disp := allow_speed * dt_s * 1.5 + 1.0
 		var disp: Vector3 = pos - (e["last_pos"] as Vector3)
 		if disp.length() > max_disp and bool(e["alive"]):
 			pos = (e["last_pos"] as Vector3) + disp.normalized() * max_disp
 			e["sanity_flags"] = int(e.get("sanity_flags", 0)) + 1
-	if vel.length() > 30.0:
-		vel = vel.normalized() * 30.0
 	e["last_pos"] = pos
 	e["last_ms"] = now
 	e["target_pos"] = pos
@@ -5216,10 +5190,16 @@ func _build_map_gauntlet() -> void:
 	_slope(Vector3(55.5, 0, 0), Vector3(65.5, 2.4, 0), 6, concrete, "CourseSlope")
 	_box(map_root, Vector3(68, 1.2, 0), Vector3(5, 2.4, 8), dark, "Platform")
 	_sign("slide under!", Vector3(48, 4.5, 0), -PI / 2.0, cyan, 72)
-	# 6: zipline
+	# 6: wall chain 2 (was the zipline; removed Logan 2026-12-18).
+	# Launch platform (top y=5) into opposing walls, drop to the
+	# boost pad. Same x span as the old line, so splits/PB route
+	# length is unchanged; medals +1 s for the slower section.
 	_box(map_root, Vector3(72, 2.5, 0), Vector3(6, 5, 8), dark, "Platform")
-	_zipline(Vector3(74, 7.5, 0), Vector3(104, 5.5, 0))
-	_sign("PRESS JUMP to grab zipline!", Vector3(70, 8.5, 0), -PI / 2.0, accent, 80)
+	_box(map_root, Vector3(88, 3, -3.4), Vector3(34, 6, 0.6), concrete, "Wall")
+	_box(map_root, Vector3(88, 3, 3.4), Vector3(34, 6, 0.6), concrete, "Wall")
+	_detail(Vector3(88, 6.15, -3.4), Vector3(34, 0.3, 0.9), accent)
+	_detail(Vector3(88, 6.15, 3.4), Vector3(34, 0.3, 0.9), accent)
+	_sign("wall chain!", Vector3(70, 8.5, 0), -PI / 2.0, accent, 80)
 	# 7: explosion-boost pad + finish slide gate
 	_box(map_root, Vector3(108, 0.25, 0), Vector3(8, 0.5, 8), accent, "BoostPad")
 	_sign("frag / RPG boost! (shoot your feet)", Vector3(104, 4.5, 0), -PI / 2.0, cyan, 64)
