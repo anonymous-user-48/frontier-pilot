@@ -5635,8 +5635,8 @@ func _build_map_gauntlet() -> void:
 	_g_sign("START / FINISH", 0.0, GAUNTLET_R, 7.6, accent, 128)
 	_g_sign("PILOT CERTIFICATION — GAUNTLET v3 CIRCLE", -6.0, GAUNTLET_R, 5.6, cyan, 56)
 	_g_sign("SHOOT 18 TARGETS  +2s EACH MISSED", -6.0, GAUNTLET_R, 4.2, cyan, 56)
-	_g_box(-10.0, GAUNTLET_R - 9.5, 1.4, Vector3(0.6, 2.8, 8), dark, "WeaponWall")
-	_g_sign("WEAPON WALL — ammo refilled each run", -10.0, GAUNTLET_R - 8.6, 3.6, accent, 48)
+	_g_box(-10.0, GAUNTLET_R - 6.2, 1.4, Vector3(0.6, 2.8, 8), dark, "WeaponWall")
+	_g_sign("WEAPON WALL — ammo refilled each run", -10.0, GAUNTLET_R - 5.4, 3.6, accent, 48)
 	_g_sign("slideboost!", 14.0, GAUNTLET_R, 4.6, accent, 88)
 	_g_sign("grenade clusters — splash clears 3!", 30.0, GAUNTLET_R + 5.0, 4.4, accent, 48)
 	for deg in range(55, 96, 8):
@@ -5653,11 +5653,15 @@ func _build_map_gauntlet() -> void:
 	for deg in range(145, 181, 8):
 		_g_box(float(deg), GAUNTLET_R + 4.5, 3.5, Vector3(0.6, 7, 7.6), concrete, "Wall")
 		_detail(_g_pos(float(deg), GAUNTLET_R + 4.5, 7.15), Vector3(0.9, 0.3, 7.6), accent, _g_yaw(float(deg)))
-	_g_box(168.0, GAUNTLET_R - 4.0, 1.5, Vector3(8, 3, 12), dark, "Platform")
+	_g_box(168.0, GAUNTLET_R - 3.0, 1.5, Vector3(6, 3, 12), dark, "Platform")
 	_g_sign("crouch kick ->", 142.0, GAUNTLET_R, 5.6, cyan, 72)
 	_g_sign("double-jump gate", 178.0, GAUNTLET_R, 6.8, cyan, 56)
 	_g_gate(182.0, cyan, 4.2)
-	_g_box(200.0, GAUNTLET_R, 2.2, Vector3(15, 3.0, 1.2), accent, "SlideGate")
+	# Slide gate clearance 1.45 m: sliding/crouch capsule top is
+	# 1.15 m (was 0.7 m clearance -- could not slide under, Logan);
+	# standing capsule is 1.8 m, so it still forces the slide.
+	# Width 15 spans fence to fence: no running around the ends.
+	_g_box(200.0, GAUNTLET_R, 2.65, Vector3(15, 2.4, 1.2), accent, "SlideGate")
 	_g_sign("slide under!", 194.0, GAUNTLET_R, 4.8, cyan, 80)
 	_slope(_g_pos(206.0, GAUNTLET_R, 0.2), _g_pos(216.0, GAUNTLET_R, 2.4), 8, concrete, "CourseSlope")
 	_g_box(220.0, GAUNTLET_R, 1.2, Vector3(8, 2.4, 7), dark, "Platform")
@@ -5671,6 +5675,30 @@ func _build_map_gauntlet() -> void:
 	_g_box(305.0, GAUNTLET_R, 0.25, Vector3(8, 0.5, 8), accent, "BoostPad")
 	_g_sign("frag / RPG boost! (shoot your feet)", 298.0, GAUNTLET_R, 4.8, cyan, 56)
 	_g_sign("HOME STRAIGHT — full send!", 330.0, GAUNTLET_R, 5.2, accent, 80)
+	# Enclosure (Logan 2026-12-19): continuous inner/outer barriers
+	# on both track edges (R-7 / R+7) plus a transparent canopy, so
+	# the lap cannot be shortened by running a smaller circle, cutting
+	# the infield, or leaving the course. Solid base 0-3.2 m, energy
+	# panel 3.2-16 m (see-through: hub/sky/signs stay visible), canopy
+	# at 16 m stops grapple/explosion-boost escapes over the top.
+	# Segments overlap at the joints so there are no gaps to slip
+	# through; the map optimizer merges them like the track.
+	var barrier := Color(0.2, 0.8, 0.95, 0.16)
+	var canopy := Color(0.2, 0.8, 0.95, 0.09)
+	for i in 36:
+		var bdeg := float(i) * 10.0 + 5.0
+		for r in [GAUNTLET_R - 7.0, GAUNTLET_R + 7.0]:
+			var seg: float = 2.0 * r * sin(deg_to_rad(5.0)) + 0.7
+			_g_box(bdeg, r, 1.6, Vector3(0.8, 3.2, seg), dark, "GauntletBarrierBase")
+			var panel := _g_box(bdeg, r, 9.6, Vector3(0.5, 12.8, seg), barrier, "GauntletBarrier")
+			(panel.get_child(0) as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_detail(_g_pos(bdeg, r, 3.35), Vector3(0.95, 0.3, seg), accent, _g_yaw(bdeg))
+		var roof := _g_box(bdeg, GAUNTLET_R, 16.2, Vector3(15, 0.5, 2.0 * GAUNTLET_R * sin(deg_to_rad(5.0)) + 0.7), canopy, "GauntletCanopy")
+		(roof.get_child(0) as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 24:
+		var pdeg := float(i) * 15.0
+		for r in [GAUNTLET_R - 7.0, GAUNTLET_R + 7.0]:
+			_g_box(pdeg, r, 8.0, Vector3(0.7, 16.0, 0.7), dark, "GauntletBarrierPost")
 	for cp in GAUNTLET_CPS:
 		_g_gate(float(cp[0]), cyan, 5.0)
 	_sky_props(90.0, Color(0.32, 0.4, 0.46))
@@ -5916,7 +5944,21 @@ func _gauntlet_tick(delta: float) -> void:
 		gauntlet_flash_t -= delta
 	var pos: Vector3 = player_node.global_position
 	var ang := atan2(pos.z, pos.x)
-	if not gauntlet_started and not gauntlet_finished and gauntlet_prev_angle < 0.0 and ang >= 0.0 and ang < 0.6 and Vector2(pos.x, pos.z).length() > 38.0:
+	# Enclosed course: somehow outside the ring (infield/outfield)
+	# is out of bounds -- back to the last checkpoint, no shortcut
+	# and no getting stuck outside the barriers.
+	var pos_rad := Vector2(pos.x, pos.z).length()
+	if pos_rad < 40.0 or pos_rad > 64.0 or pos.y > 20.0:
+		player_node.teleport_to(gauntlet_checkpoint)
+		player_node.yaw = gauntlet_checkpoint_yaw
+		player_node.velocity = Vector3.ZERO
+		gauntlet_prev_angle = atan2(gauntlet_checkpoint.z, gauntlet_checkpoint.x)
+		gauntlet_flash_text = "OUT OF BOUNDS — back to checkpoint"
+		gauntlet_flash_t = 2.2
+		get_tree().call_group("hud", "show_oob")
+		_update_gauntlet_label()
+		return
+	if not gauntlet_started and not gauntlet_finished and gauntlet_prev_angle < 0.0 and ang >= 0.0 and ang < 0.6 and Vector2(pos.x, pos.z).length() >= 43.0 and Vector2(pos.x, pos.z).length() <= 61.0:
 		gauntlet_started = true
 		gauntlet_t = 0.0
 		gauntlet_record = []
@@ -5929,7 +5971,8 @@ func _gauntlet_tick(delta: float) -> void:
 		_restore_gauntlet_targets()  # practice shots before the gate don't count
 	if gauntlet_started and not gauntlet_finished:
 		gauntlet_t += delta
-		if Vector2(pos.x, pos.z).length() > 30.0:
+		var rad := Vector2(pos.x, pos.z).length()
+		if rad >= 43.0 and rad <= 61.0:
 			gauntlet_progress += wrapf(ang - gauntlet_prev_angle, -PI, PI)
 		var hspd := Vector2(player_node.velocity.x, player_node.velocity.z).length()
 		gauntlet_speed_sum += hspd * delta
@@ -5961,7 +6004,7 @@ func _gauntlet_tick(delta: float) -> void:
 				gauntlet_flash_text = "%s  %.2f" % [String(cp[1]), gauntlet_t]
 			gauntlet_flash_t = 2.2
 			gauntlet_cp_idx += 1
-		if gauntlet_progress >= TAU - 0.02 and Vector2(pos.x, pos.z).length() > 38.0:
+		if gauntlet_progress >= TAU - 0.02 and rad >= 43.0 and rad <= 61.0:
 			gauntlet_finished = true
 			gauntlet_started = false
 			gauntlet_final_t = gauntlet_t + float(GAUNTLET_TARGET_TOTAL - gauntlet_targets_hit) * GAUNTLET_MISS_PENALTY
