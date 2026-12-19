@@ -70,7 +70,7 @@ var _last_axis_event := "none"
 # Deliberate full pull (1.0) still engages instantly.
 const TRIG_PRESS := 0.60
 const TRIG_RELEASE := 0.45
-var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
+var settings := {"touch_sens": 1.0, "pad_sens": 1.0, "invert_y": false, "fov": 82.0, "quality": 1, "aim_assist": 2, "aim_assist_on": true, "slide_release_jump": true, "flick_strafe_on": true, "speedometer_on": true, "alc_deadzone": 0.08, "alc_curve": 1, "alc_yaw": 300.0, "alc_pitch": 250.0, "alc_outer": 0.95, "alc_ads_mult": 0.75, "touch_look_accel": false, "gyro_mode": 0, "gyro_sens": 1.4, "gyro_invert": false, "fov_kick": 1.0, "camera_fx": 1.0, "speed_lines_on": true, "haptics_on": true, "haptics_strength": 1.0, "move_audio_vol": 0.7, "hitmarker_vol": 0.85, "wall_assist": false, "slide_assist": false, "crouch_toggle": false, "sprint_mode": 0, "timing_forgiveness": 1.0, "tech_button_on": false, "fire_on_ads": false, "gauntlet_best": 0.0, "gauntlet_runs": 0, "gauntlet_last": 0.0, "gauntlet_splits": [], "gauntlet_lb_cache": "",
 	"btn_scale": 1.0, "btn_alpha": 1.0, "btn_pos": {}, "btn_scale_map": {}, "btn_alpha_map": {}, "btn_hidden": {}, "loadout_primary": 0, "loadout_secondary": 3, "loadout_lethal": 1, "loadout_tactical": 0, "loadout_special": 0, "loadout_passive": 0, "loadout_pilot": 0, "difficulty": 1, "menu_radio_vol": 0.7, "weapon_index_v": 2, "map": 0, "player_name": "Pilot", "join_ip": "", "ads_hold": false, "gamemode": 0, "player_email": "", "profile_time": 0.0, "profile_kills": 0, "profile_deaths": 0, "weapon_kills": {}, "profile_pvp_v": 1, "pad_profiles": {}, "pad_map_v": 1}
 var state := "menu"  # menu / playing / paused
 var kills := 0
@@ -135,6 +135,7 @@ const SFX := {
 	"pistol_rack": preload("res://assets/audio/pistol_rack.wav"),
 	"dry": preload("res://assets/audio/dry.wav"),
 	"hit": preload("res://assets/audio/hit.wav"),
+	"headshot": preload("res://assets/audio/headshot.wav"),
 	"kill": preload("res://assets/audio/kill.wav"),
 	"smart_lock": preload("res://assets/audio/smart_lock.wav"),
 	"smart_fire": preload("res://assets/audio/smart_fire.wav"),
@@ -154,7 +155,7 @@ const SFX_DB := {"ar": -6.0, "smg": -2.0, "gl": -6.0, "pistol": -5.0, "lmg": -7.
 	"smg_mag_out": -2.0, "smg_mag_in": -2.0, "smg_rack": -2.0,
 	"gl_insert": 2.0, "gl_charge": -4.0, "pistol_mag": -6.0, "pistol_mag_out": -9.0,
 	"pistol_rack": -6.0, "dry": -8.0,
-	"hit": -14.0, "kill": -12.0, "smart_lock": -10.0, "smart_fire": -6.0, "axe_throw": -6.0, "hmg": -2.0, "sniper": -1.0, "sniper_mag_out": -3.0, "sniper_mag_in": -3.0, "sniper_chamber": -4.0}
+	"hit": -9.0, "headshot": -8.0, "kill": -7.0, "smart_lock": -10.0, "smart_fire": -6.0, "axe_throw": -6.0, "hmg": -2.0, "sniper": -1.0, "sniper_mag_out": -3.0, "sniper_mag_in": -3.0, "sniper_chamber": -4.0}
 var _sfx_pool: Array[AudioStreamPlayer] = []
 var _sfx_idx := 0
 var menu_cam: Camera3D
@@ -3273,6 +3274,20 @@ func play_sfx(name: String, pitch_var := 0.04, vol_add := 0.0, pitch_base := 1.0
 	ap.pitch_scale = pitch_base * randf_range(1.0 - pitch_var, 1.0 + pitch_var)
 	ap.play()
 
+var _hitmarker_snd_t := -1.0
+# CoD-like hitmarker: body tick/thock, headshot sharper/higher,
+# kill deeper double-tick. Throttled so rapid fire doesn't stack/clip.
+func play_hitmarker(kill: bool, headshot: bool = false) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	if not kill and now - _hitmarker_snd_t < 0.045:
+		return
+	_hitmarker_snd_t = now
+	var vol := float(settings.get("hitmarker_vol", 0.85))
+	if vol <= 0.01:
+		return
+	var vol_db := linear_to_db(maxf(vol, 0.0001))
+	play_sfx("kill" if kill else ("headshot" if headshot else "hit"), 0.015, vol_db)
+
 func play_sfx_3d(name: String, pos: Vector3, vol_add := 0.0, pitch_base := 1.0) -> void:
 	if not SFX.has(name):
 		return
@@ -3294,7 +3309,7 @@ func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := 
 	var hp: float = d.get_meta("hp") - amount
 	d.set_meta("hp", hp)
 	get_tree().call_group("hud", "show_hitmarker", hp <= 0.0, headshot)
-	play_sfx("kill" if hp <= 0.0 else "hit", 0.02, 0.0, 1.35 if headshot else 1.0)
+	play_hitmarker(hp <= 0.0, headshot)
 	for e in enemies:
 		if e["body"] == d:
 			e["hurt_t"] = 1.0
@@ -4339,7 +4354,7 @@ func mp_request_damage(target_id: int, amount: float, headshot: bool) -> void:
 		return  # no friendly fire in team modes
 	# Local hit feedback immediately; host confirms hp/death.
 	get_tree().call_group("hud", "show_hitmarker", false, headshot)
-	play_sfx("hit", 0.02, 0.0, 1.35 if headshot else 1.0)
+	play_hitmarker(false, headshot)
 	var origin := Vector3.ZERO
 	var dir := Vector3.FORWARD
 	if player_node and player_node.cam:
@@ -4469,7 +4484,7 @@ func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_
 		if not alive and not _mp_dead:
 			profile_record_death()
 			if not dev_mode:
-				begin_death_loadout()
+				begin_death_loadout(killer)
 			_mp_dead = true
 			_mp_respawn_t = 3.0
 			if player_node:
@@ -4482,6 +4497,7 @@ func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_
 		var victim := String(mp_peers[target_id]["name"]) if mp_peers.has(target_id) else "Pilot"
 		mp_feed("%s ▸ %s" % [killer, victim])
 		get_tree().call_group("hud", "show_hitmarker", true, false)
+		play_hitmarker(true)
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_respawn(target_id: int, pos: Vector3) -> void:
@@ -4575,7 +4591,9 @@ func _mp_test_tick(delta: float) -> void:
 			get_tree().quit()
 
 # Death -> loadout menu -> respawn (Logan)
-func begin_death_loadout() -> void:
+var death_killer_name := ""
+func begin_death_loadout(killer: String = "") -> void:
+	death_killer_name = killer
 	awaiting_respawn = true
 	state = "paused"
 	clear_input_state()

@@ -282,9 +282,29 @@ func _ready() -> void:
 	EosService.browse_updated.connect(_mp_browse_updated)
 	show_panel("main")
 
+
+# Big touch targets (Logan): wide, easy-to-grab menu scrollbar.
+func _style_scroll(sc: ScrollContainer) -> void:
+	var bar := sc.get_v_scroll_bar()
+	bar.custom_minimum_size.x = 36
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.08, 0.1, 0.14, 0.9)
+	track.set_corner_radius_all(10)
+	var grab := StyleBoxFlat.new()
+	grab.bg_color = Color(0.95, 0.55, 0.15, 0.95)
+	grab.set_corner_radius_all(10)
+	grab.content_margin_left = 6
+	grab.content_margin_right = 6
+	var grab_hi := grab.duplicate() as StyleBoxFlat
+	grab_hi.bg_color = Color(1.0, 0.68, 0.25, 1.0)
+	bar.add_theme_stylebox_override("scroll", track)
+	bar.add_theme_stylebox_override("grabber", grab)
+	bar.add_theme_stylebox_override("grabber_highlight", grab_hi)
+	bar.add_theme_stylebox_override("grabber_pressed", grab_hi)
+
 func _style_btn(b: Button) -> Button:
-	b.custom_minimum_size = Vector2(340, 64)
-	b.add_theme_font_size_override("font_size", 28)
+	b.custom_minimum_size = Vector2(360, 72)
+	b.add_theme_font_size_override("font_size", 30)
 	var normal := StyleBoxFlat.new()
 	normal.bg_color = Color(0.08, 0.1, 0.14, 0.85)
 	normal.border_color = Color(0.95, 0.55, 0.15, 0.9)
@@ -306,8 +326,8 @@ func _style_btn(b: Button) -> Button:
 # Titanfall-style loadout row: dark translucent angular panel,
 # thick orange left bar, white/orange focus fill. No rounded card look.
 func _style_loadout_btn(b: Button) -> Button:
-	b.custom_minimum_size = Vector2(760, 66)
-	b.add_theme_font_size_override("font_size", 20)
+	b.custom_minimum_size = Vector2(760, 74)
+	b.add_theme_font_size_override("font_size", 23)
 	b.add_theme_color_override("font_color", Color(0.88, 0.90, 0.93))
 	b.add_theme_color_override("font_hover_color", Color(1, 1, 1))
 	b.add_theme_color_override("font_focus_color", Color(1, 1, 1))
@@ -352,8 +372,8 @@ func _make_label(text: String, size_px: int, parent: Container) -> Label:
 
 
 func _style_menu_item(b: Button, primary: bool) -> Button:
-	b.custom_minimum_size = Vector2(430, 38 if primary else 32)
-	b.add_theme_font_size_override("font_size", 34 if primary else 24)
+	b.custom_minimum_size = Vector2(500, 44 if primary else 39)
+	b.add_theme_font_size_override("font_size", 33 if primary else 25)
 	b.add_theme_color_override("font_color", Color(0.78, 0.8, 0.84))
 	b.add_theme_color_override("font_hover_color", Color(1, 1, 1))
 	b.add_theme_color_override("font_focus_color", Color(1, 1, 1))
@@ -391,6 +411,7 @@ func _panel_box(name: String, scrollable := false) -> VBoxContainer:
 	v.add_theme_constant_override("separation", 14)
 	if scrollable:
 		var scroll := ScrollContainer.new()
+		_style_scroll(scroll)
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		margin.add_child(scroll)
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -430,26 +451,26 @@ func _build() -> void:
 	left.anchor_left = 0.0
 	left.anchor_top = 0.0
 	left.offset_left = 86
-	left.offset_top = 14
+	left.offset_top = 6
 	left.offset_right = 760
 	left.offset_bottom = 820
-	left.add_theme_constant_override("separation", 3)
+	left.add_theme_constant_override("separation", 1)
 	main_root.add_child(left)
 	var title_row := HBoxContainer.new()
 	title_row.add_theme_constant_override("separation", 16)
 	left.add_child(title_row)
-	var title := _make_label("FRONTIER", 74, title_row)
+	var title := _make_label("FRONTIER", 58, title_row)
 	title.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
 	var bar := ColorRect.new()
 	bar.color = Color(0.2, 0.75, 0.9)
-	bar.custom_minimum_size = Vector2(6, 78)
+	bar.custom_minimum_size = Vector2(6, 66)
 	title_row.add_child(bar)
-	var title2 := _make_label("PILOT", 74, title_row)
+	var title2 := _make_label("PILOT", 58, title_row)
 	title2.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
 	var early := _make_label("E A R L Y   A C C E S S   ·   " + game.game_version(), 21, left)
 	early.add_theme_color_override("font_color", Color(0.95, 0.55, 0.15))
 	var spacer := Control.new()
-	spacer.custom_minimum_size = Vector2(1, 4)
+	spacer.custom_minimum_size = Vector2(1, 6)
 	left.add_child(spacer)
 	_make_menu_item("PLAY", left, true).pressed.connect(func() -> void: game.start_game())
 	main_map_btn = _make_menu_item("MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 4)] + "  >", left)
@@ -471,7 +492,7 @@ func _build() -> void:
 	main_mode_btn = _make_menu_item("GAMEMODE:  " + game.GAMEMODE_NAMES[clampi(int(game.settings.get("gamemode", 0)), 0, 3)] + "  >", left)
 	main_mode_desc = _make_label(GAMEMODE_DESCRIPTIONS[clampi(int(game.settings.get("gamemode", 0)), 0, 3)], 17, left)
 	main_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	main_mode_desc.custom_minimum_size = Vector2(600, 0)
+	main_mode_desc.custom_minimum_size = Vector2(600, 26)
 	main_mode_desc.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
 	main_mode_btn.pressed.connect(func() -> void:
 		var cur := (int(game.settings.get("gamemode", 0)) + 1) % 4
@@ -595,8 +616,8 @@ func _build() -> void:
 	var lo_back := _style_loadout_btn(Button.new())
 	lo_back.text = "← BACK"
 	lo_cat_view.add_child(lo_back)
-	lo_back.custom_minimum_size = Vector2(220, 44)
-	lo_back.add_theme_font_size_override("font_size", 16)
+	lo_back.custom_minimum_size = Vector2(220, 64)
+	lo_back.add_theme_font_size_override("font_size", 20)
 	lo_back.pressed.connect(func() -> void: _go_back())
 	# Item view (filled per category)
 	lo_item_view = VBoxContainer.new()
@@ -606,6 +627,7 @@ func _build() -> void:
 	lo_item_title = _make_label("", 20, lo_item_view)
 	lo_item_title.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
 	var lo_scroll := ScrollContainer.new()
+	_style_scroll(lo_scroll)
 	lo_scroll.custom_minimum_size = Vector2(780, 540)
 	lo_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	lo_item_view.add_child(lo_scroll)
@@ -615,8 +637,8 @@ func _build() -> void:
 	var lo_item_back := _style_loadout_btn(Button.new())
 	lo_item_back.text = "← SLOTS"
 	lo_item_view.add_child(lo_item_back)
-	lo_item_back.custom_minimum_size = Vector2(220, 44)
-	lo_item_back.add_theme_font_size_override("font_size", 16)
+	lo_item_back.custom_minimum_size = Vector2(220, 64)
+	lo_item_back.add_theme_font_size_override("font_size", 20)
 	lo_item_back.pressed.connect(func() -> void: _go_back())
 	# Attachments view (Y / tap ATTACHMENTS in loadout)
 	lo_attach_view = VBoxContainer.new()
@@ -631,8 +653,8 @@ func _build() -> void:
 	var lo_attach_back := _style_loadout_btn(Button.new())
 	lo_attach_back.text = "← BACK"
 	lo_attach_view.add_child(lo_attach_back)
-	lo_attach_back.custom_minimum_size = Vector2(220, 44)
-	lo_attach_back.add_theme_font_size_override("font_size", 16)
+	lo_attach_back.custom_minimum_size = Vector2(220, 64)
+	lo_attach_back.add_theme_font_size_override("font_size", 20)
 	lo_attach_back.pressed.connect(func() -> void: _go_back())
 
 	# ---- Multiplayer: EOS online lobbies + LAN/IP fallback ----
@@ -641,7 +663,7 @@ func _build() -> void:
 	_make_label("MULTIPLAYER", 38, mpv)
 	_make_label("Your pilot name", 22, mpv)
 	mp_name_edit = LineEdit.new()
-	mp_name_edit.custom_minimum_size = Vector2(520, 44)
+	mp_name_edit.custom_minimum_size = Vector2(520, 64)
 	mp_name_edit.add_theme_font_size_override("font_size", 26)
 	mp_name_edit.max_length = 16
 	mp_name_edit.placeholder_text = "Pilot"
@@ -662,7 +684,7 @@ func _build() -> void:
 	code_row.add_theme_constant_override("separation", 16)
 	mpv.add_child(code_row)
 	mp_code_edit = LineEdit.new()
-	mp_code_edit.custom_minimum_size = Vector2(340, 48)
+	mp_code_edit.custom_minimum_size = Vector2(340, 64)
 	mp_code_edit.add_theme_font_size_override("font_size", 28)
 	mp_code_edit.max_length = 6
 	mp_code_edit.placeholder_text = "JOIN CODE"
@@ -679,14 +701,14 @@ func _build() -> void:
 	mp_status_label = _make_label("", 20, mpv)
 	mp_status_label.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
 	mp_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	mp_status_label.custom_minimum_size = Vector2(900, 44)
+	mp_status_label.custom_minimum_size = Vector2(900, 64)
 	_make_label("NEARBY LAN LOBBIES (same Wi-Fi)", 22, mpv)
 	mp_nearby_box = VBoxContainer.new()
 	mp_nearby_box.add_theme_constant_override("separation", 8)
 	mpv.add_child(mp_nearby_box)
 	_make_label("LAN / DIRECT IP — same Wi-Fi (internet needs UDP 24565 forwarded)", 22, mpv)
 	mp_ip_edit = LineEdit.new()
-	mp_ip_edit.custom_minimum_size = Vector2(520, 44)
+	mp_ip_edit.custom_minimum_size = Vector2(520, 64)
 	mp_ip_edit.add_theme_font_size_override("font_size", 26)
 	mp_ip_edit.placeholder_text = "192.168.1.20, 192.168.1.20:24565, or FP-XXXXXXX"
 	mp_ip_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
@@ -707,7 +729,7 @@ func _build() -> void:
 	mp_cancel_btn.pressed.connect(func() -> void: game.mp_cancel_join())
 	_make_label("Host picks map + gamemode in the lobby. NPC enemies are off; pause does not stop the match.", 17, mpv)
 	for btn in mpv.find_children("*", "Button", true, false):
-		(btn as Button).custom_minimum_size.y = 48
+		(btn as Button).custom_minimum_size.y = 64
 		(btn as Button).add_theme_font_size_override("font_size", 23)
 	var mp_back := _make_button("Back", mpv)
 	mp_back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
@@ -721,29 +743,29 @@ func _build() -> void:
 	lobby_info_label = _make_label("", 20, lob)
 	lobby_info_label.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
 	lobby_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lobby_info_label.custom_minimum_size = Vector2(1000, 50)
+	lobby_info_label.custom_minimum_size = Vector2(1000, 64)
 	var lob_copy_row := HBoxContainer.new()
 	lob_copy_row.add_theme_constant_override("separation", 16)
 	lob.add_child(lob_copy_row)
 	lobby_copy_btn = _make_button("COPY ADDRESS", lob_copy_row)
-	lobby_copy_btn.custom_minimum_size = Vector2(380, 52)
+	lobby_copy_btn.custom_minimum_size = Vector2(380, 64)
 	lobby_copy_btn.pressed.connect(func() -> void:
 		if String(game.get("mp_transport")) == "eos":
 			_mp_copy(String(game.get("mp_join_code")), "join code")
 		else:
 			_mp_copy(game.mp_lan_address_text(), "LAN address"))
 	lobby_copy_code_btn = _make_button("COPY SHARE CODE", lob_copy_row)
-	lobby_copy_code_btn.custom_minimum_size = Vector2(380, 52)
+	lobby_copy_code_btn.custom_minimum_size = Vector2(380, 64)
 	lobby_copy_code_btn.pressed.connect(func() -> void: _mp_copy(game.mp_lan_share_code(), "share code"))
 	var lob_opts := HBoxContainer.new()
 	lob_opts.add_theme_constant_override("separation", 16)
 	lob.add_child(lob_opts)
 	lobby_map_btn = _make_button("MAP:  GREYBOX  >", lob_opts)
-	lobby_map_btn.custom_minimum_size = Vector2(380, 48)
+	lobby_map_btn.custom_minimum_size = Vector2(380, 64)
 	lobby_map_btn.add_theme_font_size_override("font_size", 22)
 	lobby_map_btn.pressed.connect(func() -> void: game.mp_lobby_cycle_map())
 	lobby_mode_btn = _make_button("GAMEMODE:  ATTRITION  >", lob_opts)
-	lobby_mode_btn.custom_minimum_size = Vector2(520, 48)
+	lobby_mode_btn.custom_minimum_size = Vector2(520, 64)
 	lobby_mode_btn.add_theme_font_size_override("font_size", 22)
 	lobby_mode_btn.pressed.connect(func() -> void: game.mp_lobby_cycle_gamemode())
 	_make_label("PILOTS IN LOBBY", 20, lob)
@@ -755,10 +777,10 @@ func _build() -> void:
 	lob_row.add_theme_constant_override("separation", 16)
 	lob.add_child(lob_row)
 	lobby_start_btn = _make_button("▶  START MATCH", lob_row)
-	lobby_start_btn.custom_minimum_size = Vector2(380, 56)
+	lobby_start_btn.custom_minimum_size = Vector2(380, 64)
 	lobby_start_btn.pressed.connect(func() -> void: game.mp_start_match())
 	var lob_leave := _make_button("LEAVE LOBBY", lob_row)
-	lob_leave.custom_minimum_size = Vector2(320, 56)
+	lob_leave.custom_minimum_size = Vector2(320, 64)
 	lob_leave.pressed.connect(func() -> void:
 		game.mp_leave_lobby()
 		show_panel("multiplayer"))
@@ -768,14 +790,14 @@ func _build() -> void:
 	_make_label("PLAYER PROFILE", 44, prof)
 	_make_label("Pilot name (shown in multiplayer)", 22, prof)
 	profile_name_edit = LineEdit.new()
-	profile_name_edit.custom_minimum_size = Vector2(520, 56)
+	profile_name_edit.custom_minimum_size = Vector2(520, 64)
 	profile_name_edit.add_theme_font_size_override("font_size", 26)
 	profile_name_edit.max_length = 16
 	profile_name_edit.placeholder_text = "Pilot"
 	prof.add_child(profile_name_edit)
 	_make_label("Email address", 22, prof)
 	profile_email_edit = LineEdit.new()
-	profile_email_edit.custom_minimum_size = Vector2(520, 56)
+	profile_email_edit.custom_minimum_size = Vector2(520, 64)
 	profile_email_edit.add_theme_font_size_override("font_size", 26)
 	profile_email_edit.placeholder_text = "you@example.com"
 	profile_email_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_EMAIL_ADDRESS
@@ -812,7 +834,7 @@ func _build() -> void:
 	_add_slider(setv, "menu_radio_vol", "Menu radio chatter volume", 0.0, 1.0, 0.05)
 	invert_check = CheckBox.new()
 	invert_check.text = "Invert Y look"
-	invert_check.custom_minimum_size = Vector2(340, 52)
+	invert_check.custom_minimum_size = Vector2(340, 64)
 	invert_check.add_theme_font_size_override("font_size", 24)
 	invert_check.toggled.connect(func(on: bool) -> void:
 		game.settings["invert_y"] = on
@@ -823,7 +845,7 @@ func _build() -> void:
 	setv.add_child(qrow)
 	_make_label("Graphics quality", 24, qrow)
 	quality_opt = OptionButton.new()
-	quality_opt.custom_minimum_size = Vector2(220, 52)
+	quality_opt.custom_minimum_size = Vector2(220, 64)
 	quality_opt.add_theme_font_size_override("font_size", 24)
 	for q in ["Low (fastest)", "Balanced", "High"]:
 		quality_opt.add_item(q)
@@ -837,7 +859,7 @@ func _build() -> void:
 	setv.add_child(drow)
 	_make_label("Difficulty", 24, drow)
 	difficulty_opt = OptionButton.new()
-	difficulty_opt.custom_minimum_size = Vector2(220, 52)
+	difficulty_opt.custom_minimum_size = Vector2(220, 64)
 	difficulty_opt.add_theme_font_size_override("font_size", 24)
 	for dn in ["Easy", "Normal", "Hard", "No Enemies"]:
 		difficulty_opt.add_item(dn)
@@ -852,7 +874,7 @@ func _build() -> void:
 	setv.add_child(arow)
 	_make_label("Aim assist", 24, arow)
 	aim_assist_opt = OptionButton.new()
-	aim_assist_opt.custom_minimum_size = Vector2(220, 52)
+	aim_assist_opt.custom_minimum_size = Vector2(220, 64)
 	aim_assist_opt.add_theme_font_size_override("font_size", 24)
 	for a in ["Off", "Low", "Normal", "High"]:
 		aim_assist_opt.add_item(a)
@@ -862,7 +884,7 @@ func _build() -> void:
 	arow.add_child(aim_assist_opt)
 	aim_assist_check = CheckBox.new()
 	aim_assist_check.text = "Aim assist enabled"
-	aim_assist_check.custom_minimum_size = Vector2(340, 52)
+	aim_assist_check.custom_minimum_size = Vector2(340, 64)
 	aim_assist_check.add_theme_font_size_override("font_size", 24)
 	aim_assist_check.toggled.connect(func(on: bool) -> void:
 		game.settings["aim_assist_on"] = on
@@ -870,7 +892,7 @@ func _build() -> void:
 	setv.add_child(aim_assist_check)
 	ads_hold_check = CheckBox.new()
 	ads_hold_check.text = "Hold to ADS (touch button; off = toggle)"
-	ads_hold_check.custom_minimum_size = Vector2(640, 52)
+	ads_hold_check.custom_minimum_size = Vector2(640, 64)
 	ads_hold_check.add_theme_font_size_override("font_size", 24)
 	ads_hold_check.toggled.connect(func(on: bool) -> void:
 		game.settings["ads_hold"] = on
@@ -879,7 +901,7 @@ func _build() -> void:
 	setv.add_child(ads_hold_check)
 	slide_release_jump_check = CheckBox.new()
 	slide_release_jump_check.text = "Jump when releasing slide button"
-	slide_release_jump_check.custom_minimum_size = Vector2(560, 52)
+	slide_release_jump_check.custom_minimum_size = Vector2(560, 64)
 	slide_release_jump_check.add_theme_font_size_override("font_size", 24)
 	slide_release_jump_check.toggled.connect(func(on: bool) -> void:
 		game.settings["slide_release_jump"] = on
@@ -887,7 +909,7 @@ func _build() -> void:
 	setv.add_child(slide_release_jump_check)
 	flick_strafe_check = CheckBox.new()
 	flick_strafe_check.text = "Stick-flick air redirect (tap-strafe)"
-	flick_strafe_check.custom_minimum_size = Vector2(640, 52)
+	flick_strafe_check.custom_minimum_size = Vector2(640, 64)
 	flick_strafe_check.add_theme_font_size_override("font_size", 24)
 	flick_strafe_check.toggled.connect(func(on: bool) -> void:
 		game.settings["flick_strafe_on"] = on
@@ -895,7 +917,7 @@ func _build() -> void:
 	setv.add_child(flick_strafe_check)
 	speedometer_check = CheckBox.new()
 	speedometer_check.text = "Speedometer (km/h)"
-	speedometer_check.custom_minimum_size = Vector2(480, 52)
+	speedometer_check.custom_minimum_size = Vector2(480, 64)
 	speedometer_check.add_theme_font_size_override("font_size", 24)
 	speedometer_check.toggled.connect(func(on: bool) -> void:
 		game.settings["speedometer_on"] = on
@@ -913,13 +935,14 @@ func _build() -> void:
 	_add_slider(setv, "fov_kick", "Speed FOV kick strength", 0.0, 1.5, 0.1)
 	_add_slider(setv, "camera_fx", "Camera effects strength", 0.0, 1.0, 0.1)
 	_add_slider(setv, "move_audio_vol", "Movement audio volume", 0.0, 1.0, 0.05)
+	_add_slider(setv, "hitmarker_vol", "Hitmarker volume", 0.0, 1.0, 0.05)
 	_add_slider(setv, "haptics_strength", "Haptics strength", 0.0, 1.5, 0.1)
 	_add_slider(setv, "timing_forgiveness", "Timing forgiveness", 0.7, 1.5, 0.1)
 	_add_slider(setv, "sprint_mode", "Sprint 0=Auto 1=Hold 2=Toggle", 0.0, 2.0, 1.0)
 	for spec in [["touch_look_accel", "Touch look acceleration"], ["gyro_invert", "Invert gyro"], ["speed_lines_on", "Speed lines"], ["haptics_on", "Haptics (vibration)"], ["wall_assist", "Wall-run attach assist"], ["slide_assist", "Slide assist (lower speed gate)"], ["crouch_toggle", "Crouch toggle (off = hold)"], ["tech_button_on", "Contextual TECH touch button"], ["fire_on_ads", "Fire on ADS (holding touch ADS also fires)"]]:
 		var chk := CheckBox.new()
 		chk.text = spec[1]
-		chk.custom_minimum_size = Vector2(640, 52)
+		chk.custom_minimum_size = Vector2(640, 64)
 		chk.add_theme_font_size_override("font_size", 24)
 		chk.set_pressed_no_signal(bool(game.settings.get(spec[0], false)))
 		var k: String = spec[0]
@@ -957,6 +980,7 @@ func _build() -> void:
 	_make_button("SKIP (use default)", cal_row).pressed.connect(func() -> void: _cal_skip())
 	_make_button("CANCEL calibration", cal_row).pressed.connect(func() -> void: _cal_cancel())
 	var scroll := ScrollContainer.new()
+	_style_scroll(scroll)
 	scroll.custom_minimum_size = Vector2(620, 330)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	ctrl.add_child(scroll)
@@ -1032,7 +1056,7 @@ func _open_loadout_category(cat: String) -> void:
 	if cat in ["primary", "secondary"]:
 		var abtn := _style_loadout_btn(Button.new())
 		lo_items_box.add_child(abtn)
-		abtn.custom_minimum_size = Vector2(760, 52)
+		abtn.custom_minimum_size = Vector2(760, 64)
 		abtn.add_theme_font_size_override("font_size", 18)
 		abtn.text = "⚙ ATTACHMENTS  (Y / tap)  —  %s" % _lo_item_name(cat, _lo_selected(cat))
 		var acat: String = cat
@@ -1040,8 +1064,8 @@ func _open_loadout_category(cat: String) -> void:
 	for idx in items:
 		var b := _style_loadout_btn(Button.new())
 		lo_items_box.add_child(b)
-		b.custom_minimum_size = Vector2(760, 62)
-		b.add_theme_font_size_override("font_size", 16)
+		b.custom_minimum_size = Vector2(760, 64)
+		b.add_theme_font_size_override("font_size", 20)
 		b.icon = _weapon_silhouette(idx) if cat in ["primary", "secondary"] else _item_icon(icons[cat][idx])
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -1105,7 +1129,7 @@ func _refresh_attachments() -> void:
 	for row in rows:
 		var ab := _style_loadout_btn(Button.new())
 		lo_attach_box.add_child(ab)
-		ab.custom_minimum_size = Vector2(760, 56)
+		ab.custom_minimum_size = Vector2(760, 64)
 		ab.add_theme_font_size_override("font_size", 18)
 		ab.text = row[1] + "   (tap / A to change)"
 		attach_buttons[row[0]] = ab
@@ -1169,16 +1193,16 @@ func _add_slider(parent: Container, key: String, label: String, mn: float, mx: f
 	row.add_theme_constant_override("separation", 16)
 	parent.add_child(row)
 	var l := _make_label(label, 24, row)
-	l.custom_minimum_size = Vector2(360, 52)
+	l.custom_minimum_size = Vector2(360, 64)
 	var s := HSlider.new()
 	s.min_value = mn
 	s.max_value = mx
 	s.step = step
-	s.custom_minimum_size = Vector2(320, 52)
+	s.custom_minimum_size = Vector2(320, 64)
 	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(s)
 	var val := _make_label("", 24, row)
-	val.custom_minimum_size = Vector2(70, 52)
+	val.custom_minimum_size = Vector2(70, 64)
 	sliders[key] = s
 	value_labels[key] = val
 	s.value_changed.connect(func(v: float) -> void:
@@ -1211,7 +1235,7 @@ func refresh_controls() -> void:
 		c.queue_free()
 	for action in game.pad_map.keys():
 		var b := _style_btn(Button.new())
-		b.custom_minimum_size = Vector2(600, 54)
+		b.custom_minimum_size = Vector2(600, 64)
 		b.add_theme_font_size_override("font_size", 23)
 		b.text = "%s  —  %s" % [game.action_label(action), game.pad_action_display(action)]
 		var act: String = action
@@ -1299,7 +1323,7 @@ func mp_nearby_updated() -> void:
 		if not bool(e["version_ok"]):
 			label += "  (different version %s — update to join)" % String(e["version"])
 		var btn := _make_button("JOIN  " + label, mp_nearby_box)
-		btn.custom_minimum_size = Vector2(980, 52)
+		btn.custom_minimum_size = Vector2(980, 64)
 		btn.add_theme_font_size_override("font_size", 21)
 		btn.disabled = not bool(e["version_ok"]) or int(e["players"]) >= int(e["max_players"])
 		var addr := "%s:%d" % [String(e["ip"]), int(e["port"])]
@@ -1337,7 +1361,7 @@ func _mp_browse_updated(results: Array) -> void:
 			label += "  (different version %s — update to join)" % String(info.get("version", "?"))
 		var idx := int(info.get("index", 0))
 		var btn := _make_button("JOIN  " + label, mp_browse_box)
-		btn.custom_minimum_size = Vector2(980, 52)
+		btn.custom_minimum_size = Vector2(980, 64)
 		btn.add_theme_font_size_override("font_size", 21)
 		btn.disabled = not bool(info.get("version_ok", true))
 		btn.pressed.connect(func() -> void:
@@ -1522,9 +1546,45 @@ func _adjust_selected(d: int) -> void:
 	else:
 		_move_sel(d)
 
+var _you_died_overlay: Control
 func show_death_loadout() -> void:
 	back_target = "main"
-	show_panel("loadout")
+	# YOU DIED overlay first (~1.8s), then the loadout screen.
+	visible = true
+	if _you_died_overlay == null:
+		_you_died_overlay = Control.new()
+		_you_died_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_you_died_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+		_you_died_overlay.z_index = 200
+		var dim := ColorRect.new()
+		dim.color = Color(0.05, 0.0, 0.0, 0.72)
+		dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_you_died_overlay.add_child(dim)
+		var vb := VBoxContainer.new()
+		vb.set_anchors_preset(Control.PRESET_CENTER)
+		vb.alignment = BoxContainer.ALIGNMENT_CENTER
+		vb.add_theme_constant_override("separation", 10)
+		_you_died_overlay.add_child(vb)
+		var title := _make_label("YOU DIED", 92, vb)
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		title.add_theme_color_override("font_color", Color(0.92, 0.16, 0.1))
+		var sub := _make_label("", 30, vb)
+		sub.name = "YouDiedSub"
+		sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		root.add_child(_you_died_overlay)
+	var killer := String(game.get("death_killer_name")) if game else ""
+	var sub_lbl := _you_died_overlay.find_child("YouDiedSub") as Label
+	if sub_lbl:
+		sub_lbl.text = ("Taken down by %s" % killer) if killer != "" else "Pick your loadout and get back in"
+	_you_died_overlay.visible = true
+	_you_died_overlay.modulate.a = 1.0
+	var tw := create_tween()
+	tw.tween_interval(1.45)
+	tw.tween_property(_you_died_overlay, "modulate:a", 0.0, 0.35)
+	tw.tween_callback(func() -> void:
+		_you_died_overlay.visible = false
+		if bool(game.get("awaiting_respawn")):
+			show_panel("loadout"))
 
 func _go_back() -> void:
 	if bool(game.get("awaiting_respawn")) and current_panel == "loadout" and lo_current_cat == "" and not lo_attach_open:

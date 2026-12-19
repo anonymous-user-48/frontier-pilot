@@ -30,6 +30,10 @@ var _vignette_red: ColorRect
 var _vignette_green: ColorRect
 var _vignette_red_strength := 0.0
 var _vignette_green_strength := 0.0
+var _lowhp_beat_t := 0.0
+var _lowhp_breath_next := true
+var _heartbeat_player: AudioStreamPlayer
+var _breath_player: AudioStreamPlayer
 var hp_fill: Panel
 var hp_label: Label
 var hud_weapon_rects: Array = [Rect2(), Rect2()]
@@ -395,19 +399,50 @@ func _update_vignettes(game: Node, playing: bool, delta: float) -> void:
 		var player: Node = game.get("player_node")
 		if player:
 			hp_frac = clampf(float(player.get("hp")) / 100.0, 0.0, 1.0)
-			if hp_frac < 0.995:
-				red_target = pow(1.0 - hp_frac, 1.5) * 0.85
+			if hp_frac >= 0.60:
+				red_target = pow(1.0 - hp_frac, 2.0) * 0.35
+			elif hp_frac > 0.0:
+				# Noticeable below 50%, heavy below 25% (Logan)
+				red_target = clampf(0.30 + (0.50 - hp_frac) * 1.45, 0.30, 0.92)
 			if float(player.get("stim_t")) > 0.0:
 				green_target = 0.50
 	_vignette_red_strength = lerpf(_vignette_red_strength, red_target, 1.0 - exp(-delta * 6.0))
 	_vignette_green_strength = lerpf(_vignette_green_strength, green_target, 1.0 - exp(-delta * 8.0))
 	var t := float(Time.get_ticks_msec()) / 1000.0
 	var red_show := _vignette_red_strength
-	if playing and hp_frac < 0.30 and hp_frac > 0.0:
-		red_show += 0.08 * (0.5 + 0.5 * sin(t * 5.0))  # low-HP pulse
+	if playing and hp_frac < 0.25 and hp_frac > 0.0:
+		red_show += 0.17 * (0.5 + 0.5 * sin(t * 6.5))  # heavy low-HP pulse
+	elif playing and hp_frac < 0.50 and hp_frac > 0.0:
+		red_show += 0.045 * (0.5 + 0.5 * sin(t * 4.5))
 	var green_show := _vignette_green_strength
 	if green_show > 0.003:
 		green_show += 0.04 * sin(t * 7.0)  # stim shimmer
+
+	# Low-health heartbeat/breathing (procedural wavs, one-shot beats
+	# scheduled by HP; stops on heal/death because we only trigger
+	# while playing and below 50% HP).
+	if playing and hp_frac > 0.0 and hp_frac < 0.50:
+		if _heartbeat_player == null:
+			_heartbeat_player = AudioStreamPlayer.new()
+			_heartbeat_player.stream = preload("res://assets/audio/heartbeat.wav")
+			add_child(_heartbeat_player)
+			_breath_player = AudioStreamPlayer.new()
+			_breath_player.stream = preload("res://assets/audio/breath.wav")
+			add_child(_breath_player)
+		_lowhp_beat_t -= delta
+		if _lowhp_beat_t <= 0.0:
+			var sev := clampf((0.50 - hp_frac) / 0.50, 0.0, 1.0)
+			_lowhp_beat_t = lerpf(1.15, 0.62, sev)
+			_heartbeat_player.volume_db = lerpf(-16.0, -6.0, sev)
+			_heartbeat_player.pitch_scale = lerpf(0.95, 1.12, sev)
+			_heartbeat_player.play()
+			if _lowhp_breath_next:
+				_breath_player.volume_db = lerpf(-20.0, -11.0, sev)
+				_breath_player.pitch_scale = lerpf(0.92, 1.08, sev)
+				_breath_player.play()
+			_lowhp_breath_next = not _lowhp_breath_next
+	else:
+		_lowhp_beat_t = 0.0
 	_vignette_red.visible = playing and red_show > 0.003
 	_vignette_green.visible = playing and green_show > 0.003
 	if _vignette_red.visible:
@@ -533,7 +568,7 @@ func _make_vignette(tint: Color) -> ColorRect:
 	rect.color = Color(1, 1, 1, 1)
 	rect.visible = false
 	var shader := Shader.new()
-	shader.code = "shader_type canvas_item;\nuniform vec4 tint : source_color = vec4(1.0, 0.0, 0.0, 1.0);\nuniform float strength = 0.0;\nvoid fragment() {\n\tvec2 uv = UV * 2.0 - 1.0;\n\tuv.x *= 0.82;\n\tfloat d = length(uv);\n\tfloat v = smoothstep(0.52, 1.28, d);\n\tCOLOR = vec4(tint.rgb, tint.a * v * strength);\n}\n"
+	shader.code = "shader_type canvas_item;\nuniform vec4 tint : source_color = vec4(1.0, 0.0, 0.0, 1.0);\nuniform float strength = 0.0;\nvoid fragment() {\n\tvec2 uv = UV * 2.0 - 1.0;\n\tuv.x *= 0.82;\n\tfloat d = length(uv);\n\tfloat v = smoothstep(0.58 - 0.30 * strength, 1.28, d);\n\tCOLOR = vec4(tint.rgb, tint.a * v * strength);\n}\n"
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
 	mat.set_shader_parameter("tint", tint)
