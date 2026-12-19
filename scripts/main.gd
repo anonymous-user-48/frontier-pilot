@@ -177,7 +177,7 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-6"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-7"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
 const PVP_DAMAGE_SCALE := 0.65  # player-vs-player only; NPC damage unchanged
@@ -235,7 +235,34 @@ var gauntlet_prev_best := 0.0
 var gauntlet_new_pb := false
 var gauntlet_lb_text := ""  # formatted global leaderboard / fallback
 var gauntlet_lb_busy := false
-const GAUNTLET_MEDALS := [23.0, 29.0, 36.0]  # +1s: wall chain 2 section (slower than the 17 m/s ride)  # gold / silver / bronze
+# TF2-style target scoring (Logan 2026-12-18): 15 hologram targets
+# along the course, +2.0 s per missed target added to the raw time.
+# PB / medals / leaderboard all use the FINAL (raw + penalty) time.
+var gauntlet_targets: Array = []
+var gauntlet_targets_hit := 0
+var gauntlet_final_t := 0.0
+var gauntlet_speed_sum := 0.0
+var gauntlet_speed_max := 0.0
+var gauntlet_high_t := 0.0
+var gauntlet_high_kills := 0
+const GAUNTLET_TARGET_TOTAL := 15
+const GAUNTLET_MISS_PENALTY := 2.0
+const GAUNTLET_HIGH_SPEED := 9.72  # 35 km/h, TF2 high-speed line
+# Medals re-based for target shooting on touch (design call):
+# old 23/29/36 was movement-only. Gold now needs a fast clean run.
+const GAUNTLET_MEDALS := [27.0, 34.0, 42.0]  # gold / silver / bronze (final time)
+# Target spots mirror TF2 grouping: 3-cluster, wall singles,
+# 3-cluster, single, pair, single, wall singles, final single.
+const GAUNTLET_TARGET_POS := [
+	Vector3(-70, 1.3, -2.4), Vector3(-70, 1.3, 0), Vector3(-70, 1.3, 2.4),
+	Vector3(-44, 2.6, 2.2), Vector3(-34, 2.6, -2.2),
+	Vector3(-16, 7.3, -3.2), Vector3(-16, 7.3, 0), Vector3(-16, 7.3, 3.2),
+	Vector3(18, 2.0, 3.0),
+	Vector3(36, 4.3, 3.2), Vector3(36, 4.3, 6.8),
+	Vector3(49, 1.6, 3.2),
+	Vector3(82, 3.0, 2.2), Vector3(94, 3.0, -2.2),
+	Vector3(112, 2.6, 0),
+]
 # [x trigger, respawn point, split name]
 const GAUNTLET_CPS := [
 	[-56.0, Vector3(-56, 2, 0), "wall chain"],
@@ -1699,6 +1726,10 @@ func _build_map() -> void:
 	for c in map_root.get_children():
 		map_root.remove_child(c)
 		c.queue_free()
+	for t in gauntlet_targets:
+		if is_instance_valid(t):
+			t.queue_free()
+	gauntlet_targets.clear()
 	match want:
 		1: _build_map_vertical()
 		2: _build_map_homestead()
@@ -2539,6 +2570,9 @@ func _respawn_enemy(e: Dictionary, anywhere := false) -> void:
 		e["anim_state"] = ""
 		e["mode"] = ""
 		return
+	if enemy_spawns.is_empty():  # Gauntlet: no enemies, hide leftovers
+		d.visible = false
+		return
 	var best: Vector3 = enemy_spawns[0]
 	var best_dist := -1.0
 	for sp in enemy_spawns:
@@ -3272,6 +3306,9 @@ func play_sfx_3d(name: String, pos: Vector3, vol_add := 0.0, pitch_base := 1.0) 
 	ap.finished.connect(ap.queue_free)
 
 func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := "") -> void:
+	if d.has_meta("gauntlet_target"):
+		_gauntlet_target_down(d)
+		return
 	if mp_active and d.is_in_group("mp_player"):
 		mp_request_damage(int(d.get_meta("peer_id")), amount, headshot)
 		return
@@ -4920,7 +4957,7 @@ func _mode_tick_ctf(delta: float) -> void:
 	if flag_state[0] == "dropped" and _near_xz(pp, flag_pos[0], 3.0):
 		_flag_reset(0)
 		mp_feed("BLUE flag returned")
-	if flag_carrier[1] == "player" and flag_state[0] == "home" and _near_xz(pp, mode_bases[0], 4.0):
+	if flag_carrier[1] == "player" and _near_xz(pp, mode_bases[0], 4.0):  # capture counts even if own flag is taken
 		_flag_reset(1)
 		_mode_add_score(0, 1)
 		mp_feed("CAPTURE! BLUE scores")
@@ -4937,7 +4974,7 @@ func _mode_tick_ctf(delta: float) -> void:
 		if flag_state[1] == "dropped" and _near_xz(bp, flag_pos[1], 3.0):
 			_flag_reset(1)
 			mp_feed("RED flag returned")
-		if flag_carrier[0] == "bot%d" % eidx and flag_state[1] == "home" and _near_xz(bp, mode_bases[1], 4.0):
+		if flag_carrier[0] == "bot%d" % eidx and _near_xz(bp, mode_bases[1], 4.0):
 			_flag_reset(0)
 			_mode_add_score(1, 1)
 			mp_feed("RED captures!")
@@ -4959,7 +4996,7 @@ func _mode_tick_ctf_mp() -> void:
 		if flag_state[team] == "dropped" and _near_xz(pos, flag_pos[team], 3.0):
 			_flag_reset(team)
 			mp_feed("%s flag returned" % ("BLUE" if team == 0 else "RED"))
-		if flag_carrier[enemy_flag] == "peer%d" % int(pid) and flag_state[team] == "home" and _near_xz(pos, mode_bases[team], 4.0):
+		if flag_carrier[enemy_flag] == "peer%d" % int(pid) and _near_xz(pos, mode_bases[team], 4.0):
 			_flag_reset(enemy_flag)
 			_mode_add_score(team, 1)
 			mp_feed("%s CAPTURES!" % ("BLUE" if team == 0 else "RED"))
@@ -5168,6 +5205,12 @@ func _build_map_gauntlet() -> void:
 	_box(map_root, Vector3(10, -0.5, 0), Vector3(260, 1, 70), ground, "Ground")
 	# 1: slideboost straight + start gate
 	_sign("GAUNTLET — slideboost!", Vector3(-88, 4.5, 0), -PI / 2.0, accent, 96)
+	_sign("SHOOT 15 TARGETS  +2s EACH MISSED", Vector3(-88, 3.2, 0), -PI / 2.0, cyan, 64)
+	# Weapon wall (TF2): rack by spawn; ammo refills every reset,
+	# shotgun / GL / frags clear the 3-target clusters fastest.
+	_box(map_root, Vector3(-90, 1.4, -7), Vector3(0.6, 2.8, 7), dark, "WeaponWall")
+	_sign("WEAPON WALL — ammo refilled each run", Vector3(-89, 3.4, -7), -PI / 2.0, accent, 56)
+	_sign("targets!", Vector3(-74, 4.2, 0), -PI / 2.0, accent, 72)
 	_box(map_root, Vector3(-84, 2.5, -4), Vector3(0.5, 5, 0.5), cyan, "Gate")
 	_box(map_root, Vector3(-84, 2.5, 4), Vector3(0.5, 5, 0.5), cyan, "Gate")
 	_box(map_root, Vector3(-84, 5.2, 0), Vector3(0.5, 0.5, 8.5), cyan, "Gate")
@@ -5219,6 +5262,87 @@ func _build_map_gauntlet() -> void:
 	_detail(Vector3(-40, 6.15, 3.4), Vector3(34, 0.3, 0.9), accent)
 	_detail(Vector3(26, 7.15, -4.5), Vector3(34, 0.3, 0.9), accent)
 	_sky_props(90.0, Color(0.32, 0.4, 0.46))
+	_spawn_gauntlet_targets()
+
+# Hologram targets live OUTSIDE map_root (the map optimizer merges
+# map_root meshes/collision). Layer 2: hitscan/explosive rays hit
+# them (default ray mask is all layers) but the player capsule
+# (mask 1) runs straight through — they never block the route.
+func _spawn_gauntlet_targets() -> void:
+	var holo := StandardMaterial3D.new()
+	holo.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	holo.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	holo.albedo_color = Color(1.0, 0.35, 0.15, 0.75)
+	var visor_mat := StandardMaterial3D.new()
+	visor_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	visor_mat.albedo_color = Color(0.3, 0.95, 1.0)
+	for pos in GAUNTLET_TARGET_POS:
+		var body := StaticBody3D.new()
+		body.name = "GauntletTarget"
+		body.position = pos
+		body.collision_layer = 2
+		body.collision_mask = 0
+		body.set_meta("hp", 1.0)
+		body.set_meta("gauntlet_target", true)
+		body.set_meta("gauntlet_down", false)
+		body.add_to_group("dummy")
+		var col := CollisionShape3D.new()
+		var shape := CapsuleShape3D.new()
+		shape.radius = 0.45
+		shape.height = 1.9
+		col.shape = shape
+		body.add_child(col)
+		var mesh := MeshInstance3D.new()
+		var cap := CapsuleMesh.new()
+		cap.radius = 0.42
+		cap.height = 1.85
+		cap.material = holo
+		mesh.mesh = cap
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		body.add_child(mesh)
+		var visor := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.12, 0.14, 0.5)
+		bm.material = visor_mat
+		visor.mesh = bm
+		visor.position = Vector3(-0.4, 0.62, 0)  # faces incoming runner (-x)
+		visor.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		body.add_child(visor)
+		add_child(body)
+		gauntlet_targets.append(body)
+
+func _restore_gauntlet_targets() -> void:
+	gauntlet_targets_hit = 0
+	gauntlet_high_kills = 0
+	for t in gauntlet_targets:
+		if is_instance_valid(t):
+			t.visible = true
+			t.set_meta("hp", 1.0)
+			t.set_meta("gauntlet_down", false)
+			for c in t.get_children():
+				if c is CollisionShape3D:
+					(c as CollisionShape3D).set_deferred("disabled", false)
+
+func _gauntlet_target_down(d: Node) -> void:
+	if not gauntlet_active or gauntlet_finished or bool(d.get_meta("gauntlet_down")):
+		return
+	d.set_meta("gauntlet_down", true)
+	d.set_meta("hp", 0.0)
+	(d as Node3D).visible = false
+	for c in d.get_children():
+		if c is CollisionShape3D:
+			(c as CollisionShape3D).set_deferred("disabled", true)
+	get_tree().call_group("hud", "show_hitmarker", true, false)
+	play_hitmarker(true)
+	if gauntlet_started:
+		gauntlet_targets_hit += 1
+		if player_node:
+			var hv := Vector2(player_node.velocity.x, player_node.velocity.z).length()
+			if hv >= GAUNTLET_HIGH_SPEED:
+				gauntlet_high_kills += 1
+		gauntlet_flash_text = "TARGET DOWN  %d/%d" % [gauntlet_targets_hit, GAUNTLET_TARGET_TOTAL]
+		gauntlet_flash_t = 1.2
+	_update_gauntlet_label()
 
 func _gauntlet_reset() -> void:
 	gauntlet_t = 0.0
@@ -5232,6 +5356,18 @@ func _gauntlet_reset() -> void:
 	gauntlet_flash_text = ""
 	gauntlet_flash_t = 0.0
 	gauntlet_new_pb = false
+	gauntlet_final_t = 0.0
+	gauntlet_speed_sum = 0.0
+	gauntlet_speed_max = 0.0
+	gauntlet_high_t = 0.0
+	_restore_gauntlet_targets()
+	# Weapon wall: full ammo + axes every attempt (TF2 loadout pick
+	# happens in the menu loadout; here you never start dry).
+	if player_node and player_node.ammo.size() == player_node.weapons.size():
+		for i in player_node.weapons.size():
+			player_node.ammo[i] = player_node._mag_cap(i)
+			player_node.reserve[i] = int(player_node.weapons[i]["reserve"])
+		player_node.axe_count = 2
 	if gauntlet_results:
 		gauntlet_results.visible = false
 	if player_node:
@@ -5334,23 +5470,25 @@ func _update_gauntlet_label() -> void:
 		gauntlet_label.text = ""
 		var delta_txt := ""
 		if gauntlet_new_pb:
-			delta_txt = "NEW PERSONAL BEST!" if gauntlet_prev_best <= 0.0 else "NEW PB!  -%.2fs" % (gauntlet_prev_best - gauntlet_t)
+			delta_txt = "NEW PERSONAL BEST!" if gauntlet_prev_best <= 0.0 else "NEW PB!  -%.2fs" % (gauntlet_prev_best - gauntlet_final_t)
 		elif best > 0.0:
-			delta_txt = "+%.2fs vs PB" % (gauntlet_t - best)
+			delta_txt = "+%.2fs vs PB" % (gauntlet_final_t - best)
 		var lb := gauntlet_lb_text
 		if lb == "":
 			lb = String(settings.get("gauntlet_lb_cache", ""))
 		if lb == "":
 			lb = "GLOBAL LEADERBOARD\nLoading…"
-		gauntlet_results_label.text = "FINISH  %.2fs   %s\n%s\n%s\n\n%s" % [gauntlet_t, gauntlet_medal(gauntlet_t), delta_txt, gauntlet_pb_summary(), lb]
+		var missed := GAUNTLET_TARGET_TOTAL - gauntlet_targets_hit
+		var avg_spd := gauntlet_speed_sum / maxf(gauntlet_t, 0.01) * 3.6
+		gauntlet_results_label.text = "FINISH  %.2fs   %s\nRaw %.2fs  +  %d missed x %.0fs = +%.0fs penalty\nTargets %d/%d   ·   %s\nPILOT EVALUATION — avg %.0f km/h · max %.0f km/h\nhigh-speed %.1fs · high-speed kills %d\n%s\n\n%s" % [gauntlet_final_t, gauntlet_medal(gauntlet_final_t), gauntlet_t, missed, GAUNTLET_MISS_PENALTY, float(missed) * GAUNTLET_MISS_PENALTY, gauntlet_targets_hit, GAUNTLET_TARGET_TOTAL, delta_txt, avg_spd, gauntlet_speed_max * 3.6, gauntlet_high_t, gauntlet_high_kills, gauntlet_pb_summary(), lb]
 		gauntlet_results.visible = true
 	elif gauntlet_started:
 		gauntlet_results.visible = false
 		var flash := "\n" + gauntlet_flash_text if gauntlet_flash_t > 0.0 else ""
-		gauntlet_label.text = "%.2f%s%s" % [gauntlet_t, best_txt, flash]
+		gauntlet_label.text = "%.2f%s  TARGETS %d/%d%s" % [gauntlet_t, best_txt, gauntlet_targets_hit, GAUNTLET_TARGET_TOTAL, flash]
 	else:
 		gauntlet_results.visible = false
-		gauntlet_label.text = "GAUNTLET — cross the gate to start!%s\nGold %.0f  Silver %.0f  Bronze %.0f   ·   R / RESET = instant restart" % [best_txt, GAUNTLET_MEDALS[0], GAUNTLET_MEDALS[1], GAUNTLET_MEDALS[2]]
+		gauntlet_label.text = "GAUNTLET — cross the gate to start!%s\nShoot %d targets (+%.0fs each missed) · Gold %.0f  Silver %.0f  Bronze %.0f\nR / RESET = instant restart · ammo refilled" % [best_txt, GAUNTLET_TARGET_TOTAL, GAUNTLET_MISS_PENALTY, GAUNTLET_MEDALS[0], GAUNTLET_MEDALS[1], GAUNTLET_MEDALS[2]]
 
 func _gauntlet_tick(delta: float) -> void:
 	if player_node == null:
@@ -5367,8 +5505,17 @@ func _gauntlet_tick(delta: float) -> void:
 		gauntlet_record = []
 		gauntlet_splits_run = []
 		gauntlet_cp_idx = 0
+		gauntlet_speed_sum = 0.0
+		gauntlet_speed_max = 0.0
+		gauntlet_high_t = 0.0
+		_restore_gauntlet_targets()  # practice shots before the gate don't count
 	if gauntlet_started and not gauntlet_finished:
 		gauntlet_t += delta
+		var hspd := Vector2(player_node.velocity.x, player_node.velocity.z).length()
+		gauntlet_speed_sum += hspd * delta
+		gauntlet_speed_max = maxf(gauntlet_speed_max, hspd)
+		if hspd >= GAUNTLET_HIGH_SPEED:
+			gauntlet_high_t += delta
 		gauntlet_rec_t -= delta
 		if gauntlet_rec_t <= 0.0:
 			gauntlet_rec_t = 0.05
@@ -5397,12 +5544,13 @@ func _gauntlet_tick(delta: float) -> void:
 		if pos.x >= 118.0 and absf(pos.z) < 6.0:
 			gauntlet_finished = true
 			gauntlet_started = false
+			gauntlet_final_t = gauntlet_t + float(GAUNTLET_TARGET_TOTAL - gauntlet_targets_hit) * GAUNTLET_MISS_PENALTY
 			gauntlet_prev_best = float(settings.get("gauntlet_best", 0.0))
-			gauntlet_new_pb = gauntlet_prev_best <= 0.0 or gauntlet_t < gauntlet_prev_best
+			gauntlet_new_pb = gauntlet_prev_best <= 0.0 or gauntlet_final_t < gauntlet_prev_best
 			settings["gauntlet_runs"] = int(settings.get("gauntlet_runs", 0)) + 1
-			settings["gauntlet_last"] = gauntlet_t
+			settings["gauntlet_last"] = gauntlet_final_t
 			if gauntlet_new_pb:
-				settings["gauntlet_best"] = gauntlet_t
+				settings["gauntlet_best"] = gauntlet_final_t
 				settings["gauntlet_splits"] = gauntlet_splits_run.duplicate()
 				_save_ghost()
 			save_settings()
@@ -5410,5 +5558,5 @@ func _gauntlet_tick(delta: float) -> void:
 			# Submit every finish (EOS MIN aggregation keeps the
 			# best); results panel refreshes when it returns.
 			gauntlet_lb_text = ""
-			fetch_gauntlet_leaderboard(int(round(gauntlet_t * 1000.0)))
+			fetch_gauntlet_leaderboard(int(round(gauntlet_final_t * 1000.0)))
 	_update_gauntlet_label()
