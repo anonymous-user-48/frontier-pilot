@@ -282,6 +282,7 @@ var menu_skin_i := -1
 var menu_gun_r: Node3D
 var menu_gun_attach := {}  # side -> BoneAttachment3D holding the pistol
 var attach_buttons := {}  # sight/muzzle/mag toggle buttons  # item key -> Button (current item list)
+var lo_scroll: ScrollContainer
 var lo_cat_view: VBoxContainer
 var lo_item_view: VBoxContainer
 var lo_item_title: Label
@@ -713,11 +714,11 @@ func _make_burn_card(parent: Node, id: String, count: int, compact := false, sel
 	parent.add_child(b)
 	var v := VBoxContainer.new()
 	v.set_anchors_preset(Control.PRESET_FULL_RECT)
-	v.offset_left = 12
-	v.offset_right = -12
-	v.offset_top = 14
-	v.offset_bottom = -8
-	v.add_theme_constant_override("separation", 3)
+	v.offset_left = 8 if compact else 12
+	v.offset_right = -8 if compact else -12
+	v.offset_top = 8 if compact else 14
+	v.offset_bottom = -6 if compact else -8
+	v.add_theme_constant_override("separation", 2 if compact else 3)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(v)
 	# Top row: icon (yellow box = Rare, like TF1) + credit value right
@@ -737,13 +738,13 @@ func _make_burn_card(parent: Node, id: String, count: int, compact := false, sel
 	top.add_child(icon_box)
 	var glyph := Label.new()
 	glyph.text = String(BURN_GLYPHS.get(cat, "◆"))
-	glyph.add_theme_font_size_override("font_size", 20)
+	glyph.add_theme_font_size_override("font_size", 16 if compact else 20)
 	glyph.add_theme_color_override("font_color", Color(0.08, 0.08, 0.08) if rare else BURN_CAT_COLORS.get(cat, Color.WHITE))
 	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon_box.add_child(glyph)
 	var cat_l := Label.new()
-	cat_l.text = "  " + cat.replace("_", " ").to_upper() + ("  ★ RARE" if rare else "")
-	cat_l.add_theme_font_size_override("font_size", 14)
+	cat_l.text = "  " + cat.replace("_", " ").to_upper() + ("  ★ RARE" if rare and not compact else "")
+	cat_l.add_theme_font_size_override("font_size", 12 if compact else 14)
 	cat_l.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25) if rare else Color(0.62, 0.68, 0.74))
 	cat_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(cat_l)
@@ -753,7 +754,7 @@ func _make_burn_card(parent: Node, id: String, count: int, compact := false, sel
 	top.add_child(spacer)
 	var val := Label.new()
 	val.text = "%d cr" % (200 if rare else 50) if id != "" else ""
-	val.add_theme_font_size_override("font_size", 15)
+	val.add_theme_font_size_override("font_size", 12 if compact else 15)
 	val.add_theme_color_override("font_color", Color(0.85, 0.88, 0.92))
 	val.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(val)
@@ -761,14 +762,14 @@ func _make_burn_card(parent: Node, id: String, count: int, compact := false, sel
 	if BURN_WEAPON_ICON.has(id) or BURN_ITEM_ICON.has(id):
 		var art := TextureRect.new()
 		art.texture = Icons.weapon_texture(int(BURN_WEAPON_ICON[id])) if BURN_WEAPON_ICON.has(id) else Icons.item_texture(String(BURN_ITEM_ICON[id]))
-		art.custom_minimum_size = Vector2(0, 40 if compact else 54)
+		art.custom_minimum_size = Vector2(0, 34 if compact else 54)
 		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		v.add_child(art)
 	var name_l := Label.new()
 	name_l.text = "NO CARD" if id == "__none__" else (_burn_name(id).to_upper() if id != "" else "— EMPTY SLOT —")
-	name_l.add_theme_font_size_override("font_size", 19 if compact else 21)
+	name_l.add_theme_font_size_override("font_size", 16 if compact else 21)
 	name_l.add_theme_color_override("font_color", Color(1.0, 0.88, 0.35) if rare else Color(0.96, 0.97, 0.98))
 	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -783,8 +784,8 @@ func _make_burn_card(parent: Node, id: String, count: int, compact := false, sel
 		desc_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		v.add_child(desc_l)
 	var foot := Label.new()
-	foot.text = ("spawn plain" if id == "__none__" else ("x%d in deck" % count if id != "" else "tap a deck card to slot it")) + "   ·   BURN CARD"
-	foot.add_theme_font_size_override("font_size", 13)
+	foot.text = ("spawn plain" if id == "__none__" else ("x%d in deck" % count if id != "" else "tap a deck card to slot it")) + ("  ·  BURN CARD" if compact else "   ·   BURN CARD")
+	foot.add_theme_font_size_override("font_size", 10 if compact else 13)
 	foot.add_theme_color_override("font_color", BURN_CAT_COLORS.get(cat, Color(0.6, 0.65, 0.7)))
 	foot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(foot)
@@ -897,7 +898,7 @@ func _car_set(car: Dictionary, ids: Array, keep_id: String, on_tap: Callable, on
 	for i in ids.size():
 		var id := String(ids[i])
 		var cnt := _burn_count(id) if id != "__none__" else 0
-		var b := _make_burn_card(root_c, id, cnt, false, false, car["card_size"])
+		var b := _make_burn_card(root_c, id, cnt, (car["card_size"] as Vector2).y <= 170.0, false, car["card_size"])
 		b.disabled = bool(disabled_ids.get(id, false))
 		b.focus_mode = Control.FOCUS_ALL
 		var idx: int = i
@@ -1006,7 +1007,9 @@ func _car_layout(car: Dictionary) -> void:
 	var pos := float(car["pos"])
 	var btns: Array = car["btns"]
 	var centre_x := w * 0.54
-	var base_y := h * 0.47
+	var usable_h := maxf(60.0, h - 30.0)  # reserve index label strip
+	var centre_sc := minf(1.14, maxf(0.5, (usable_h - 10.0) / maxf(1.0, cs.y)))
+	var base_y := usable_h * 0.5
 	for i in btns.size():
 		var b: Button = btns[i]
 		var off := float(i) - pos
@@ -1022,15 +1025,15 @@ func _car_layout(car: Dictionary) -> void:
 		if off <= 0.0:
 			# previous: fan up-left behind, receding + turning away
 			cx = centre_x + off * spacing * 0.46
-			cy = base_y + off * 30.0
-			sc = clampf(1.14 + off * 0.22, 0.52, 1.14)
+			cy = base_y + off * 14.0
+			sc = clampf(centre_sc + off * 0.22, 0.52, centre_sc)
 			squash = clampf(1.0 + off * 0.16, 0.55, 1.0)
 			rot = off * 0.075
 		else:
 			# upcoming: overlapping stack to the right, turned toward us
 			cx = centre_x + spacing * 0.78 * (1.0 - exp(-off * 1.25))
-			cy = base_y + off * 12.0
-			sc = clampf(1.14 - off * 0.19, 0.55, 1.14)
+			cy = base_y + off * 8.0
+			sc = clampf(centre_sc - off * 0.19, 0.55, centre_sc)
 			squash = clampf(1.0 - off * 0.20, 0.5, 1.0)
 			rot = off * 0.05
 		var is_centre := i == int(car["target"])
@@ -1063,7 +1066,7 @@ func _car_layout(car: Dictionary) -> void:
 	for ch in root_c.get_children():
 		if ch is Button and ch.has_meta("car_side"):
 			var side := int(ch.get_meta("car_side"))
-			(ch as Control).position = Vector2(2.0 if side < 0 else w - 60.0, h - 104.0)
+			(ch as Control).position = Vector2(2.0 if side < 0 else w - 60.0, maxf(0.0, (h - 30.0 - 92.0) * 0.5))
 			(ch as Button).disabled = (car["ids"] as Array).size() < 2
 	var idx_l: Label = car.get("index_label")
 	if idx_l:
@@ -1087,18 +1090,17 @@ func _burn_carousels_tick(delta: float) -> void:
 			car["flip"] = minf(1.0, float(car["flip"]) + delta * 2.4)
 		_car_layout(car)
 
-# Spawn picker row, shared by PLAY (first spawn) and the death
-# loadout screen. Tapping a card sets the pending burn for the
+# Spawn picker row on PLAY (first spawn). Not in loadout (Logan). Tapping a card sets the pending burn for the
 # next spawn via main.gd; NO CARD clears it.
 func _build_burn_picker(compact := false) -> VBoxContainer:
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", 3)
 	box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	var label := _make_label("", 18, box)
+	var label := _make_label("", 17, box)
 	label.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
-	var car := _make_carousel(box, 185.0 if compact else 250.0, Vector2(158, 180) if compact else Vector2(180, 220), 140.0 if compact else 158.0)
+	var car := _make_carousel(box, 164.0 if compact else 250.0, Vector2(150, 128) if compact else Vector2(180, 220), 132.0 if compact else 158.0)
 	var act := _burn_btn("BURN CENTRE CARD", box)
-	act.custom_minimum_size = Vector2(0, 48 if compact else 54)
+	act.custom_minimum_size = Vector2(0, 42 if compact else 54)
 	burn_pickers.append({"label": label, "car": car, "act": act, "mode": "slots"})
 	act.pressed.connect(func() -> void:
 		var id := _car_center_id(car)
@@ -1152,7 +1154,7 @@ func _refresh_burn_pickers() -> void:
 
 func _refresh_burn_pickers_deferred() -> void:
 	_refresh_burn_pickers()
-	if current_panel in ["play", "loadout"]:
+	if current_panel == "play":
 		_keep_sel_focus()
 
 func _burn_pick(id: String) -> void:
@@ -1578,10 +1580,24 @@ func _build() -> void:
 	# text, silhouette/icon on every row. ----
 	var lo_margin := MarginContainer.new()
 	lo_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Bounded to the screen (Logan: bottom was unreachable): the card
+	# fills the height and its contents scroll inside it, instead of
+	# a centred card taller than the display clipping both ends.
+	lo_margin.add_theme_constant_override("margin_left", 12)
+	lo_margin.add_theme_constant_override("margin_top", 10)
+	lo_margin.add_theme_constant_override("margin_right", 12)
+	lo_margin.add_theme_constant_override("margin_bottom", 10)
 	root.add_child(lo_margin)
 	panels["loadout"] = lo_margin
-	var lo_center := CenterContainer.new()
+	# Spacer row, not CenterContainer: centre containers ignore
+	# expand-fill, which collapsed the card to title height.
+	var lo_center := HBoxContainer.new()
+	lo_center.add_theme_constant_override("separation", 0)
 	lo_margin.add_child(lo_center)
+	var lo_sp_l := Control.new()
+	lo_sp_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lo_sp_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lo_center.add_child(lo_sp_l)
 	var lo_card := PanelContainer.new()
 	var card_style := StyleBoxFlat.new()
 	card_style.bg_color = Color(0.03, 0.05, 0.08, 0.94)
@@ -1593,26 +1609,50 @@ func _build() -> void:
 	card_style.set_corner_radius_all(3)
 	card_style.content_margin_left = 22
 	card_style.content_margin_right = 22
-	card_style.content_margin_top = 16
-	card_style.content_margin_bottom = 16
+	card_style.content_margin_top = 12
+	card_style.content_margin_bottom = 12
 	lo_card.add_theme_stylebox_override("panel", card_style)
+	lo_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	lo_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	lo_center.add_child(lo_card)
+	var lo_sp_r := Control.new()
+	lo_sp_r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lo_sp_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lo_center.add_child(lo_sp_r)
 	var lo := VBoxContainer.new()
-	lo.add_theme_constant_override("separation", 8)
+	lo.add_theme_constant_override("separation", 6)
 	lo_card.add_child(lo)
-	var lo_title := _make_label("PILOT LOADOUT", 36, lo)
+	var lo_title := _make_label("PILOT LOADOUT", 32, lo)
 	lo_title.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
+	# One scroll for every loadout view (slots / items / attachments):
+	# fat always-visible bar, rows padded clear of it, controller
+	# focus scrolls into view. Title stays fixed above the scroll.
+	lo_scroll = ScrollContainer.new()
+	_style_scroll(lo_scroll)
+	lo_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lo_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	lo_scroll.follow_focus = true
+	lo_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	lo_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lo.add_child(lo_scroll)
+	var lo_pad := MarginContainer.new()
+	lo_pad.add_theme_constant_override("margin_right", 48)
+	lo_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lo_scroll.add_child(lo_pad)
+	var lo_views := VBoxContainer.new()
+	lo_views.add_theme_constant_override("separation", 0)
+	lo_views.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lo_pad.add_child(lo_views)
 	# Category view
 	lo_cat_view = VBoxContainer.new()
-	lo_cat_view.add_theme_constant_override("separation", 6)
-	lo.add_child(lo_cat_view)
+	lo_cat_view.add_theme_constant_override("separation", 8)
+	lo_views.add_child(lo_cat_view)
 	_make_label("Select a slot.  Y = attachments for the highlighted gun.  B = back.", 15, lo_cat_view)
-	lo_cat_view.add_child(_build_burn_picker(true))  # compact: loadout card must fit on screen
 	for cat in LO_CATS:
 		var cb := _style_loadout_btn(Button.new())
 		lo_cat_view.add_child(cb)
-		cb.custom_minimum_size = Vector2(760, 50)
-		cb.add_theme_font_size_override("font_size", 21)
+		cb.custom_minimum_size = Vector2(760, 64)
+		cb.add_theme_font_size_override("font_size", 22)
 		lo_cat_buttons[cat[0]] = cb
 		var cat_key: String = cat[0]
 		cb.pressed.connect(func() -> void: _open_loadout_category(cat_key))
@@ -1620,41 +1660,36 @@ func _build() -> void:
 	respawn_btn.text = "▶  RESPAWN  (with this loadout)"
 	respawn_btn.visible = false
 	lo_cat_view.add_child(respawn_btn)
-	respawn_btn.custom_minimum_size = Vector2(760, 52)
+	respawn_btn.custom_minimum_size = Vector2(760, 64)
 	respawn_btn.add_theme_font_size_override("font_size", 22)
 	respawn_btn.pressed.connect(func() -> void: game.finish_respawn())
 	var lo_back := _style_loadout_btn(Button.new())
 	lo_back.text = "← BACK"
 	lo_cat_view.add_child(lo_back)
-	lo_back.custom_minimum_size = Vector2(220, 52)
+	lo_back.custom_minimum_size = Vector2(220, 56)
 	lo_back.add_theme_font_size_override("font_size", 20)
 	lo_back.pressed.connect(func() -> void: _go_back())
 	# Item view (filled per category)
 	lo_item_view = VBoxContainer.new()
 	lo_item_view.add_theme_constant_override("separation", 6)
 	lo_item_view.visible = false
-	lo.add_child(lo_item_view)
+	lo_views.add_child(lo_item_view)
 	lo_item_title = _make_label("", 20, lo_item_view)
 	lo_item_title.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
-	var lo_scroll := ScrollContainer.new()
-	_style_scroll(lo_scroll)
-	lo_scroll.custom_minimum_size = Vector2(780, 500)
-	lo_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	lo_item_view.add_child(lo_scroll)
 	lo_items_box = VBoxContainer.new()
 	lo_items_box.add_theme_constant_override("separation", 6)
-	lo_scroll.add_child(lo_items_box)
+	lo_item_view.add_child(lo_items_box)
 	var lo_item_back := _style_loadout_btn(Button.new())
 	lo_item_back.text = "← SLOTS"
 	lo_item_view.add_child(lo_item_back)
-	lo_item_back.custom_minimum_size = Vector2(220, 64)
+	lo_item_back.custom_minimum_size = Vector2(220, 52)
 	lo_item_back.add_theme_font_size_override("font_size", 20)
 	lo_item_back.pressed.connect(func() -> void: _go_back())
 	# Attachments view (Y / tap ATTACHMENTS in loadout)
 	lo_attach_view = VBoxContainer.new()
 	lo_attach_view.add_theme_constant_override("separation", 6)
 	lo_attach_view.visible = false
-	lo.add_child(lo_attach_view)
+	lo_views.add_child(lo_attach_view)
 	lo_attach_title = _make_label("ATTACHMENTS", 20, lo_attach_view)
 	lo_attach_title.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
 	lo_attach_box = VBoxContainer.new()
@@ -1663,7 +1698,7 @@ func _build() -> void:
 	var lo_attach_back := _style_loadout_btn(Button.new())
 	lo_attach_back.text = "← BACK"
 	lo_attach_view.add_child(lo_attach_back)
-	lo_attach_back.custom_minimum_size = Vector2(220, 64)
+	lo_attach_back.custom_minimum_size = Vector2(220, 52)
 	lo_attach_back.add_theme_font_size_override("font_size", 20)
 	lo_attach_back.pressed.connect(func() -> void: _go_back())
 
@@ -1693,7 +1728,7 @@ func _build() -> void:
 	burn_deck_action_label = _make_label("", 19, deck_col)
 	burn_deck_action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	burn_deck_action_label.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
-	burn_deck_car = _make_carousel(deck_col, 372.0, Vector2(230, 330), 200.0)
+	burn_deck_car = _make_carousel(deck_col, 402.0, Vector2(230, 330), 200.0)
 	var deck_act := HBoxContainer.new()
 	deck_act.add_theme_constant_override("separation", 12)
 	deck_col.add_child(deck_act)
@@ -2321,6 +2356,8 @@ func _open_loadout_category(cat: String) -> void:
 	refresh_loadout()
 	_refresh_exit_btn()
 	_refresh_focusables()
+	if lo_scroll:
+		lo_scroll.set_deferred("scroll_vertical", 0)
 
 func _open_attachments(cat: String) -> void:
 	lo_attach_cat = cat if cat in ["primary", "secondary"] else "primary"
@@ -2331,6 +2368,8 @@ func _open_attachments(cat: String) -> void:
 	_refresh_attachments()
 	_refresh_exit_btn()
 	_refresh_focusables()
+	if lo_scroll:
+		lo_scroll.set_deferred("scroll_vertical", 0)
 
 func _close_attachments() -> void:
 	lo_attach_open = false
@@ -2342,6 +2381,8 @@ func _close_attachments() -> void:
 	refresh_loadout()
 	_refresh_exit_btn()
 	_refresh_focusables()
+	if lo_scroll:
+		lo_scroll.set_deferred("scroll_vertical", 0)
 
 func _refresh_attachments() -> void:
 	if lo_attach_box == null:
@@ -2389,6 +2430,8 @@ func _close_loadout_category() -> void:
 	refresh_loadout()
 	_refresh_exit_btn()
 	_refresh_focusables()
+	if lo_scroll:
+		lo_scroll.set_deferred("scroll_vertical", 0)
 
 func refresh_loadout() -> void:
 	if game == null:
@@ -2397,11 +2440,11 @@ func refresh_loadout() -> void:
 		var cat: String = cat_def[0]
 		if lo_cat_buttons.has(cat):
 			var cb2 := lo_cat_buttons[cat] as Button
-			cb2.text = "%s\n%s" % [cat_def[1], _lo_item_name(cat, _lo_selected(cat))]
+			cb2.text = "%s:  %s" % [cat_def[1], _lo_item_name(cat, _lo_selected(cat))]
 			var sel2 := _lo_selected(cat)
 			var cat_icons := {"lethal": ["axe", "frag", "molotov", "arc", "gravity"], "tactical": ["cloak", "stim", "grapple", "smoke", "pulse", "holo", "phase", "awall"], "passive": ["slide_boost", "jump_boost", "wall_hang", "booster_pack"], "passive2": ["stim", "cloak", "pulse", "smoke"], "pilot": ["cloak", "stim", "grapple"]}
 			cb2.icon = _weapon_silhouette(sel2) if cat in ["primary", "secondary"] else _item_icon(cat_icons[cat][sel2])
-			cb2.expand_icon = false
+			cb2.expand_icon = true
 			cb2.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_refresh_burn_pickers()
 	if current_panel == "loadout":
@@ -2931,7 +2974,7 @@ func show_panel(name: String) -> void:
 		mp_nearby_updated()
 		mp_joining_changed(bool(game.mp_is_joining()))
 	_refresh_focusables()
-	if name in ["settings", "burncards", "leaderboards", "multiplayer", "lobby", "profile"]:  # open at top, title visible below exit button (focus-follow would scroll rows under it)
+	if name in ["settings", "burncards", "leaderboards", "multiplayer", "lobby", "profile", "loadout"]:  # open at top, title visible below exit button (focus-follow would scroll rows under it)
 		for sc in panels[name].find_children("*", "ScrollContainer", true, false):
 			(sc as ScrollContainer).set_deferred("scroll_vertical", 0)
 			break
