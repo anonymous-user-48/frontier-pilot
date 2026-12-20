@@ -9,6 +9,7 @@ var game: Node
 var root: Control
 var panels := {}
 var back_target := "main"
+var exit_btn: Button  # top-left exit/back button, present on every menu panel
 var awaiting_remap := false
 
 # --- Controller calibration wizard (nonstandard pads, e.g. Raptor 8) ---
@@ -467,7 +468,9 @@ func _panel_box(name: String, scrollable := false, centered := false) -> VBoxCon
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 70)
-	margin.add_theme_constant_override("margin_top", 46)
+	# Top margin clears the top-left exit/back button (y16-76) with a gap,
+	# so panel titles/rows never slide underneath it (Logan).
+	margin.add_theme_constant_override("margin_top", 92)
 	margin.add_theme_constant_override("margin_right", 70)
 	margin.add_theme_constant_override("margin_bottom", 40)
 	root.add_child(margin)
@@ -1087,15 +1090,15 @@ func _burn_carousels_tick(delta: float) -> void:
 # Spawn picker row, shared by PLAY (first spawn) and the death
 # loadout screen. Tapping a card sets the pending burn for the
 # next spawn via main.gd; NO CARD clears it.
-func _build_burn_picker() -> VBoxContainer:
+func _build_burn_picker(compact := false) -> VBoxContainer:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
 	box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	var label := _make_label("", 18, box)
 	label.add_theme_color_override("font_color", Color(0.95, 0.62, 0.18))
-	var car := _make_carousel(box, 250.0, Vector2(180, 220), 158.0)
+	var car := _make_carousel(box, 185.0 if compact else 250.0, Vector2(158, 180) if compact else Vector2(180, 220), 140.0 if compact else 158.0)
 	var act := _burn_btn("BURN CENTRE CARD", box)
-	act.custom_minimum_size = Vector2(0, 54)
+	act.custom_minimum_size = Vector2(0, 48 if compact else 54)
 	burn_pickers.append({"label": label, "car": car, "act": act, "mode": "slots"})
 	act.pressed.connect(func() -> void:
 		var id := _car_center_id(car)
@@ -1372,7 +1375,7 @@ func _build() -> void:
 	left.anchor_left = 0.0
 	left.anchor_top = 0.0
 	left.offset_left = 86
-	left.offset_top = 6
+	left.offset_top = 88  # below the top-left exit button (safe area)
 	left.offset_right = 760
 	left.offset_bottom = 820
 	left.add_theme_constant_override("separation", 1)
@@ -1393,7 +1396,7 @@ func _build() -> void:
 	var early := _make_label("E A R L Y   A C C E S S   ·   " + game.game_version(), 21, left)
 	early.add_theme_color_override("font_color", Color(0.95, 0.55, 0.15))
 	var spacer := Control.new()
-	spacer.custom_minimum_size = Vector2(1, 6)
+	spacer.custom_minimum_size = Vector2(1, 2)
 	left.add_child(spacer)
 	_make_menu_item("PLAY", left, true).pressed.connect(func() -> void: back_target = "main"; show_panel("play"))
 	_make_menu_item("MULTIPLAYER", left).pressed.connect(func() -> void: back_target = "main"; show_panel("multiplayer"))
@@ -1491,17 +1494,16 @@ func _build() -> void:
 	play_root.add_child(play_shade)
 	var play_left := VBoxContainer.new()
 	play_left.offset_left = 86
-	play_left.offset_top = 40
+	play_left.offset_top = 88  # below the top-left exit/back button (safe area)
 	play_left.offset_right = 780
 	play_left.offset_bottom = 820
 	play_left.add_theme_constant_override("separation", 6)
 	play_root.add_child(play_left)
-	var play_title := _make_label("PLAY", 58, play_left)
+	var play_title := _make_label("PLAY", 44, play_left)
 	play_title.add_theme_color_override("font_color", Color(0.96, 0.97, 0.98))
-	var play_sub := _make_label("Choose your map, gamemode and enemy difficulty.", 19, play_left)
-	play_sub.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
+	# (subtitle dropped so PLAY fits under the exit button with START on screen)
 	var play_spacer := Control.new()
-	play_spacer.custom_minimum_size = Vector2(1, 18)
+	play_spacer.custom_minimum_size = Vector2(1, 4)
 	play_left.add_child(play_spacer)
 	main_map_btn = _make_menu_item("MAP:  " + game.MAP_NAMES[clampi(int(game.settings.get("map", 0)), 0, 6)] + "  >", play_left, true)
 	main_map_btn.pressed.connect(func() -> void:
@@ -1514,7 +1516,7 @@ func _build() -> void:
 	main_mode_btn = _make_menu_item("GAMEMODE:  " + game.GAMEMODE_NAMES[clampi(int(game.settings.get("gamemode", 0)), 0, 11)] + "  >", play_left, true)
 	main_mode_desc = _make_label(GAMEMODE_DESCRIPTIONS[clampi(int(game.settings.get("gamemode", 0)), 0, 11)], 17, play_left)
 	main_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	main_mode_desc.custom_minimum_size = Vector2(600, 52)
+	main_mode_desc.custom_minimum_size = Vector2(600, 0)
 	main_mode_desc.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
 	main_mode_btn.pressed.connect(func() -> void:
 		var cur := (int(game.settings.get("gamemode", 0)) + 1) % 12
@@ -1527,12 +1529,14 @@ func _build() -> void:
 		game.settings["difficulty"] = cur
 		game.save_settings()
 		_refresh_play_panel())
-	play_left.add_child(_build_burn_picker())
+	for pb in [main_map_btn, main_mode_btn, difficulty_btn]:
+		pb.custom_minimum_size.y = 38  # PLAY column must fit under the exit button
+	play_left.add_child(_build_burn_picker(true))  # compact picker, same reason
 	var play_spacer2 := Control.new()
-	play_spacer2.custom_minimum_size = Vector2(1, 22)
+	play_spacer2.custom_minimum_size = Vector2(1, 6)
 	play_left.add_child(play_spacer2)
 	_make_menu_item("▶  START MATCH", play_left, true).pressed.connect(func() -> void: game.start_game())
-	_make_menu_item("← BACK", play_left).pressed.connect(func() -> void: show_panel("main"))
+	# No bottom BACK item: the top-left exit/back button replaces it (and START stays on screen).
 	# Preview caption over the live map render, bottom-right.
 	play_preview_name = Label.new()
 	play_preview_name.add_theme_font_size_override("font_size", 44)
@@ -1603,11 +1607,11 @@ func _build() -> void:
 	lo_cat_view.add_theme_constant_override("separation", 6)
 	lo.add_child(lo_cat_view)
 	_make_label("Select a slot.  Y = attachments for the highlighted gun.  B = back.", 15, lo_cat_view)
-	lo_cat_view.add_child(_build_burn_picker())
+	lo_cat_view.add_child(_build_burn_picker(true))  # compact: loadout card must fit on screen
 	for cat in LO_CATS:
 		var cb := _style_loadout_btn(Button.new())
 		lo_cat_view.add_child(cb)
-		cb.custom_minimum_size = Vector2(760, 60)
+		cb.custom_minimum_size = Vector2(760, 50)
 		cb.add_theme_font_size_override("font_size", 21)
 		lo_cat_buttons[cat[0]] = cb
 		var cat_key: String = cat[0]
@@ -1616,13 +1620,13 @@ func _build() -> void:
 	respawn_btn.text = "▶  RESPAWN  (with this loadout)"
 	respawn_btn.visible = false
 	lo_cat_view.add_child(respawn_btn)
-	respawn_btn.custom_minimum_size = Vector2(760, 56)
+	respawn_btn.custom_minimum_size = Vector2(760, 52)
 	respawn_btn.add_theme_font_size_override("font_size", 22)
 	respawn_btn.pressed.connect(func() -> void: game.finish_respawn())
 	var lo_back := _style_loadout_btn(Button.new())
 	lo_back.text = "← BACK"
 	lo_cat_view.add_child(lo_back)
-	lo_back.custom_minimum_size = Vector2(220, 56)
+	lo_back.custom_minimum_size = Vector2(220, 52)
 	lo_back.add_theme_font_size_override("font_size", 20)
 	lo_back.pressed.connect(func() -> void: _go_back())
 	# Item view (filled per category)
@@ -1634,7 +1638,7 @@ func _build() -> void:
 	lo_item_title.add_theme_color_override("font_color", Color(0.2, 0.75, 0.9))
 	var lo_scroll := ScrollContainer.new()
 	_style_scroll(lo_scroll)
-	lo_scroll.custom_minimum_size = Vector2(780, 540)
+	lo_scroll.custom_minimum_size = Vector2(780, 500)
 	lo_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	lo_item_view.add_child(lo_scroll)
 	lo_items_box = VBoxContainer.new()
@@ -2167,7 +2171,7 @@ func _build() -> void:
 	_make_button("CANCEL calibration", cal_row).pressed.connect(func() -> void: _cal_cancel())
 	var scroll := ScrollContainer.new()
 	_style_scroll(scroll)
-	scroll.custom_minimum_size = Vector2(620, 330)
+	scroll.custom_minimum_size = Vector2(620, 180)  # expands to fill; 330 pushed RESET/Back off screen under exit safe area
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	ctrl.add_child(scroll)
 	controls_list = VBoxContainer.new()
@@ -2188,6 +2192,45 @@ func _build() -> void:
 	_desc(ctrl, "RESET puts every controller button back to the Titanfall layout and clears this controller's calibration. Remapping: tap an action above, then press the new button.")
 	pad_debug_label = _make_label("", 17, ctrl)
 	pad_debug_label.add_theme_color_override("font_color", Color(0.65, 1.0, 0.75))
+
+	# ---- Exit/back button: top-left of EVERY menu (Logan). One
+	# persistent large touch target; label/action adapt per panel
+	# (EXIT quits on main, BACK/LEAVE/RESUME/RESPAWN elsewhere).
+	# All panel content is shifted into the safe area below it
+	# (panel margin_top 92, main/play columns start at y88, the
+	# loadout card is centred clear of x200), so it overlaps
+	# nothing. z150: above panels, below the YOU DIED overlay.
+	exit_btn = Button.new()
+	exit_btn.name = "ExitButton"
+	exit_btn.text = "✕  EXIT"
+	exit_btn.tooltip_text = "Exit / back"
+	exit_btn.custom_minimum_size = Vector2(176, 60)
+	exit_btn.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	exit_btn.offset_left = 24
+	exit_btn.offset_top = 16
+	exit_btn.offset_right = 200
+	exit_btn.offset_bottom = 76
+	exit_btn.z_index = 150
+	exit_btn.focus_mode = Control.FOCUS_NONE  # controller B already goes back; don't steal nav focus
+	exit_btn.add_theme_font_size_override("font_size", 26)
+	for col_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
+		exit_btn.add_theme_color_override(col_name, Color(1, 1, 1))
+	var exit_normal := StyleBoxFlat.new()
+	exit_normal.bg_color = Color(0.05, 0.07, 0.10, 0.94)
+	exit_normal.border_color = Color(0.95, 0.55, 0.15, 0.95)
+	exit_normal.set_border_width_all(3)
+	exit_normal.set_corner_radius_all(10)
+	var exit_hot := exit_normal.duplicate() as StyleBoxFlat
+	exit_hot.bg_color = Color(0.88, 0.47, 0.10, 0.97)
+	exit_hot.border_color = Color(1, 1, 1)
+	exit_btn.add_theme_stylebox_override("normal", exit_normal)
+	exit_btn.add_theme_stylebox_override("hover", exit_hot)
+	exit_btn.add_theme_stylebox_override("pressed", exit_hot)
+	exit_btn.add_theme_stylebox_override("focus", exit_hot)
+	exit_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	exit_btn.pressed.connect(func() -> void: _on_exit_btn_pressed())
+	root.add_child(exit_btn)
+	_refresh_exit_btn()
 
 # Detailed side-profile silhouettes (shared with the HUD, icons.gd).
 func _weapon_silhouette(wi: int) -> ImageTexture:
@@ -2276,6 +2319,7 @@ func _open_loadout_category(cat: String) -> void:
 	lo_cat_view.visible = false
 	lo_item_view.visible = true
 	refresh_loadout()
+	_refresh_exit_btn()
 	_refresh_focusables()
 
 func _open_attachments(cat: String) -> void:
@@ -2285,6 +2329,7 @@ func _open_attachments(cat: String) -> void:
 	lo_item_view.visible = false
 	lo_attach_view.visible = true
 	_refresh_attachments()
+	_refresh_exit_btn()
 	_refresh_focusables()
 
 func _close_attachments() -> void:
@@ -2295,6 +2340,7 @@ func _close_attachments() -> void:
 	else:
 		lo_cat_view.visible = true
 	refresh_loadout()
+	_refresh_exit_btn()
 	_refresh_focusables()
 
 func _refresh_attachments() -> void:
@@ -2341,6 +2387,7 @@ func _close_loadout_category() -> void:
 	lo_item_view.visible = false
 	lo_cat_view.visible = true
 	refresh_loadout()
+	_refresh_exit_btn()
 	_refresh_focusables()
 
 func refresh_loadout() -> void:
@@ -2884,10 +2931,11 @@ func show_panel(name: String) -> void:
 		mp_nearby_updated()
 		mp_joining_changed(bool(game.mp_is_joining()))
 	_refresh_focusables()
-	if name in ["settings", "burncards", "leaderboards"]:  # open at top, title visible (focus-follow would scroll past it)
+	if name in ["settings", "burncards", "leaderboards", "multiplayer", "lobby", "profile"]:  # open at top, title visible below exit button (focus-follow would scroll rows under it)
 		for sc in panels[name].find_children("*", "ScrollContainer", true, false):
 			(sc as ScrollContainer).set_deferred("scroll_vertical", 0)
 			break
+	_refresh_exit_btn()
 
 func _refresh_focusables() -> void:
 	# Collect navigable (visible) controls, select first for controller
@@ -2999,7 +3047,37 @@ func show_death_loadout() -> void:
 		if bool(game.get("awaiting_respawn")):
 			show_panel("loadout"))
 
+# Top-left exit/back button label per panel. Main menu exits the
+# game (same as QUIT); every other panel steps back one level via
+# _go_back, so lobby leaves, pause resumes, death loadout respawns.
+func _refresh_exit_btn() -> void:
+	if exit_btn == null:
+		return
+	exit_btn.visible = true
+	match current_panel:
+		"main":
+			exit_btn.text = "✕  EXIT"
+		"lobby":
+			exit_btn.text = "←  LEAVE"
+		"pause":
+			exit_btn.text = "←  RESUME"
+		"loadout":
+			if game != null and bool(game.get("awaiting_respawn")) and lo_current_cat == "" and not lo_attach_open:
+				exit_btn.text = "▶  RESPAWN"
+			else:
+				exit_btn.text = "←  BACK"
+		_:
+			exit_btn.text = "←  BACK"
+
+func _on_exit_btn_pressed() -> void:
+	if current_panel == "main":
+		get_tree().quit()
+	else:
+		_go_back()
+
 func _go_back() -> void:
+	if cal_active and current_panel == "controls":
+		_cal_cancel()  # leaving mid-calibration cancels it, nothing saved
 	if bool(game.get("awaiting_respawn")) and current_panel == "loadout" and lo_current_cat == "" and not lo_attach_open:
 		game.finish_respawn()
 	elif current_panel == "loadout" and lo_attach_open:
@@ -3009,7 +3087,7 @@ func _go_back() -> void:
 	elif current_panel == "lobby":
 		game.mp_leave_lobby()
 		show_panel("multiplayer")
-	elif current_panel in ["settings", "controls", "loadout", "multiplayer", "profile", "play", "burncards"]:
+	elif current_panel in ["settings", "controls", "loadout", "multiplayer", "profile", "play", "burncards", "leaderboards"]:
 		show_panel(back_target)
 	elif current_panel == "pause":
 		game.resume_game()
