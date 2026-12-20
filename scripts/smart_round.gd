@@ -40,7 +40,7 @@ func _physics_process(delta: float) -> void:
 		if global_position.distance_to(aim) < 0.7:
 			var game := get_tree().get_first_node_in_group("game")
 			if game:
-				game.damage_dummy(target, damage, false, "7")
+				game.damage_dummy(target, damage, false, "7", false, aim, global_position)
 			queue_free()
 			return
 	global_position += vel * delta

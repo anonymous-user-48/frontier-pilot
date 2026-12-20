@@ -31,6 +31,7 @@ const CAL_STEPS := [
 	["action", "interact", "Press D-pad UP"],
 	["action", "special", "Press D-pad DOWN"],
 	["action", "anti_titan", "Press D-pad LEFT"],
+	["action", "gauntlet_reset", "Press D-pad RIGHT"],
 	["action", "scoreboard", "Press BACK / SELECT"],
 	["action", "pause", "Press START / MENU"],
 ]
@@ -2395,14 +2396,29 @@ func _refresh_attachments() -> void:
 	var alt := {0: "EXTENDED MAG (45)", 1: "EXTENDED MAG (54)", 3: "EXTENDED MAG (20)",
 		4: "DECREASED MAG (50, faster reload)", 6: "TUBE EXTENSION (8 shells)",
 		10: "EXTENDED MAG (32)", 11: "EXTENDED MAG (45)", 15: "EXTENDED MAG (20)"}
-	var rows := []
+	var rows := []  # [key, button text, description of current pick]
 	if w != 8 and w != 15:  # scoped guns keep built-in scope
-		rows.append(["sight", "SIGHT:  %s" % ("RED DOT" if int(game.settings.get("sight_%d" % w, 0)) == 1 else "IRON SIGHTS")])
+		var sight_on := int(game.settings.get("sight_%d" % w, 0)) == 1
+		rows.append(["sight", "SIGHT:  %s" % ("RED DOT" if sight_on else "IRON SIGHTS"),
+			"Red dot sight: clean dot in the middle of your view when aiming." if sight_on else "Iron sights: the gun's built-in posts. Tap to fit a red dot."])
 	if w not in [2, 6, 8, 9, 13, 14]:
-		rows.append(["muzzle", "MUZZLE:  %s" % ("SUPPRESSOR" if int(game.settings.get("supp_%d" % w, 0)) == 1 else "NONE")])
+		var supp_on := int(game.settings.get("supp_%d" % w, 0)) == 1
+		rows.append(["muzzle", "MUZZLE:  %s" % ("SUPPRESSOR" if supp_on else "NONE"),
+			"Suppressor: much quieter shots and a smaller muzzle flash, so enemies spot you less." if supp_on else "No muzzle attachment. Tap to fit a suppressor (quieter, smaller flash)."])
 	if w in [0, 1, 3, 4, 6, 10, 11, 15]:
-		rows.append(["mag", "MAGAZINE:  %s" % (alt.get(w, "") if int(game.settings.get("mag_%d" % w, 0)) == 1 else "STANDARD")])
-	rows.append(["mod", "MOD:  %s" % ["NONE", "GUNRUNNER", "GUN READY", "SPEEDLOADER", "TACTIKILL", "THREAT SCOPE"][clampi(int(game.settings.get("mod_%d" % w, 0)), 0, 5)]])
+		var mag_on := int(game.settings.get("mag_%d" % w, 0)) == 1
+		rows.append(["mag", "MAGAZINE:  %s" % (alt.get(w, "") if mag_on else "STANDARD"),
+			("Smaller 50-round box: reloads much faster, but you reload more often." if w == 4 else "Bigger magazine: more shots before reloading.") if mag_on else "Standard magazine. Tap for the alternate magazine for this gun."])
+	var mod_names := ["NONE", "GUNRUNNER", "GUN READY", "SPEEDLOADER", "TACTIKILL", "THREAT SCOPE"]
+	var mod_descs := [
+		"No mod fitted. Tap to cycle through the 5 gun mods.",
+		"Gunrunner: move much faster while aiming down sights, and hip-fire stays tight while sprinting.",
+		"Gun Ready: aim down sights faster and draw/swap to this gun faster.",
+		"Speedloader: reload this gun 28% faster.",
+		"Tactikill: every kill with this gun cuts your tactical cooldown by 4 seconds.",
+		"Threat Scope: while aiming down sights, enemies are outlined in red — even through walls."]
+	var mod_i := clampi(int(game.settings.get("mod_%d" % w, 0)), 0, 5)
+	rows.append(["mod", "MOD:  %s" % mod_names[mod_i], mod_descs[mod_i]])
 	if rows.is_empty():
 		_make_label("No attachments for this weapon.", 16, lo_attach_box)
 	for row in rows:
@@ -2411,6 +2427,11 @@ func _refresh_attachments() -> void:
 		ab.custom_minimum_size = Vector2(760, 64)
 		ab.add_theme_font_size_override("font_size", 18)
 		ab.text = row[1] + "   (tap / A to change)"
+		if row.size() > 2 and String(row[2]) != "":
+			var dl := _make_label(String(row[2]), 16, lo_attach_box)
+			dl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			dl.custom_minimum_size = Vector2(760, 0)
+			dl.add_theme_color_override("font_color", Color(0.72, 0.78, 0.85))
 		attach_buttons[row[0]] = ab
 		var att_key: String = row[0]
 		ab.pressed.connect(func() -> void:
@@ -2550,6 +2571,7 @@ func refresh_controls() -> void:
 			"anti_titan": "Second special / anti-Titan slot.",
 			"scoreboard": "Hold to see the scoreboard.",
 			"pause": "Open the pause menu.",
+			"gauntlet_reset": "Instantly restart the Gauntlet run (Gauntlet only).",
 		}.get(action, "")
 		if act_desc != "":
 			_desc(controls_list, act_desc)

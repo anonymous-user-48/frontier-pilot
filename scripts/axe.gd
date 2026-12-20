@@ -92,7 +92,7 @@ func _physics_process(delta: float) -> void:
 		if hit.collider.is_in_group("dummy"):
 			var game := get_tree().get_first_node_in_group("game")
 			if game:
-				game.damage_dummy(hit.collider, 100.0, false, "axe")
+				game.damage_dummy(hit.collider, 100.0, false, "axe", false, hit.position, from)
 				game.play_sfx("hit", 0.0)
 		return
 	global_position = to

@@ -33,7 +33,7 @@ const BASE_FOV := 82.0
 
 # Balance (vs 100 HP enemy): primaries ~0.4-0.55 s body TTK,
 # secondaries slower, heavies/launchers 1-shot or blast. "range"
-# is optimal range before falloff to 45%.
+# is optimal range before falloff to 60%.
 var weapons := [
 	{"name": "Assault Rifle", "damage": 19.0, "rate": 0.105, "mag": 30, "reserve": 180, "auto": true, "spread": 0.012, "reload": 1.7, "zoom": 1.35, "kick": 0.013, "range": 28.0},
 	{"name": "SMG", "damage": 13.0, "rate": 0.06, "mag": 36, "reserve": 216, "auto": true, "spread": 0.03, "reload": 1.3, "zoom": 1.2, "kick": 0.008, "range": 14.0},
@@ -64,6 +64,8 @@ var loadout := [0, 3]  # [primary, secondary] weapon indices
 var ammo: Array = []
 var reserve: Array = []
 var fire_cd := 0.0
+var swap_t := 0.0  # weapon draw time; Gun Ready mod shortens it
+var swap_dur := 0.22
 var reload_t := 0.0
 var prev_reload := false
 var ads := false
@@ -382,6 +384,10 @@ func _kit2() -> int:
 	return clampi(int(game.settings.get("loadout_passive2", 0)), 0, 3) if game else 0
 func _weapon_mod() -> int:
 	return clampi(int(game.settings.get("mod_%d" % cur, 0)), 0, 5) if game else 0
+# Weapon mods (loadout MOD slot): 1 Gunrunner, 2 Gun Ready,
+# 3 Speedloader, 4 Tactikill, 5 Threat Scope.
+func _mod_is(m: int) -> bool:
+	return _weapon_mod() == m
 func _passive() -> int:
 	return clampi(int(game.settings.get("loadout_passive", 0)), 0, 3) if game else 0
 
@@ -2112,7 +2118,11 @@ func _physics_process(delta: float) -> void:
 		# speed -- sprint 8.6 -> 18.5 m/s, walk 5.6 -> 12.0 m/s.
 		speed *= 2.15
 	if ads:
-		speed *= 0.70 if (cur == 4 and amped_weapon == 4) else 0.55
+		# Gunrunner: much less ADS slowdown (0.55 -> 0.85 of move speed)
+		if _mod_is(1):
+			speed *= 0.95 if (cur == 4 and amped_weapon == 4) else 0.85
+		else:
+			speed *= 0.70 if (cur == 4 and amped_weapon == 4) else 0.55
 	if cur == 4 and amped_weapon != 4:
 		speed *= 0.88  # LMG is heavy: slightly slower movement (amped: no penalty)
 	if shield_active:
@@ -2904,6 +2914,7 @@ func _weapons(delta: float, t: Dictionary) -> void:
 		# edge. ADS pose unchanged (zero).
 		shield_node.rotation = Vector3(-0.03, -1.02, -0.06).lerp(Vector3.ZERO, sap) * shield_pose
 	fire_cd -= delta
+	swap_t = maxf(swap_t - delta, 0.0)
 	if reload_t > 0.0:
 		reload_t -= delta
 		if reload_t <= 0.0 and cur != 2 and cur != 6:
@@ -2955,7 +2966,7 @@ func _weapons(delta: float, t: Dictionary) -> void:
 	if gun_model:
 		gun_model.visible = not ((cur == 8 or cur == 15) and ads)  # scope view replaces gun
 	var target_fov := base_fov() / float(weapons[cur]["zoom"]) if ads else cam.fov
-	cam.fov = lerpf(cam.fov, target_fov, delta * 12.0)
+	cam.fov = lerpf(cam.fov, target_fov, delta * (22.0 if _mod_is(2) else 12.0))  # Gun Ready: faster ADS
 	# Hip/ADS lerp (recoil kick in _shoot decays through this), plus
 	# movement bob + look sway, reduced while ADS.
 	bob_t += delta * (4.0 + Vector3(velocity.x, 0, velocity.z).length() * 0.9)
@@ -3007,8 +3018,9 @@ func _weapons(delta: float, t: Dictionary) -> void:
 		# immediate (no smoothing lag) and ADS sight returns to center.
 		var tp := throw_pose * throw_pose * (3.0 - 2.0 * throw_pose)
 		gun_base_pos = gun_base_pos.lerp(
-			(VM_ADS[cur] if ads and reload_t <= 0.0 else VM_HIP[cur]) + bob + breathe + Vector3(sway.x, sway.y, 0) * sway_amp + rp[0] + slide_pos + Vector3(-0.30, -0.07, 0.02) * tp + (Vector3(0.22, -0.03, 0.02) + Vector3(0.16, -0.12, 0.12) * shield_ads_pose) * shield_pose, delta * 18.0)
-		gun_model.position = gun_base_pos + recoil_pos
+			(VM_ADS[cur] if ads and reload_t <= 0.0 else VM_HIP[cur]) + bob + breathe + Vector3(sway.x, sway.y, 0) * sway_amp + rp[0] + slide_pos + Vector3(-0.30, -0.07, 0.02) * tp + (Vector3(0.22, -0.03, 0.02) + Vector3(0.16, -0.12, 0.12) * shield_ads_pose) * shield_pose, delta * (32.0 if _mod_is(2) else 18.0))  # Gun Ready: gun raises faster
+		var swap_dip := Vector3(0, -0.16, 0.05) * clampf(swap_t / maxf(swap_dur, 0.01), 0.0, 1.0) if swap_t > 0.0 else Vector3.ZERO
+		gun_model.position = gun_base_pos + recoil_pos + swap_dip
 		gun_model.rotation = Vector3(rp[1].x + recoil_rot.x + slide_rot.x + 0.38 * tp, PI + rp[1].y + recoil_rot.y + slide_rot.y - 0.42 * tp, rp[1].z + recoil_rot.z + slide_rot.z + 0.42 * tp)
 		# Slide pose brings the gun closer to camera (hands are children,
 		# grips stay glued); position keeps it out of the crosshair.
@@ -3070,7 +3082,7 @@ func _weapons(delta: float, t: Dictionary) -> void:
 	# until the trigger is released and pulled again.
 	if cur == 10 and want_fire and burst_left <= 0 and reload_t <= 0.0:
 		burst_left = 5 if amped_weapon == 10 else 3  # Amped Burst: 5-round
-	if cur == 10 and burst_left > 0 and fire_cd <= 0.0 and reload_t <= 0.0 and holding_throw == "":
+	if cur == 10 and burst_left > 0 and fire_cd <= 0.0 and reload_t <= 0.0 and swap_t <= 0.0 and holding_throw == "":
 		if ammo[cur] > 0:
 			burst_left -= 1
 			_shoot()
@@ -3080,7 +3092,7 @@ func _weapons(delta: float, t: Dictionary) -> void:
 			game.play_sfx("dry", 0.03)
 			if reserve[cur] > 0:
 				_start_reload()
-	elif want_fire and fire_cd <= 0.0 and reload_t <= 0.0 and holding_throw == "":
+	elif want_fire and fire_cd <= 0.0 and reload_t <= 0.0 and swap_t <= 0.0 and holding_throw == "":
 		if ammo[cur] > 0:
 			_shoot()
 		else:
@@ -3732,7 +3744,7 @@ func _abilities(delta: float, t: Dictionary) -> void:
 		query.exclude = [get_rid()]
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if hit and hit.collider.is_in_group("dummy"):
-			game.damage_dummy(hit.collider, 100.0, false, "melee")
+			game.damage_dummy(hit.collider, 100.0, false, "melee", false, hit.position, from)
 	prev_melee = melee_now
 	# Lethal (RB / Gadget 1): throwing axe x2 or frag, both
 	# hold-to-hold, release-to-throw (touch gadget button same).
@@ -4627,7 +4639,7 @@ func _hmg_shoot() -> void:
 		_spawn_impact(hit.position)
 		if hit.collider.is_in_group("dummy"):
 			var hs: bool = hit.position.y > (hit.collider as Node3D).global_position.y + 0.52
-			game.damage_dummy(hit.collider, 90.0 if hs else 45.0, hs, "hmg")
+			game.damage_dummy(hit.collider, 90.0 if hs else 45.0, hs, "hmg", false, hit.position, from)
 	get_tree().call_group("hud", "set_weapon", "M2 Browning HMG", hmg_ammo, 0, -1)
 	if hmg_ammo <= 0:
 		# Out of ammo: the HMG disappears (Logan) -- dismount and
@@ -4760,7 +4772,7 @@ func take_damage(amount: float, from_pos: Vector3) -> void:
 					if dd < best_d:
 						best_d = dd; best = d
 				if best:
-					game.damage_dummy(best, amount, false, "shield_reflect")
+					game.damage_dummy(best, amount, false, "shield_reflect", false, (best as Node3D).global_position, global_position)
 			return
 	if game and game.get("mp_active"):
 		# Host owns HP/death/respawn in multiplayer.
@@ -5144,7 +5156,7 @@ func apply_loadout() -> void:
 	reserve[7] = 12
 	for wi in loadout:
 		ammo[wi] = _mag_cap(wi)  # attachment changes refill to new capacity
-	switch_weapon(loadout[0])
+	switch_weapon(loadout[0], true)
 
 # Called by main after apply_loadout() on spawn with the burned
 # card id ("" = no card). Intel/AI/economy/rematch/payload cards
@@ -5296,10 +5308,15 @@ func _burn_tick(delta: float) -> void:
 	if _burn("ghost_squad") and ghost_break_t <= 0.0:
 		cloak_t = maxf(cloak_t, 0.6)  # always-on cloak; own gun stays visible
 
-func switch_weapon(i: int) -> void:
+func switch_weapon(i: int, instant := false) -> void:
 	if i not in loadout:
 		return  # not carried in this loadout
+	var changed := i != cur
 	cur = i
+	# Draw time: brief raise before you can fire. Gun Ready mod on
+	# the weapon being drawn cuts it from 0.22s to 0.08s.
+	swap_dur = 0.08 if _mod_is(2) else 0.22
+	swap_t = swap_dur if changed and not instant else 0.0
 	# Shield stays in the secondary slot: out only with the secondary,
 	# back automatically when swapping to it, gone on primary.
 	shield_active = shield_in_slot and i == loadout[1] and _shield_allowed()
@@ -5317,20 +5334,20 @@ func switch_weapon(i: int) -> void:
 	_build_viewmodel()
 	_update_hud()
 
-# Per-pellet shotgun damage by distance (meters): full 22 up
+# Per-pellet shotgun damage by distance (meters): full 20 up
 # close, steep falloff through mid range, chip damage far out.
-# All 10 pellets connecting: 200 at <=6 m, 120 at 12 m,
-# 70 at 20 m, 30 at >=30 m (spread means fewer connect far).
+# All 10 pellets connecting: 200 at <=6 m, 140 at 12 m,
+# 90 at 20 m, 45 at >=30 m (spread means fewer connect far).
 func _shotgun_pellet_damage(dist: float) -> float:
 	var amp := 1.15 if amped_weapon == 6 else 1.0
-	var pts := [[6.0, 20.0 * amp], [12.0, 12.0 * amp], [20.0, 7.0 * amp], [30.0, 3.0 * amp]]
+	var pts := [[6.0, 20.0 * amp], [12.0, 14.0 * amp], [20.0, 9.0 * amp], [30.0, 4.5 * amp]]
 	if dist <= pts[0][0]:
 		return pts[0][1]
 	for i in range(1, pts.size()):
 		if dist <= pts[i][0]:
 			var t: float = (dist - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0])
 			return lerpf(pts[i - 1][1], pts[i][1], t)
-	return 3.0 * amp
+	return 4.5 * amp
 
 func _shoot() -> void:
 	if _burn("ghost_squad"):
@@ -5497,7 +5514,11 @@ func _shoot() -> void:
 		for pi in pellets:
 			var from := cam.global_position
 			var dir := -cam.global_transform.basis.z
-			dir = (dir + Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * float(w["spread"]) * (0.45 if ads else 1.0)).normalized()
+			var spread_mult := 0.45 if ads else 1.0
+			# Gunrunner: tight hip-fire while sprinting/moving fast
+			if not ads and _mod_is(1) and Vector2(velocity.x, velocity.z).length() > 7.0:
+				spread_mult *= 0.55
+			dir = (dir + Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * float(w["spread"]) * spread_mult).normalized()
 			var query := PhysicsRayQueryParameters3D.create(from, from + dir * 200.0)
 			query.exclude = [get_rid()]
 			var hit := get_world_3d().direct_space_state.intersect_ray(query)
@@ -5508,18 +5529,19 @@ func _shoot() -> void:
 					dmg = _shotgun_pellet_damage(from.distance_to(hit.position))
 				else:
 					# Range falloff: full damage to the weapon's optimal
-					# range, easing to 45% far beyond it.
+					# range, easing to a 60% floor far beyond it (the
+					# old 45% floor made long-range PvP TTK crawl).
 					var dist := from.distance_to(hit.position)
 					var opt := float(w.get("range", 30.0))
 					if dist > opt:
-						dmg *= maxf(0.45, 1.0 - (dist - opt) / 60.0 * 0.55)
+						dmg *= maxf(0.60, 1.0 - (dist - opt) / 90.0 * 0.40)
 				var hs: bool = hit.position.y > (hit.collider as Node3D).global_position.y + 0.52
 				if hs:
 					dmg *= 2.0  # headshot multiplier
 				# Sniper (8) / Triple Action Thunder (9) direct hit:
 				# instant kill vs players (host-validated, any range --
 				# falloff bypassed); NPCs take normal damage (150/175).
-				game.damage_dummy(hit.collider, dmg, hs, str(cur), cur in [8, 9])
+				game.damage_dummy(hit.collider, dmg, hs, str(cur), cur in [8, 9], hit.position, from)
 				if cur == 12 and amped_weapon == 12:
 					_hp_splash(hit.position, hit.collider)
 			elif hit:
@@ -5541,7 +5563,7 @@ func _hp_splash(pos: Vector3, exclude: Node) -> void:
 			continue
 		var dist: float = pos.distance_to((d as Node3D).global_position)
 		if dist < 2.5:
-			game.damage_dummy(d, lerpf(28.0, 10.0, dist / 2.5), false, "12")
+			game.damage_dummy(d, lerpf(28.0, 10.0, dist / 2.5), false, "12", false, pos, cam.global_position)
 
 func _spawn_backblast(dir: Vector3) -> void:
 	var fx := Node3D.new()

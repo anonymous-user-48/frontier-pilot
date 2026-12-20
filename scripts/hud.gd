@@ -29,6 +29,13 @@ var _vignette_red: ColorRect
 var _vignette_green: ColorRect
 var _vignette_red_strength := 0.0
 var _vignette_green_strength := 0.0
+# Health bar back (Logan video 2026-12-19, overrides vignette-only):
+# bar + numeric HP bottom-center above the weapon cards; the red
+# vignette stays as the low-health warning on top of it.
+var health_bg: Panel
+var health_fill: Panel
+var health_label: Label
+var _health_frac := 1.0
 var hud_weapon_rects: Array = [Rect2(), Rect2()]
 var _hud_state_key := ""
 var prompt_label: Label
@@ -54,6 +61,7 @@ var ability_label: Label
 var lock_panels: Array = []  # Smart Pistol lock boxes (pool)
 var lock_labels: Array = []
 var smart_overlay: SmartOverlay
+var threat_overlay: ThreatOverlay
 var scope_overlay: ScopeOverlay
 var scope_active := false  # sniper/DMR ADS: dim touch UI under the glass
 var _smart_equipped := false  # Smart Pistol equipped: no crosshair
@@ -229,6 +237,35 @@ class SmartOverlay:
 					draw_line(pip + Vector2(-pr, pr + 4.0), pip + Vector2(lerpf(-pr, pr, frac), pr + 4.0), yellow, 3.0, true)
 				else:
 					draw_polyline(_diamond(pip, pr), Color(1, 1, 1, 0.40), 1.5, true)
+
+# Threat Scope mod: while ADS with mod 5 equipped, red corner
+# brackets outline enemies on screen (through walls, like TF2's
+# Threat Scope). Positions projected each frame in _process.
+class ThreatOverlay:
+	extends Control
+	var boxes: Array = []  # [Vector2 centre, float half_h, float dist]
+	var active := false
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+	func _draw() -> void:
+		if not active:
+			return
+		var red := Color(1.0, 0.22, 0.14, 0.95)
+		var glow := Color(1.0, 0.22, 0.14, 0.30)
+		for b in boxes:
+			var c: Vector2 = b[0]
+			var hh: float = clampf(float(b[1]), 14.0, size.y * 0.42)
+			var hw := hh * 0.42
+			var cl := clampf(hh * 0.38, 8.0, 42.0)
+			for sx in [-1.0, 1.0]:
+				for sy in [-1.0, 1.0]:
+					var corner := c + Vector2(sx * hw, sy * hh)
+					draw_line(corner, corner - Vector2(sx * cl, 0), glow, 6.0, true)
+					draw_line(corner, corner - Vector2(0, sy * cl), glow, 6.0, true)
+					draw_line(corner, corner - Vector2(sx * cl, 0), red, 2.5, true)
+					draw_line(corner, corner - Vector2(0, sy * cl), red, 2.5, true)
+			draw_circle(c + Vector2(0, -hh - 7.0), 3.0, red)
 
 # Real minimap (Logan): actual map footprints scanned from the built
 # map geometry, player arrow with facing cone. Multiplayer: teammates
@@ -524,12 +561,17 @@ func _process(_delta: float) -> void:
 	# HUD cards are not touch buttons: they stay up with a controller
 	# too, but only in gameplay (not menus/pause/button-edit).
 	_update_minimap(game, _delta)
+	_update_threat_scope(game)
 	var show_cards: bool = str(game.get("state")) == "playing" and not edit_mode
 	for c in weapon_cards + [lethal_card, tactical_card, special_card, passive_card]:
 		if c.is_empty():
 			continue
 		for k in ["panel", "icon", "title", "status"]:
 			c[k].visible = show_cards
+	if health_bg:
+		health_bg.visible = show_cards
+		health_fill.visible = show_cards
+		health_label.visible = show_cards
 	# Scoped ADS: fade cards/minimap/score so they don't clutter the glass
 	# (the black surround covers them outside the circle anyway).
 	var scope_dim := 0.3 if scope_active else 1.0
@@ -538,6 +580,10 @@ func _process(_delta: float) -> void:
 			continue
 		for k in ["panel", "icon", "title", "status"]:
 			c[k].modulate.a = scope_dim
+	if health_bg:
+		health_bg.modulate.a = scope_dim
+		health_fill.modulate.a = scope_dim
+		health_label.modulate.a = scope_dim
 	if minimap:
 		minimap.modulate.a = scope_dim
 	if score_panel:
@@ -562,6 +608,7 @@ func _process(_delta: float) -> void:
 		if charge_bg: charge_bg.visible = false
 		if charge_fill: charge_fill.visible = false
 		if smart_overlay: smart_overlay.visible = false
+		if threat_overlay: threat_overlay.visible = false
 		if scope_overlay: scope_overlay.visible = false
 		for panel in lock_panels: panel.visible = false
 		for lbl in lock_labels: lbl.visible = false
@@ -577,6 +624,8 @@ func _process(_delta: float) -> void:
 		prompt_label.visible = prompt_label.text != ""
 	if smart_overlay and show_cards:
 		smart_overlay.visible = true
+	if threat_overlay and show_cards:
+		threat_overlay.visible = true
 	if score_bar_label:
 		score_bar_label.visible = show_cards
 		var sb: Array = game.get("score_bar_state") if game.get("score_bar_state") else []
@@ -633,12 +682,36 @@ func _update_vignettes(game: Node, playing: bool, delta: float) -> void:
 		if player:
 			hp_frac = clampf(float(player.get("hp")) / 100.0, 0.0, 1.0)
 			if hp_frac > 0.0 and hp_frac < 1.0:
-				# Vignette IS the health bar (Logan 2026-12-19): faint
+				# Vignette deepens with damage (health bar is back too): faint
 				# tinge when scratched, clearly red by half health,
 				# heavy closing-in red when critical.
 				red_target = clampf(pow(1.0 - hp_frac, 1.35) * 0.95, 0.0, 0.95)
 			if float(player.get("stim_t")) > 0.0:
 				green_target = 0.50
+	_health_frac = hp_frac
+	if health_fill and playing:
+		var vp := get_viewport().get_visible_rect().size
+		var sc := clampf(vp.y / 720.0, 0.75, 1.25)
+		var bw := 380.0 * sc
+		var bh := 26.0 * sc
+		var bx := (vp.x - bw) * 0.5
+		var by := vp.y - 94.0 * sc - bh - 8.0 * sc
+		health_bg.position = Vector2(bx, by)
+		health_bg.size = Vector2(bw, bh)
+		health_fill.position = Vector2(bx + 3.0 * sc, by + 3.0 * sc)
+		health_fill.size = Vector2(maxf((bw - 6.0 * sc) * clampf(hp_frac, 0.0, 1.0), 0.0), bh - 6.0 * sc)
+		var hcol := Color(0.30, 0.95, 0.45, 0.95) if hp_frac > 0.5 else (Color(1.0, 0.75, 0.20, 0.95) if hp_frac > 0.25 else Color(1.0, 0.25, 0.15, 0.95))
+		var hfs := health_fill.get_theme_stylebox("panel") as StyleBoxFlat
+		if hfs:
+			hfs.bg_color = hcol
+		health_label.position = Vector2(bx, by - 2.0 * sc)
+		health_label.size = Vector2(bw, bh + 4.0 * sc)
+		health_label.add_theme_font_size_override("font_size", maxi(13, int(19.0 * sc)))
+		var hp_now := 100
+		var pl: Node = game.get("player_node")
+		if pl:
+			hp_now = int(ceil(maxf(float(pl.get("hp")), 0.0)))
+		health_label.text = "HP %d" % hp_now
 	_vignette_red_strength = lerpf(_vignette_red_strength, red_target, 1.0 - exp(-delta * 6.0))
 	_vignette_green_strength = lerpf(_vignette_green_strength, green_target, 1.0 - exp(-delta * 8.0))
 	var t := float(Time.get_ticks_msec()) / 1000.0
@@ -660,6 +733,63 @@ func _update_vignettes(game: Node, playing: bool, delta: float) -> void:
 		(_vignette_red.material as ShaderMaterial).set_shader_parameter("strength", clampf(red_show, 0.0, 0.95))
 	if _vignette_green.visible:
 		(_vignette_green.material as ShaderMaterial).set_shader_parameter("strength", clampf(green_show, 0.0, 0.95))
+
+func _update_threat_scope(game: Node) -> void:
+	if threat_overlay == null:
+		return
+	var boxes: Array = []
+	var player: Node3D = game.get("player_node")
+	var on := false
+	if player and str(game.get("state")) == "playing" and bool(player.get("ads")) \
+			and player.has_method("_weapon_mod") and int(player._weapon_mod()) == 5:
+		on = true
+		var cam := get_viewport().get_camera_3d()
+		if cam:
+			var vp := get_viewport().get_visible_rect().size
+			var spots: Array = []
+			# SP / bot enemies
+			for e in game.get("enemies"):
+				if bool(e.get("dead", false)) or bool(e.get("hacked", false)):
+					continue
+				var body: Node3D = e.get("body")
+				if body and is_instance_valid(body):
+					spots.append(body.global_position)
+			# MP enemy pilots (not teammates, not self, alive)
+			if bool(game.get("mp_active")):
+				var gm := int(game.settings.get("gamemode", 0))
+				var my_team := int(game.call("_mp_local_team")) if game.has_method("_mp_local_team") else 0
+				var peers: Dictionary = game.get("mp_peers")
+				for pid in peers.keys():
+					if int(pid) == multiplayer.get_unique_id():
+						continue
+					var pe: Dictionary = peers[pid]
+					if not bool(pe.get("alive", false)) or not bool(pe.get("seen", false)):
+						continue
+					if gm > 0 and int(pe.get("team", 0)) == my_team:
+						continue
+					var node: Node3D = pe.get("node")
+					if node and is_instance_valid(node):
+						spots.append(node.global_position)
+					else:
+						spots.append(Vector3(pe.get("target_pos", Vector3.ZERO)))
+			for pos in spots:
+				var centre: Vector3 = pos + Vector3(0, 0.1, 0)
+				if cam.is_position_behind(centre):
+					continue
+				var dist := cam.global_position.distance_to(centre)
+				if dist > 90.0:
+					continue
+				var sp := cam.unproject_position(centre)
+				var top := cam.unproject_position(pos + Vector3(0, 1.0, 0))
+				var bot := cam.unproject_position(pos + Vector3(0, -0.9, 0))
+				var hh := absf(bot.y - top.y) * 0.5
+				if sp.x < -80.0 or sp.x > vp.x + 80.0 or sp.y < -80.0 or sp.y > vp.y + 80.0:
+					continue
+				boxes.append([sp, hh, dist])
+	threat_overlay.boxes = boxes
+	threat_overlay.active = on
+	if on:
+		threat_overlay.queue_redraw()
 
 func _update_minimap(game: Node, delta: float) -> void:
 	if minimap == null:
@@ -941,6 +1071,8 @@ func _build() -> void:
 	cross.name = "crosshair"
 	smart_overlay = SmartOverlay.new()
 	add_child(smart_overlay)
+	threat_overlay = ThreatOverlay.new()
+	add_child(threat_overlay)
 	hitmarker = _make_label("X", 32)
 	hitmarker.z_index = 60  # stays visible over the scope overlay
 	hitmarker.add_theme_color_override("font_color", Color(1, 0.3, 0.2))
@@ -1018,7 +1150,23 @@ func _build_hud_cards() -> void:
 	tactical_card = _make_card()
 	special_card = _make_card()
 	passive_card = _make_card()
-	# No health bar (Logan 2026-12-19): red vignette is the health indicator.
+	health_bg = _make_panel(Color(0.04, 0.06, 0.09, 0.85))
+	var hbg := health_bg.get_theme_stylebox("panel") as StyleBoxFlat
+	if hbg:
+		hbg.border_color = Color(1, 1, 1, 0.45)
+		hbg.set_border_width_all(2)
+		hbg.set_corner_radius_all(7)
+	health_fill = Panel.new()
+	health_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var hfill := StyleBoxFlat.new()
+	hfill.bg_color = Color(0.30, 0.95, 0.45, 0.95)
+	hfill.set_corner_radius_all(5)
+	health_fill.add_theme_stylebox_override("panel", hfill)
+	add_child(health_fill)
+	health_label = _make_label("HP 100", 19)
+	health_bg.visible = false
+	health_fill.visible = false
+	health_label.visible = false
 	# Legacy center labels replaced by the cards.
 	weapon_label.visible = false
 	ammo_label.visible = false
@@ -1082,7 +1230,7 @@ func _layout() -> void:
 	prompt_label.size = Vector2(vp.x * 0.40, 34)
 	if speed_label:
 		var ssc := clampf(vp.y / 720.0, 0.75, 1.25)
-		speed_label.position = Vector2(vp.x * 0.5 - 100.0 * ssc, vp.y - 132.0 * ssc)
+		speed_label.position = Vector2(vp.x * 0.5 - 100.0 * ssc, vp.y - 172.0 * ssc)
 		speed_label.size = Vector2(200.0 * ssc, 30.0 * ssc)
 		speed_label.add_theme_font_size_override("font_size", maxi(13, int(20.0 * ssc)))
 	score_panel.position = Vector2(vp.x * 0.32, vp.y * 0.22)

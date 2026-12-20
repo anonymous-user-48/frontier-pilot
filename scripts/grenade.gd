@@ -216,7 +216,7 @@ func _process(delta: float) -> void:
 			var game := get_tree().get_first_node_in_group("game")
 			for d in get_tree().get_nodes_in_group("dummy"):
 				if fire_pos.distance_to(d.global_position) < 4.0 and game:
-					game.damage_dummy(d, 18.0, false, "molotov")
+					game.damage_dummy(d, 18.0, false, "molotov", false, fire_pos)
 			var player := get_tree().get_first_node_in_group("player")
 			if player and fire_pos.distance_to(player.global_position) < 4.0 and player.has_method("take_damage"):
 				player.take_damage(8.0, fire_pos)
@@ -232,7 +232,7 @@ func _process(delta: float) -> void:
 			var sgame := get_tree().get_first_node_in_group("game")
 			for d in get_tree().get_nodes_in_group("dummy"):
 				if smoke_pos.distance_to(d.global_position) < 5.0 and sgame:
-					sgame.damage_dummy(d, 12.0, false, "smoke")
+					sgame.damage_dummy(d, 12.0, false, "smoke", false, smoke_pos)
 			if sgame and sgame.has_method("pulse_reveal"):
 				sgame.pulse_reveal(0.7)
 		if smoke_t <= 0.0:
@@ -311,7 +311,7 @@ func _explode() -> void:
 			# (host-validated). Everyone else, and all splash, takes
 			# normal blast damage (PvP-scaled host-side).
 			var direct: bool = d == direct_body and source_weapon in ["2", "13"]
-			game.damage_dummy(d, lerpf(blast_damage, blast_edge_damage, dist / blast_radius), false, source_weapon, direct)
+			game.damage_dummy(d, lerpf(blast_damage, blast_edge_damage, dist / blast_radius), false, source_weapon, direct, global_position)
 	# Brief flash + particles that fade and free themselves. The old
 	# version created the fade tween on the grenade itself, then freed
 	# the grenade immediately -- killing the tween and leaving a

@@ -19,6 +19,7 @@ var DEFAULT_PAD_MAP := {
 	"interact": JOY_BUTTON_DPAD_UP,                # call / embark Titan
 	"special": JOY_BUTTON_DPAD_DOWN,  # Smart Pistol
 	"anti_titan": JOY_BUTTON_DPAD_LEFT,
+	"gauntlet_reset": JOY_BUTTON_DPAD_RIGHT,  # Gauntlet instant restart (only free D-pad dir)
 	"scoreboard": JOY_BUTTON_BACK,
 	"pause": JOY_BUTTON_START,
 }
@@ -210,10 +211,10 @@ var minimap_rects: Array = []  # captured pre-merge for the HUD minimap
 const MP_PORT := 24565
 const MP_DISCOVERY_PORT := 24566
 const MP_JOIN_TIMEOUT := 12.0
-const MP_VERSION_GATE := "fp-eos-12"  # same gate as EOS build; LAN rejects other builds
+const MP_VERSION_GATE := "fp-eos-13"  # same gate as EOS build; LAN rejects other builds
 const MP_CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const MP_MAX_PLAYERS := 8
-const PVP_DAMAGE_SCALE := 0.65  # TTK middle (Logan #1): between 0.5 slow and 0.8 fast  # player-vs-player only (Logan: TTK up again); NPC damage unchanged
+const PVP_DAMAGE_SCALE := 0.85  # Faster PvP TTK (Logan video 2026-12-19); NPC damage unchanged
 const SMART_PVP_DAMAGE := 34.0  # Smart Pistol vs players: exactly 3 hits (host-fixed, unscaled)
 # Direct-hit instant kill vs players, host-validated by weapon id:
 # 2 = Grenade Launcher, 13 = RPG-7, 8 = Double-Barrel Sniper,
@@ -255,6 +256,7 @@ var _mp_nearby_sig := ""
 var _mp_beacon_t := 0.0
 # --- Gauntlet time trial ---
 var gauntlet_active := false
+var _gauntlet_reset_prev := false  # edge-detect R / D-pad Right reset
 var gauntlet_t := 0.0
 var gauntlet_started := false
 var gauntlet_finished := false
@@ -336,6 +338,7 @@ const ACTION_LABELS := {
 	"weapon_next": "Switch weapon", "sprint": "Sprint", "melee": "Melee",
 	"interact": "Interact", "special": "Special ability",
 	"anti_titan": "Special / Anti-Titan", "scoreboard": "Scoreboard", "pause": "Pause",
+	"gauntlet_reset": "Gauntlet reset",
 }
 
 func _ready() -> void:
@@ -3462,12 +3465,12 @@ func play_sfx_3d(name: String, pos: Vector3, vol_add := 0.0, pitch_base := 1.0) 
 	ap.play()
 	ap.finished.connect(ap.queue_free)
 
-func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := "", instant := false) -> void:
+func damage_dummy(d: Node, amount: float, headshot: bool = false, weapon_key := "", instant := false, hit_pos := Vector3.ZERO, shot_origin := Vector3.ZERO) -> void:
 	if d.has_meta("gauntlet_target"):
 		_gauntlet_target_down(d)
 		return
 	if mp_active and d.is_in_group("mp_player"):
-		mp_request_damage(int(d.get_meta("peer_id")), amount, headshot, weapon_key, instant)
+		mp_request_damage(int(d.get_meta("peer_id")), amount, headshot, weapon_key, instant, hit_pos, shot_origin)
 		return
 	if float(d.get_meta("hp", 1.0)) <= 0.0:
 		return  # corpse: no hitmarkers / smart-round damage on the dead
@@ -4127,7 +4130,7 @@ func mp_start_match() -> void:
 	for pid in mp_peers.keys():
 		var e: Dictionary = mp_peers[pid]
 		e["hp"] = 100.0; e["alive"] = true; e["kills"] = 0; e["deaths"] = 0
-		e["regen_delay_t"] = 0.0; e["regen_dirty"] = false; e["seen"] = false
+		e["regen_delay_t"] = 0.0; e["regen_dirty"] = false; e["seen"] = false; e["protect_t"] = 2.0
 	var ids: Array = mp_peers.keys()
 	ids.sort()
 	var indices := {}
@@ -4581,18 +4584,22 @@ func _mp_tick(delta: float) -> void:
 			_mp_regen_sync_t = 0.2
 		for pid in mp_peers.keys():
 			var pe: Dictionary = mp_peers[pid]
+			# Spawn protection ticks unconditionally: it used to sit
+			# below the full-HP continue, and protection itself kept
+			# HP at 100, so respawned pilots stayed invulnerable
+			# forever (zero damage while being shot, Logan video).
+			pe["protect_t"] = maxf(float(pe.get("protect_t", 0.0)) - delta, 0.0)
 			if not bool(pe["alive"]) or float(pe["hp"]) >= 100.0:
 				continue
 			pe["regen_delay_t"] = maxf(float(pe.get("regen_delay_t", 0.0)) - delta, 0.0)
-			pe["protect_t"] = maxf(float(pe.get("protect_t", 0.0)) - delta, 0.0)
 			if float(pe["regen_delay_t"]) > 0.0:
 				continue
 			pe["hp"] = minf(float(pe["hp"]) + 18.0 * delta, 100.0)
 			pe["regen_dirty"] = true
 			if flush or float(pe["hp"]) >= 100.0:
 				pe["regen_dirty"] = false
-				_rpc_health.rpc(int(pid), float(pe["hp"]), true, int(pe["kills"]), int(pe["deaths"]), "")
-				_mp_on_health(int(pid), float(pe["hp"]), true, int(pe["kills"]), int(pe["deaths"]), "")
+				_rpc_health.rpc(int(pid), float(pe["hp"]), true, int(pe["kills"]), int(pe["deaths"]), "", 0)
+				_mp_on_health(int(pid), float(pe["hp"]), true, int(pe["kills"]), int(pe["deaths"]), "", 0)
 	# Local respawn countdown (host confirms via _rpc_health)
 	if _mp_dead:
 		_mp_respawn_t -= delta
@@ -4698,28 +4705,36 @@ func _rpc_shot(weapon: int, origin: Vector3, dir: Vector3) -> void:
 		_enemy_tracer(origin, origin + dir.normalized() * 60.0)
 
 # --- Host-authoritative damage / death / respawn ---
-func mp_request_damage(target_id: int, amount: float, headshot: bool, weapon_key := "", instant := false) -> void:
-	if not mp_active:
+func mp_request_damage(target_id: int, amount: float, headshot: bool, weapon_key := "", instant := false, hit_pos := Vector3.ZERO, shot_origin := Vector3.ZERO) -> void:
+	if not mp_active or amount <= 0.0 or not is_finite(amount):
 		return
 	if int(settings.get("gamemode", 0)) > 0 and int(settings.get("gamemode", 0)) != 8 and mp_peers.has(target_id) and int(mp_peers[target_id].get("team", 0)) == _mp_local_team():
 		return  # no friendly fire in team modes
-	# Local hit feedback immediately; host confirms hp/death.
-	get_tree().call_group("hud", "show_hitmarker", false, headshot)
-	play_hitmarker(false, headshot)
-	var origin := Vector3.ZERO
-	var dir := Vector3.FORWARD
-	if player_node and player_node.cam:
+	# No predicted hitmarker: it used to show even when the host
+	# rejected the hit (spawn protection / phase / validation),
+	# which read as "hitmarker but zero damage". The host now
+	# confirms every accepted hit via _rpc_damage_confirm.
+	var origin := shot_origin
+	if origin == Vector3.ZERO and player_node and player_node.cam:
 		origin = player_node.cam.global_position
-		dir = -player_node.cam.global_transform.basis.z
 	if mp_is_host:
-		_mp_apply_damage(multiplayer.get_unique_id(), target_id, amount, origin, dir, 0.0, weapon_key, instant)
+		_mp_apply_damage(multiplayer.get_unique_id(), target_id, amount, origin, 0.0, weapon_key, instant, headshot, hit_pos)
 	else:
-		_rpc_damage.rpc_id(1, target_id, clampf(amount, 0.0, 400.0), origin, dir, _mp_rtt_ms, weapon_key, instant)
+		_rpc_damage.rpc_id(1, target_id, clampf(amount, 0.0, 400.0), origin, _mp_rtt_ms, weapon_key, instant, headshot, hit_pos)
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_damage(target_id: int, amount: float, origin: Vector3, dir: Vector3, rtt_ms: float, weapon_key := "", instant := false) -> void:
+func _rpc_damage(target_id: int, amount: float, origin: Vector3, rtt_ms: float, weapon_key := "", instant := false, headshot := false, hit_pos := Vector3.ZERO) -> void:
 	if mp_is_host:
-		_mp_apply_damage(multiplayer.get_remote_sender_id(), target_id, clampf(amount, 0.0, 400.0), origin, dir, rtt_ms, weapon_key, instant)
+		_mp_apply_damage(multiplayer.get_remote_sender_id(), target_id, clampf(amount, 0.0, 400.0), origin, rtt_ms, weapon_key, instant, headshot, hit_pos)
+
+# Host -> attacker: this hit really landed (dealt = post-scale HP).
+@rpc("authority", "call_remote", "reliable")
+func _rpc_damage_confirm(dealt: float, target_hp: float, killed: bool, headshot: bool) -> void:
+	_mp_damage_confirmed(dealt, target_hp, killed, headshot)
+
+func _mp_damage_confirmed(_dealt: float, _target_hp: float, killed: bool, headshot: bool) -> void:
+	get_tree().call_group("hud", "show_hitmarker", killed, headshot)
+	play_hitmarker(killed, headshot)
 
 @rpc("any_peer", "call_remote", "unreliable")
 func _rpc_ping(t_ms: int) -> void:
@@ -4746,48 +4761,121 @@ func _rpc_move_event(ev: String, pos: Vector3, vel: Vector3) -> void:
 	elif ev in ["crouch_kick", "wall_attach", "wall_hang", "explosion_boost", "slant_boost"]:
 		play_sfx_3d("hit", pos, -16.0, 0.6)
 
-func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin := Vector3.ZERO, dir := Vector3.FORWARD, rtt_ms := 0.0, weapon_key := "", instant := false) -> void:
+# Host cap on claimed pre-scale damage, by weapon + range. Generous
+# (headshot x2, amped x1.25, A-Wall x2 all stack legitimately) but a
+# client can no longer claim 400 with an AR. Falloff mirrors
+# player.gd: full to optimal range, easing to a 60% floor.
+func _mp_damage_cap(weapon_key: String, dist: float) -> float:
+	match weapon_key:
+		"7":
+			return SMART_PVP_DAMAGE
+		"hmg":
+			return 180.0
+		"melee", "axe":
+			return 100.0
+		"molotov":
+			return 18.0
+		"smoke":
+			return 12.0
+		"burn_card":
+			return 250.0
+		"shield_reflect":
+			return 200.0
+		"2":
+			return 130.0
+		"13":
+			return 220.0
+		"14":
+			return 58.0
+		"6":
+			# Shotgun pellet curve (player.gd), amped +15%, hs/A-Wall
+			var pts := [[6.0, 20.0], [12.0, 14.0], [20.0, 9.0], [30.0, 4.5]]
+			var per := 4.5
+			if dist <= pts[0][0]:
+				per = pts[0][1]
+			else:
+				for i in range(1, pts.size()):
+					if dist <= pts[i][0]:
+						per = lerpf(pts[i - 1][1], pts[i][1], (dist - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]))
+						break
+			return per * 1.15 * 4.0
+		_:
+			var base := {"0": 19.0, "1": 13.0, "3": 24.0, "4": 17.0, "5": 50.0,
+				"8": 150.0, "9": 175.0, "10": 25.0, "11": 28.0, "12": 90.0, "15": 50.0}
+			var opt := {"0": 28.0, "1": 14.0, "3": 18.0, "4": 26.0, "5": 22.0,
+				"8": 90.0, "9": 60.0, "10": 16.0, "11": 24.0, "12": 30.0, "15": 60.0}
+			if not base.has(weapon_key):
+				return 100.0
+			var fall := 1.0
+			if dist > float(opt[weapon_key]):
+				fall = maxf(0.60, 1.0 - (dist - float(opt[weapon_key])) / 90.0 * 0.40)
+			return float(base[weapon_key]) * 5.0 * fall
+
+func _mp_segment_distance(p: Vector3, a: Vector3, b: Vector3) -> float:
+	var ab := b - a
+	var t := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+	return p.distance_to(a + ab * t)
+
+func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin := Vector3.ZERO, rtt_ms := 0.0, weapon_key := "", instant := false, headshot := false, hit_pos := Vector3.ZERO) -> void:
 	if not mp_is_host or not mp_peers.has(target_id):
 		return
+	if amount <= 0.0 or not is_finite(amount) or not origin.is_finite() or not hit_pos.is_finite():
+		return  # negative/NaN claims used to heal
 	var e: Dictionary = mp_peers[target_id]
 	if not bool(e["alive"]):
+		return
+	if attacker_id != target_id and not mp_peers.has(attacker_id):
 		return
 	if attacker_id != target_id and (int(e.get("flags", 0)) & 512):
 		return  # Phase Shift invulnerable
 	if attacker_id != target_id and float(e.get("protect_t", 0.0)) > 0.0:
-		return  # spawn protection
-	# Lag-comp-lite: rewind target by RTT/2 + 100 ms interp delay and
-	# verify the shot ray passes near the rewound capsule. Generous
-	# radius: only clearly-impossible hits are rejected.
-	var hitscan: bool = weapon_key in ["", "0", "1", "3", "4", "5", "6", "8", "9", "10", "11", "12", "15", "hmg"]
-	if attacker_id != target_id and amount > 0.0 and hitscan and dir.length() > 0.1:
-		var rewind_pos := _mp_rewound_pos(e, 100.0 + rtt_ms * 0.5)
-		var to_t := (rewind_pos + Vector3(0, 0.15, 0)) - origin
-		var along := to_t.dot(dir.normalized())
-		if along > 0.0:
-			var closest := origin + dir.normalized() * along
-			if closest.distance_to(rewind_pos + Vector3(0, 0.15, 0)) > 1.6:
-				return
+		return  # spawn protection (2 s, ticks at full HP now)
 	if int(settings.get("gamemode", 0)) > 0 and int(settings.get("gamemode", 0)) != 8 and attacker_id != target_id and mp_peers.has(attacker_id) and int(mp_peers[attacker_id].get("team", 0)) == int(e.get("team", 0)):
 		return
-	# PvP damage (Logan: TTK up). Host-side so every path is covered;
-	# NPC damage never reaches here, self-damage is unscaled.
-	# Host validation: the instant-kill flag is honoured ONLY for a
-	# direct GL (2) / RPG (14) / sniper (8) / Triple Thunder (9)
-	# hit, and Smart Pistol (7)
-	# damage is host-fixed at 34 so it is always exactly 3 hits --
-	# a client cannot claim either with another weapon.
-	if attacker_id != target_id and amount > 0.0:
+	# Shooting ends your own spawn protection.
+	if attacker_id != target_id and mp_peers.has(attacker_id):
+		mp_peers[attacker_id]["protect_t"] = 0.0
+	# Lag-comp validation against the ACTUAL hit point (spread and
+	# pellets included), not the camera centre ray: the old check
+	# rejected real pellet/spread hits whose centre ray missed.
+	# Rewind = 100 ms render interp + full RTT (target state had to
+	# travel target->host->shooter, the shot travels back), with
+	# interpolated snapshots. Generous 1.15 m capsule tolerance:
+	# only clearly-impossible hits are rejected.
+	var hitscan: bool = weapon_key in ["0", "1", "3", "4", "5", "6", "8", "9", "10", "11", "12", "15", "hmg", "melee", "axe"]
+	var shot_dist := origin.distance_to(hit_pos) if hit_pos != Vector3.ZERO else 0.0
+	if attacker_id != target_id and hitscan and hit_pos != Vector3.ZERO:
+		if shot_dist > 260.0:
+			return
+		if weapon_key in ["melee", "axe"] and shot_dist > 30.0:
+			return
+		var rewind_pos := _mp_rewound_pos(e, 100.0 + clampf(rtt_ms, 0.0, 250.0))
+		var seg := _mp_segment_distance(hit_pos, rewind_pos + Vector3(0, -0.55, 0), rewind_pos + Vector3(0, 0.55, 0))
+		if seg > 1.15:
+			return
+		# Origin must be near where the host last saw the attacker
+		# (eye height + state latency + fast movement allowance).
+		if origin != Vector3.ZERO and mp_peers.has(attacker_id):
+			var known: Vector3 = player_node.global_position if attacker_id == 1 and player_node else Vector3(mp_peers[attacker_id].get("target_pos", origin))
+			if origin.distance_to(known + Vector3(0, 0.7, 0)) > 9.0:
+				return
+	# PvP damage host-side so every path is covered; NPC damage
+	# never reaches here, self-damage is unscaled. Instant-kill is
+	# honoured ONLY for direct GL/RPG/sniper/Thunder, Smart is
+	# host-fixed at 34 (exactly 3 hits), everything else is capped
+	# by weapon/range then scaled.
+	var dealt := amount
+	if attacker_id != target_id:
 		if instant and weapon_key in ["2", "13", "8", "9"]:
-			amount = 400.0  # direct hit: instant kill vs players
+			dealt = 400.0  # direct hit: instant kill vs players
 		elif weapon_key == "7":
-			amount = SMART_PVP_DAMAGE
+			dealt = SMART_PVP_DAMAGE
 		else:
-			amount *= PVP_DAMAGE_SCALE
-	if amount > 0.0:
-		e["regen_delay_t"] = 5.0  # slower regen (Logan #1) no damage (Logan)
-	e["hp"] = float(e["hp"]) - amount
-	if float(e["hp"]) <= 0.0:
+			dealt = minf(amount, _mp_damage_cap(weapon_key, shot_dist)) * PVP_DAMAGE_SCALE
+	e["regen_delay_t"] = 5.0
+	e["hp"] = float(e["hp"]) - dealt
+	var killed := float(e["hp"]) <= 0.0
+	if killed:
 		e["hp"] = 0.0
 		e["alive"] = false
 		e["deaths"] = int(e["deaths"]) + 1
@@ -4804,18 +4892,22 @@ func _mp_apply_damage(attacker_id: int, target_id: int, amount: float, origin :=
 			if flag_carrier[fi] == "peer%d" % target_id:
 				var vp: Vector3 = player_node.global_position if target_id == 1 and player_node else Vector3(e.get("target_pos", mode_bases[fi]))
 				_flag_drop(fi, vp)
-		_rpc_health.rpc(target_id, 0.0, false, int(e["kills"]), int(e["deaths"]),
-			String(mp_peers[attacker_id]["name"]) if mp_peers.has(attacker_id) else "?")
-		_mp_on_health(target_id, 0.0, false, int(e["kills"]), int(e["deaths"]),
-			String(mp_peers[attacker_id]["name"]) if mp_peers.has(attacker_id) else "?")
+		var killer_name := String(mp_peers[attacker_id]["name"]) if mp_peers.has(attacker_id) else "?"
+		_rpc_health.rpc(target_id, 0.0, false, int(e["kills"]), int(e["deaths"]), killer_name, attacker_id)
+		_mp_on_health(target_id, 0.0, false, int(e["kills"]), int(e["deaths"]), killer_name, attacker_id)
 		# Host schedules the respawn
 		var t := get_tree().create_timer(3.0)
 		t.timeout.connect(func() -> void:
 			if mp_is_host and mp_peers.has(target_id) and not bool(mp_peers[target_id]["alive"]):
 				_mp_host_respawn(target_id))
 	else:
-		_rpc_health.rpc(target_id, float(e["hp"]), true, int(e["kills"]), int(e["deaths"]), "")
-		_mp_on_health(target_id, float(e["hp"]), true, int(e["kills"]), int(e["deaths"]), "")
+		_rpc_health.rpc(target_id, float(e["hp"]), true, int(e["kills"]), int(e["deaths"]), "", attacker_id)
+		_mp_on_health(target_id, float(e["hp"]), true, int(e["kills"]), int(e["deaths"]), "", attacker_id)
+	if attacker_id != target_id and mp_peers.has(attacker_id):
+		if attacker_id == 1:
+			_mp_damage_confirmed(dealt, float(e["hp"]), killed, headshot)
+		else:
+			_rpc_damage_confirm.rpc_id(attacker_id, dealt, float(e["hp"]), killed, headshot)
 
 func _mp_host_respawn(target_id: int) -> void:
 	if not mp_peers.has(target_id):
@@ -4833,10 +4925,10 @@ func _mp_host_respawn(target_id: int) -> void:
 	_mp_on_respawn(target_id, pos)
 
 @rpc("authority", "call_remote", "reliable")
-func _rpc_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_n: int, killer: String) -> void:
-	_mp_on_health(target_id, hp, alive, kills_n, deaths_n, killer)
+func _rpc_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_n: int, killer: String, attacker_id := 0) -> void:
+	_mp_on_health(target_id, hp, alive, kills_n, deaths_n, killer, attacker_id)
 
-func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_n: int, killer: String) -> void:
+func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_n: int, killer: String, attacker_id := 0) -> void:
 	if mp_peers.has(target_id):
 		var e: Dictionary = mp_peers[target_id]
 		e["hp"] = hp
@@ -4863,13 +4955,11 @@ func _mp_on_health(target_id: int, hp: float, alive: bool, kills_n: int, deaths_
 			mp_feed("%s took you down" % killer if killer != "" else "You are down")
 			play_sfx("kill", 0.0, 0.0, 0.7)
 	elif not alive:
-		if killer == _mp_local_name() and killer != "":
+		if attacker_id == multiplayer.get_unique_id() and attacker_id != 0:
 			profile_record_kill("")
 			_on_kill_reward("", -1, true)
 		var victim := String(mp_peers[target_id]["name"]) if mp_peers.has(target_id) else "Pilot"
 		mp_feed("%s ▸ %s" % [killer, victim])
-		get_tree().call_group("hud", "show_hitmarker", true, false)
-		play_hitmarker(true)
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_respawn(target_id: int, pos: Vector3) -> void:
@@ -4911,7 +5001,7 @@ func mp_self_damage(amount: float) -> void:
 	if mp_is_host:
 		_mp_apply_damage(multiplayer.get_unique_id(), multiplayer.get_unique_id(), amount)
 	else:
-		_rpc_damage.rpc_id(1, multiplayer.get_unique_id(), clampf(amount, 0.0, 400.0), Vector3.ZERO, Vector3.FORWARD, 0.0, "", false)
+		_rpc_damage.rpc_id(1, multiplayer.get_unique_id(), clampf(amount, 0.0, 400.0), Vector3.ZERO, 0.0, "", false)
 
 # --- Two-instance headless test: --mp-host-test / --mp-join-test ---
 func _mp_test_tick(delta: float) -> void:
@@ -5479,14 +5569,17 @@ func _mp_rewound_pos(e: Dictionary, back_ms: float) -> Vector3:
 	if snaps.is_empty():
 		return e.get("target_pos", Vector3.ZERO)
 	var want_ms := Time.get_ticks_msec() - int(back_ms)
-	var best: Vector3 = snaps[0][1]
-	var best_d := 1 << 30
-	for sn in snaps:
-		var d := absi(int(sn[0]) - want_ms)
-		if d < best_d:
-			best_d = d
-			best = sn[1]
-	return best
+	if want_ms <= int(snaps[0][0]):
+		return snaps[0][1]
+	for i in range(snaps.size() - 1):
+		var a: Array = snaps[i]
+		var b: Array = snaps[i + 1]
+		if want_ms >= int(a[0]) and want_ms <= int(b[0]):
+			var u := clampf(float(want_ms - int(a[0])) / maxf(float(int(b[0]) - int(a[0])), 1.0), 0.0, 1.0)
+			return (a[1] as Vector3).lerp(b[1] as Vector3, u)
+	var last: Array = snaps[snaps.size() - 1]
+	var over := clampf(float(want_ms - int(last[0])) / 1000.0, 0.0, 0.15)
+	return (last[1] as Vector3) + (last[2] as Vector3) * over
 
 func _remote_noise_stream() -> AudioStreamWAV:
 	if _remote_noise:
@@ -6169,7 +6262,7 @@ func _update_gauntlet_label() -> void:
 		gauntlet_results_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		vbox.add_child(gauntlet_results_label)
 		var retry := Button.new()
-		retry.text = "RUN AGAIN  (R)"
+		retry.text = "RUN AGAIN  (R / D-pad Right)"
 		retry.custom_minimum_size = Vector2(0, 64)
 		retry.add_theme_font_size_override("font_size", 28)
 		retry.pressed.connect(func() -> void: _gauntlet_reset())
@@ -6204,14 +6297,17 @@ func _update_gauntlet_label() -> void:
 		gauntlet_label.text = "%.2f%s  TARGETS %d/%d%s" % [gauntlet_t, best_txt, gauntlet_targets_hit, GAUNTLET_TARGET_TOTAL, flash]
 	else:
 		gauntlet_results.visible = false
-		gauntlet_label.text = "GAUNTLET CIRCLE — cross the gate, full loop!%s\nShoot %d targets (+%.0fs each missed) · Gold %.0f  Silver %.0f  Bronze %.0f\nR / RESET = instant restart · ammo refilled" % [best_txt, GAUNTLET_TARGET_TOTAL, GAUNTLET_MISS_PENALTY, GAUNTLET_MEDALS[0], GAUNTLET_MEDALS[1], GAUNTLET_MEDALS[2]]
+		gauntlet_label.text = "GAUNTLET CIRCLE — cross the gate, full loop!%s\nShoot %d targets (+%.0fs each missed) · Gold %.0f  Silver %.0f  Bronze %.0f\nR / D-pad Right / RESET = instant restart · ammo refilled" % [best_txt, GAUNTLET_TARGET_TOTAL, GAUNTLET_MISS_PENALTY, GAUNTLET_MEDALS[0], GAUNTLET_MEDALS[1], GAUNTLET_MEDALS[2]]
 
 func _gauntlet_tick(delta: float) -> void:
 	if player_node == null:
 		return
-	if Input.is_key_pressed(KEY_R):
+	var reset_now := Input.is_key_pressed(KEY_R) or pad_pressed("gauntlet_reset")
+	if reset_now and not _gauntlet_reset_prev:
+		_gauntlet_reset_prev = true
 		_gauntlet_reset()
 		return
+	_gauntlet_reset_prev = reset_now
 	if gauntlet_flash_t > 0.0:
 		gauntlet_flash_t -= delta
 	var pos: Vector3 = player_node.global_position
@@ -6620,10 +6716,11 @@ func _update_objective_arrow() -> void:
 func _on_kill_reward(weapon_key: String, victim_tier: int = -1, victim_is_player: bool = false) -> void:
 	# Kill-reward recovery + progression + burn card earn.
 	# victim_tier: 0 grunt / 1 Stalker / 2 Brute (-1 = pilot/none).
-	if player_node and not mp_active:
-		player_node.hp = minf(float(player_node.hp) + 12.0, 100.0)
-		if int(player_node.get("_weapon_mod")) >= 0 and player_node.has_method("_weapon_mod") and int(player_node._weapon_mod()) == 4:
-			player_node.tactical_cd = maxf(float(player_node.tactical_cd) - 4.0, 0.0)  # Tactikill
+	if player_node:
+		if not mp_active:
+			player_node.hp = minf(float(player_node.hp) + 12.0, 100.0)
+		if player_node.has_method("_weapon_mod") and int(player_node._weapon_mod()) == 4:
+			player_node.tactical_cd = maxf(float(player_node.tactical_cd) - 4.0, 0.0)  # Tactikill (SP + MP)
 	var xp_gain := 25
 	var credit_gain := 10
 	# Economy burn cards (bonus on top of the base kill reward;
@@ -7291,7 +7388,7 @@ func _burn_explode(pos: Vector3, radius: float, damage: float) -> void:
 		var d: Node3D = e["body"]
 		var dist := d.global_position.distance_to(pos)
 		if dist <= radius:
-			damage_dummy(d, damage * (1.0 - 0.6 * dist / radius), false, "burn_card")
+			damage_dummy(d, damage * (1.0 - 0.6 * dist / radius), false, "burn_card", false, pos)
 	if mp_active:
 		for pid in mp_peers.keys():
 			if int(pid) == multiplayer.get_unique_id():
@@ -7303,7 +7400,7 @@ func _burn_explode(pos: Vector3, radius: float, damage: float) -> void:
 			if n and is_instance_valid(n):
 				var dist2 := n.global_position.distance_to(pos)
 				if dist2 <= radius:
-					damage_dummy(n, damage * (1.0 - 0.6 * dist2 / radius), false, "burn_card")
+					damage_dummy(n, damage * (1.0 - 0.6 * dist2 / radius), false, "burn_card", false, pos)
 
 # Per-frame burn ticks (from _physics_process while playing):
 # intel pulses, Spider Sense, Conscription / WiFi Virus hacking,
